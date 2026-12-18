@@ -1,0 +1,7149 @@
+/**
+ * HDS教师工作台（my-workbench）· 宿主半 v0.2
+ *
+ * 职责
+ *   1. 读写 <工作区>/teaching/my-workbench/data.json（班级/课程/考试/错题库/分析记录）
+ *   2. 开接口给面板用：/my-workbench/api/*
+ *   3. 注册工具，让 AI 能在对话里记名单、记课、存考试成绩、建错题库
+ *   4. 「学情分析」：收上传文件 → 开新会话把任务交给 AI → 记录产物目录
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, readdirSync, statSync, copyFileSync, rmSync, renameSync, realpathSync, cpSync } from 'node:fs';
+import { join, dirname, extname, basename, resolve, relative, isAbsolute } from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { createCipheriv, createDecipheriv, randomBytes, createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { getLicenseStatus, saveStoredLicenseKey } from './license.mjs';
+import { loginQitian, listQitianExams, fetchQitianScores, fetchPaperImages, fetchItemStats, qitianState } from './qitian.mjs';
+
+/** 班级名拆成 { 年级, 班号 }：「九（6）」/「九(6)班」/「九年级6班」/「6班」都能认 */
+function classToken(name) {
+  const s = String(name || '').replace(/\s+/g, '');
+  const grade = (() => {
+    const m = /([七八九])年级/.exec(s) || /^([七八九])/.exec(s);
+    if (!m) return '';
+    return ({ 七: '7', 八: '8', 九: '9' })[m[1]] || '';
+  })();
+  const no = (() => {
+    const m = /[（(](\d{1,2})[)）]/.exec(s);
+    if (m) return m[1];
+    const m2 = /(\d{1,2})\s*班/.exec(s);
+    if (m2) return m2[1];
+    const m3 = /(\d{1,2})$/.exec(s);
+    if (m3) return m3[1];
+    return '';
+  })();
+  return { grade, no };
+}
+
+/** 平台班级名与本地班级是否同一个班 */
+function sameClass(aName, bName) {
+  const a = classToken(aName);
+  const b = classToken(bName);
+  if (!a.no || !b.no) return false;
+  if (a.no !== b.no) return false;
+  if (a.grade && b.grade && a.grade !== b.grade) return false;
+  return true;
+}
+
+const name = 'my-workbench';
+const inject = ['tools', 'systemPrompt'];
+
+const PALETTE = ['#4C7DF0', '#12A594', '#E0733B', '#8B5CF6', '#D64557', '#2E9E5B', '#B58900', '#0E8FB8'];
+/** 后台版本号：前台据此判断是否需要重启 DSH */
+const HOST_VERSION = '1.9.13';
+const BUILD_TAG = 'skillchain-8';
+let textbookCache = { at: 0, payload: null };
+const text = (t) => [{ type: 'text', text: t }];
+
+const newId = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const pad = (n) => String(n).padStart(2, '0');
+const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+function todayStr(input) {
+  if (isDate(input)) return String(input);
+  const d = new Date();
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+}
+const nowIso = () => new Date().toISOString();
+
+function svcOf(ctx, n) {
+  try { if (ctx[n] && typeof ctx[n] === 'object') return ctx[n]; } catch { /* 忽略 */ }
+  try { return typeof ctx.get === 'function' ? ctx.get(n) : undefined; } catch { return undefined; }
+}
+
+let WB_ROOT = '';
+const wbRoot = () => WB_ROOT || process.cwd();
+
+function saveRec(data, cls, examName, dir, dirName, files, steps, status) {
+  const rec = {
+    id: 'a_' + Date.now().toString(36),
+    classId: cls ? cls.id : '', className: cls ? cls.name : '',
+    examId: '', examName: String(examName || ''), dir,
+    files: (files || []).map((x) => ({ path: x, name: basename(x), kind: 'report' })),
+    status: status || 'done',
+    sessionId: '', sourceZip: '', chainStarted: '',
+    steps, createdAt: nowIso(),
+    at: nowIso(),
+    name: (cls ? cls.name + ' · ' : '') + String(examName || '成绩分析'),
+    syncedAt: '',
+  };
+  try {
+    data.analyses = (data.analyses || []).filter((x) => !(x.classId === rec.classId && x.examName === rec.examName));
+    data.analyses.push(rec);
+    writeData(wbRoot(), data);
+  } catch (e) { /* 忽略 */ }
+  return rec;
+}
+
+function summarizePracticeOut(out) {
+  try {
+    const t = String(out || '');
+    const m = t.match(/第[^\s:：]+题缺(?:原题裁图|变式)/g) || [];
+    const uniq = Array.from(new Set(m.map((x) => x.replace(/缺原题裁图$/, '').replace(/缺变式$/, ''))));
+    if (uniq.length) return '缺变式（或原题裁图）：' + uniq.join('、');
+    return t.replace(/\s+/g, ' ').trim().slice(0, 220);
+  } catch { return ''; }
+}
+function normExamKey(s) { return String(s || '').replace(/[^0-9A-Za-z\u4e00-\u9fa5]/g, ''); }
+/* 成绩分析完成后，自动把本次成绩同步进多班对比（data.exams）：同班同场考试（忽略标点差异）只保留一条，已存在则更新，不重复记录 */
+function syncExamsFromAnalyses(data) {
+  try {
+    if (!data) return false;
+    if (!Array.isArray(data.exams)) data.exams = [];
+    const exams = data.exams;
+    const normCls = (x) => String(x || '').replace(/[（）()\s]/g, '').replace(/年级/g, '').replace(/班/g, '');
+    let changed = false;
+    for (const a of (data.analyses || [])) {
+      if (!a || a.status !== 'done' || !a.dir) continue;
+      let sc = null;
+      try { sc = JSON.parse(readFileSync(join(a.dir, 'scores.json'), 'utf8')); } catch { sc = null; }
+      if (!sc || !Array.isArray(sc.students)) {
+        try { const dg = JSON.parse(readFileSync(join(a.dir, 'diagnosis.json'), 'utf8')); if (dg && Array.isArray(dg.students)) sc = { exam: dg.exam || {}, students: dg.students }; } catch { sc = null; }
+      }
+      if (!sc || !Array.isArray(sc.students)) continue;
+      const present = sc.students.filter((s) => s && s.name && !s.absent && s.total != null && Number.isFinite(Number(s.total)));
+      if (!present.length) continue;
+      const students = present.map((s) => ({ name: String(s.name).trim(), score: Number(s.total), no: String(s.id || s.no || '') })).filter((s) => s.name);
+      const exm = sc.exam || {};
+      const examName = String(a.examName || exm.name || '').trim();
+      const key = normExamKey(examName);
+      if (!examName || !key) continue;
+      const full = Number(exm.full_score) || 150;
+      const cls = (data.classes || []).find((x) => x.id === a.classId) || (data.classes || []).find((x) => x.name === a.className) || null;
+      const classId = String(a.classId || (cls && cls.id) || '');
+      const className = String((cls && cls.name) || a.className || '');
+      const at = String(a.at || a.syncedAt || a.createdAt || nowIso());
+      let idx = -1;
+      for (let i = 0; i < exams.length; i += 1) {
+        const e = exams[i];
+        if (!e || normExamKey(e.name) !== key) continue;
+        const sameCls = classId && e.classId ? e.classId === classId
+          : (normCls(e.className) && normCls(className) && normCls(e.className) === normCls(className));
+        if (sameCls) { idx = i; break; }
+      }
+      if (idx >= 0) {
+        const e = exams[idx];
+        const before = JSON.stringify([e.classId, e.className, e.name, e.full, e.students || [], e.analysisId || '', e.analysisAt || '']);
+        e.classId = classId || e.classId || '';
+        e.className = className || e.className || '';
+        e.name = examName;
+        e.full = full || e.full || 150;
+        e.subject = String(e.subject || exm.subject || '数学');
+        e.students = students;
+        if (!e.date) e.date = todayStr(at);
+        e.analysisId = a.id;
+        e.analysisAt = at;
+        if (!e.source) e.source = 'analysis';
+        const after = JSON.stringify([e.classId, e.className, e.name, e.full, e.students || [], e.analysisId || '', e.analysisAt || '']);
+        if (before !== after) changed = true;
+      } else {
+        exams.push({
+          id: newId('e_'), classId, className, name: examName, date: todayStr(at),
+          subject: String(a.subject || exm.subject || '数学'), full,
+          source: 'analysis', examGuid: '', summary: '', analysisAt: at, analysisId: a.id,
+          skillRuns: [], skill: null, students, createdAt: at,
+        });
+        changed = true;
+      }
+    }
+    return changed;
+  } catch { return false; }
+}
+function findGlobalVariant(examName) {
+  try {
+    const vdir = join(wbRoot(), 'teaching', 'my-workbench', 'variants');
+    if (!existsSync(vdir)) return '';
+    const want = normExamKey(examName);
+    if (!want) return '';
+    const files = readdirSync(vdir).filter((n) => /\.json$/i.test(n));
+    for (const n of files) { if (normExamKey(n.replace(/\.json$/i, '')) === want) return join(vdir, n); }
+    for (const n of files) {
+      const nn = normExamKey(n.replace(/\.json$/i, ''));
+      if (nn && (nn.indexOf(want) >= 0 || want.indexOf(nn) >= 0)) return join(vdir, n);
+    }
+  } catch { /* 忽略 */ }
+  return '';
+}
+function expandQNo(no) {
+  const q = String(no || '');
+  if (q.indexOf('-') > 0) {
+    const ab = q.split('-');
+    const A = parseInt(ab[0], 10); const B = parseInt(ab[1], 10);
+    if (A > 0 && B >= A) { const out = []; for (let i = A; i <= B; i += 1) out.push(String(i)); return out; }
+  }
+  return [q];
+}
+
+/* 本次考试有哪些计分单元有人失分（★）、哪些单元还缺变式 */
+function lostUnitsOf(dir) {
+  try {
+    const dg = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
+    const lost = new Set();
+    for (const st of (dg.students || [])) for (const L of (st.lost_items || [])) { if (Number(L.lost || 0) > 0) lost.add(String(L.no)); }
+    const units = [];
+    for (const it of (dg.item_stats || [])) {
+      const no = String(it.no);
+      if (!lost.has(no)) continue;
+      units.push({ no, subs: expandQNo(no), type: it.type || '', full: it.full || 0, topic: it.topic || '' });
+    }
+    return { units, dg };
+  } catch { return { units: [], dg: {} }; }
+}
+function missingVariantUnits(dir) {
+  const { units, dg } = lostUnitsOf(dir);
+  let items = {};
+  try { const v = JSON.parse(readFileSync(join(dir, 'variants.json'), 'utf8')); items = (v && v.items) || {}; } catch { items = {}; }
+  const miss = [];
+  for (const u of units) {
+    const have = u.subs.some((n) => Array.isArray(items[n]) && items[n].length > 0);
+    if (!have) miss.push(u);
+  }
+  return { miss, units, dg };
+}
+
+/* 缺变式时：自动开 1~2 个 AI 会话并行补齐（各负责一部分题号，分别写 variants-part-*.json；插件自动合并成 variants.json），
+   某组超时/没交就针对仍缺的题号自动补开新会话（最多 3 轮）；全部齐了才继续出练习。失败原因会显示到页面。 */
+const VAR_JOBS = new Map();      /* dir -> { createdAt, parts:[{file, startedAt, ok}], retries, lastAttemptAt, cwd } */
+const VAR_LAST_ERR = new Map();  /* dir -> 最近一次变式补齐失败原因（显示到页面，方便定位） */
+let ANALYSIS_JOB_ACTIVE = false;   /* 本进程内是否有分析任务在跑（服务重启后自动失效，避免陈旧标记卡住页面） */
+const SHEETS_JOB = { running: false, startedAt: 0, finishedAt: 0, examGuid: '', examName: '', classId: '', className: '', total: 0, done: 0, files: [], failed: [], error: '' };   /* 答题卡下载任务（后台进行，前端轮询进度） */
+
+function _readVarItems(fp) {
+  try { const j = JSON.parse(readFileSync(fp, 'utf8')); const it = j && j.items; return (it && typeof it === 'object') ? it : {}; } catch { return {}; }
+}
+function mergeVariantParts(dir) {
+  const items = {};
+  const add = (src) => { for (const k of Object.keys(src || {})) { const v = src[k]; if (Array.isArray(v) && v.length) items[k] = v; } };
+  add(_readVarItems(join(dir, 'variants.json')));
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /^variants-(part|retry)-.*\.json$/.test(f)).sort(); } catch { files = []; }
+  for (const f of files) add(_readVarItems(join(dir, f)));
+  return items;
+}
+function writeMergedVariants(dir, examName) {
+  const items = mergeVariantParts(dir);
+  const n = Object.keys(items).length;
+  if (n > 0) {
+    try { writeFileSync(join(dir, 'variants.json'), JSON.stringify({ exam: String(examName || ''), items }, null, 1), 'utf8'); } catch { /* 忽略 */ }
+  }
+  return n;
+}
+function cleanupVariantParts(dir) {
+  try { for (const f of readdirSync(dir)) if (/^variants-(part|retry)-.*\.json$/.test(f)) { try { rmSync(join(dir, f), { force: true }); } catch { /* 忽略 */ } } } catch { /* 忽略 */ }
+}
+
+function buildVariantPrompt(dir, examName, className, units, outName) {
+  const ocr = (function () { try { return JSON.parse(readFileSync(join(dir, 'ocr-text.json'), 'utf8')); } catch { return {}; } })();
+  const lostCount = {};
+  for (const st of ((missingVariantUnits(dir).dg || {}).students || [])) for (const L of (st.lost_items || [])) { if (Number(L.lost || 0) > 0) { const k = String(L.no); lostCount[k] = (lostCount[k] || 0) + 1; } }
+  const lines = [];
+  for (const u of units) {
+    const subTxt = u.subs.length > 1 ? ('（合并题：请分别给 ' + u.subs.join('、') + ' 各写 1 道变式）') : '';
+    lines.push('第' + u.no + '题（' + u.type + '，' + u.full + '分，考点：' + (u.topic || '') + '，失分人数 ' + (lostCount[u.no] || 0) + '）' + subTxt + '：' + String(ocr[u.no] || '').replace(/\s+/g, ' ').slice(0, 280));
+  }
+  const outPath = join(dir, outName);
+  return [
+    '系统自动派发：为本次数学考试补齐同构变式（补弱练习要用）。**只负责下面列出的题号**，写完这一个文件就完成任务，不要做多余探索。',
+    '【考试】' + (examName || '本次考试') + '　【班级】' + className,
+    '【工作目录】' + dir + '（你的会话工作目录已设为工作区，直接用 write 工具写下面的绝对路径即可）',
+    '【输出文件】' + outPath + '（只写这一个文件；若它已存在，先读它、保留已有题号，再补上缺的）',
+    '【逐题 OCR 文字】' + join(dir, 'ocr-text.json') + '（若该文件不存在或某题没文字，直接看裁图）　【逐题裁图】' + join(dir, 'crops') + ' 下的 q<题号>.png（每道原题裁图，图形/表格题以裁图为准）',
+    '【你负责的题号（缺一个都不行）】',
+    ...lines,
+    '【格式】{"exam":"' + (examName || '') + '","items":{"1":[{"type":"选择","full":4,"level":"A","for_question":"1","topic":"…","stem":"题干","options":[{"key":"A","text":"…"},{"key":"B","text":"…"},{"key":"C","text":"…"},{"key":"D","text":"…"}],"answer":"答案","analysis":"解析"}],"11":[{"type":"填空","full":5,"for_question":"11","stem":"…","options":[],"answer":"…","analysis":"…"}]}}（items 里只放你负责的题号；合并题 11-14 分别写 11、12、13、14 四道填空；选择题必须 ABCD 四选项；解答题 options 写 []）。',
+    '【规则】同题型、同考点、同结构、同分值，只换数据/设问，不抄原题；数据好算；答案自己解一遍并写解析。',
+    '【效率】直接用 write 工具一次写好输出文件；不要写其它文件、不要复制搬运、不要反复校验；写完只回一句“已写好”。',
+  ].join('\n');
+}
+
+async function startVariantPart(ctx, dir, job, examName, className, units, outName) {
+  const prompt = buildVariantPrompt(dir, examName, className, units, outName);
+  let hp = { ok: false, reason: '未执行' };
+  try { hp = await handoff(ctx, prompt, job.cwd); } catch (e) { hp = { ok: false, reason: String((e && e.message) || e) }; }
+  const part = { file: outName, units: units.map((u) => u.no), startedAt: hp.ok ? Date.now() : 0, sessionId: (hp && hp.sessionId) || '', ok: !!(hp && hp.ok), reason: (hp && hp.reason) || '' };
+  job.parts.push(part);
+  return part;
+}
+
+/* 只负责“开 AI 会话去补变式”（不等待）；已有任务在跑则跳过 */
+async function launchVariants(ctx, dir, examName, className, markFn) {
+  try {
+    const m0 = missingVariantUnits(dir);
+    if (!m0.miss.length) return { ok: true, started: false, miss: [] };
+    if (VAR_JOBS.has(dir)) return { ok: true, started: true, already: true, miss: m0.miss };
+    const cwd = resolve(dir, '..', '..', '..', '..');   /* <工作区>/teaching/my-workbench/analysis/<本次> → 上 4 级 = 工作区 */
+    const units = m0.miss.slice();
+    const groups = units.length <= 4 ? [units] : [units.slice(0, Math.ceil(units.length / 2)), units.slice(Math.ceil(units.length / 2))];
+    const job = { createdAt: Date.now(), lastAttemptAt: 0, retries: 0, parts: [], cwd, examName: examName || '', className: className || '' };
+    VAR_JOBS.set(dir, job);
+    const errs = [];
+    for (let gi = 0; gi < groups.length; gi += 1) {
+      const part = await startVariantPart(ctx, dir, job, examName, className, groups[gi], 'variants-part-' + (gi + 1) + '.json');
+      if (!part.ok) errs.push(part.reason || '开不出 AI 会话');
+    }
+    job.lastAttemptAt = Date.now();
+    const startedN = job.parts.filter((p) => p.ok).length;
+    if (!startedN) {
+      VAR_JOBS.delete(dir);
+      const reason = errs[0] || '无法自动开启变式会话';
+      VAR_LAST_ERR.set(dir, reason);
+      return { ok: false, started: false, miss: m0.miss, reason };
+    }
+    VAR_LAST_ERR.delete(dir);
+    if (markFn) markFn('variants', '生成同构变式', 'doing', '已开 ' + startedN + ' 个 AI 会话并行补齐 ' + units.length + ' 个单元的变式（预计 2~3 分钟；可切页面，不会中断）…');
+    return { ok: true, started: true, miss: m0.miss };
+  } catch (e) {
+    const reason = String((e && e.message) || e).slice(0, 160);
+    VAR_JOBS.delete(dir);
+    VAR_LAST_ERR.set(dir, reason);
+    return { ok: false, started: false, miss: [], reason };
+  }
+}
+
+/* 确保变式齐全：没开会话就先开；每 5 秒合并 part 文件并检查；超时自动针对缺口补开会话（最多 3 轮） */
+async function ensureVariants(ctx, dir, examName, className, markFn) {
+  try {
+    const m0 = missingVariantUnits(dir);
+    if (!m0.miss.length) { VAR_LAST_ERR.delete(dir); return { ok: true, miss: [] }; }
+    if (!VAR_JOBS.has(dir)) {
+      const lp = await launchVariants(ctx, dir, examName, className, markFn);
+      if (!lp.ok) return { ok: false, miss: m0.miss, reason: lp.reason || '无法自动开启变式会话' };
+    }
+    const job = VAR_JOBS.get(dir);
+    const deadline = job.createdAt + 14 * 60 * 1000;
+    let lastMark = 0;
+    while (Date.now() < deadline) {
+      await new Promise((r2) => setTimeout(r2, 5000));
+      writeMergedVariants(dir, examName);
+      const m1 = missingVariantUnits(dir);
+      if (!m1.miss.length) {
+        cleanupVariantParts(dir);
+        VAR_JOBS.delete(dir);
+        VAR_LAST_ERR.delete(dir);
+        return { ok: true, miss: [] };
+      }
+      const nowT = Date.now();
+      const lastLaunch = job.parts.reduce((mx, p) => Math.max(mx, Number(p.startedAt) || 0), job.lastAttemptAt || 0);
+      const waitMs = job.retries === 0 ? 150000 : 120000;
+      if (job.retries < 3 && nowT - lastLaunch > waitMs) {
+        job.retries += 1;
+        job.lastAttemptAt = nowT;
+        const retryUnits = m1.miss.slice();
+        const groups2 = retryUnits.length <= 4 ? [retryUnits] : [retryUnits.slice(0, Math.ceil(retryUnits.length / 2)), retryUnits.slice(Math.ceil(retryUnits.length / 2))];
+        if (markFn) markFn('variants', '生成同构变式', 'doing', 'AI 还没写齐，正在自动重试补齐（第 ' + job.retries + ' 轮，还缺 ' + retryUnits.length + ' 个单元）…');
+        for (let gi = 0; gi < groups2.length; gi += 1) {
+          await startVariantPart(ctx, dir, job, examName, className, groups2[gi], 'variants-retry-' + job.retries + (groups2.length > 1 ? '-' + (gi + 1) : '') + '.json');
+        }
+        continue;
+      }
+      if (markFn && nowT - lastMark > 12000) {
+        lastMark = nowT;
+        markFn('variants', '生成同构变式', 'doing', 'AI 正在并行写变式…已等 ' + Math.round((nowT - job.createdAt) / 1000) + ' 秒（还缺 ' + m1.miss.map((u) => '第' + u.no + '题').join('、') + '）');
+      }
+    }
+    writeMergedVariants(dir, examName);
+    const m2 = missingVariantUnits(dir);
+    VAR_JOBS.delete(dir);
+    if (!m2.miss.length) { cleanupVariantParts(dir); VAR_LAST_ERR.delete(dir); return { ok: true, miss: [] }; }
+    const reason = 'AI 补齐变式超时（已等 14 分钟），仍缺：' + m2.miss.map((u) => '第' + u.no + '题').join('、');
+    VAR_LAST_ERR.set(dir, reason);
+    return { ok: false, miss: m2.miss, reason };
+  } catch (e) {
+    const reason = String((e && e.message) || e).slice(0, 160);
+    VAR_JOBS.delete(dir);
+    VAR_LAST_ERR.set(dir, reason);
+    return { ok: false, miss: [], reason };
+  }
+}
+
+/* 按考试名里的日期（如 2026109… / 20261126… / 2026.11.26…）判断考试先后；解析不到就用目录名/修改时间 */
+function parseExamYmd(name) {
+  const dg = String(name || '').replace(/[^0-9]/g, '');
+  if (dg.length < 7) return 0;
+  const y = Number(dg.slice(0, 4));
+  if (y < 2000 || y > 2100) return 0;
+  const rest = dg.slice(4);
+  let mo = 0; let dd = 0;
+  if (rest.length >= 4) { mo = Number(rest.slice(0, 2)); dd = Number(rest.slice(2, 4)); }
+  else if (rest.length === 3) {
+    mo = Number(rest.slice(0, 2)); dd = Number(rest.slice(2, 3));
+    if (!(mo >= 1 && mo <= 12)) { mo = Number(rest.slice(0, 1)); dd = Number(rest.slice(1, 3)); }
+  } else return 0;
+  if (!(mo >= 1 && mo <= 12) || !(dd >= 1 && dd <= 31)) return 0;
+  return Date.UTC(y, mo - 1, dd);
+}
+function analysisExamTime(dir, examName) {
+  const t1 = parseExamYmd(examName);
+  if (t1) return t1;
+  const mm = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(basename(dir));
+  if (mm) return Date.UTC(Number(mm[1]), Number(mm[2]) - 1, Number(mm[3]), Number(mm[4]), Number(mm[5]));
+  try { return statSync(dir).mtimeMs; } catch { return 0; }
+}
+/* 找同班的上一次分析：按考试日期早于本次、且离本次最近的一次；找不到返回 null */
+function findPrevAnalysis(data, cls, curDir, curExam) {
+  const curT = analysisExamTime(curDir, curExam);
+  const cands = [];
+  const seen = new Set();
+  for (const a of (data.analyses || [])) {
+    if (!a.dir || a.dir === curDir || !existsSync(a.dir)) continue;
+    if (cls && !(a.classId === cls.id || a.className === cls.name)) continue;
+    if (seen.has(a.dir)) continue;
+    seen.add(a.dir);
+    let ex = a.examName || '';
+    if (!ex) { try { ex = String((JSON.parse(readFileSync(join(a.dir, 'diagnosis.json'), 'utf8')).exam || {}).name || ''); } catch { /* 忽略 */ } }
+    cands.push({ dir: a.dir, examName: ex, t: analysisExamTime(a.dir, ex) });
+  }
+  try {
+    const abase = dirname(curDir);   /* <工作区>/teaching/my-workbench/analysis：模块级函数不能依赖闭包里的 root() */
+    const want = cls ? String(cls.name || '').replace(/\s+/g, '') : '';
+    for (const n of readdirSync(abase)) {
+      const dir = join(abase, n);
+      if (dir === curDir || seen.has(dir)) continue;
+      if (want && n.replace(/\s+/g, '').indexOf(want) < 0) continue;
+      let ex = '';
+      try { ex = String((JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8')).exam || {}).name || ''); } catch { continue; }
+      if (!ex) continue;
+      seen.add(dir);
+      cands.push({ dir, examName: ex, t: analysisExamTime(dir, ex) });
+    }
+  } catch { /* 忽略 */ }
+  const prevs = cands.filter((x) => x.t && curT && x.t < curT - 6 * 3600 * 1000).sort((a, b) => b.t - a.t);
+  return prevs.length ? prevs[0] : null;
+}
+function prevCompareArgs(prev) {
+  const out = [];
+  if (!prev || !prev.dir) return out;
+  try {
+    const ps = ['scores.json', 'diagnosis.json'].map((f) => join(prev.dir, f)).find((p) => existsSync(p));
+    if (ps) out.push('--prev-scores', ps);
+    const pr = (existsSync(join(prev.dir, 'raw')) ? readdirSync(join(prev.dir, 'raw')) : []).find((n) => /综合成绩表.*\.xlsx$/i.test(n));
+    if (pr) out.push('--prev-school-rank', join(prev.dir, 'raw', pr));
+  } catch { /* 忽略 */ }
+  return out;
+}
+
+/* 分析结束后的「自动同步」：把最新分析交付物同步进工作台数据（班级名单、错题库、整体学情缓存标记、诊断趋势兜底），
+   让班级学情/座位表/错题库/工作台不用刷新就能看到最新结果。可重复调用（幂等）。 */
+function syncAnalysisDeliverables(rootDir, rec, cls) {
+  try {
+    if (!rec || !rec.dir || !existsSync(rec.dir)) return { ok: false, reason: '分析目录不存在' };
+    const data = readData(rootDir).data;
+    const dir = rec.dir;
+    const dgFile = join(dir, 'diagnosis.json');
+    let dg = null;
+    try { dg = JSON.parse(readFileSync(dgFile, 'utf8')); } catch { dg = null; }
+    const examName = String(rec.examName || (dg && dg.exam && dg.exam.name) || '');
+    let clsNow = null;
+    const cid0 = String(rec.classId || (cls && cls.id) || '');
+    const cn0 = String(rec.className || (cls && cls.name) || '');
+    if (cid0) clsNow = (data.classes || []).find((c) => c.id === cid0) || null;
+    if (!clsNow && cn0) clsNow = (data.classes || []).find((c) => c.name === cn0) || null;
+    /* 1) 班级名单：从最新一次诊断同步 */
+    let names = [];
+    if (dg) names = (dg.students || []).filter((x) => x && !x.absent && x.total != null).map((x) => String(x.name || '').trim()).filter(Boolean);
+    if (clsNow && names.length) clsNow.students = names;
+    /* 2) 诊断趋势兜底：缺 trend 且有上一次分析 → 带 --history 补跑一次诊断 */
+    let trendFixed = false;
+    try {
+      if (dg && !dg.trend && existsSync(join(dir, 'scores.json'))) {
+        const prev = findPrevAnalysis(data, clsNow || cls || null, dir, examName);
+        if (prev) {
+          const ps0 = ['scores.json', 'diagnosis.json'].map((f) => join(prev.dir, f)).find((p0) => existsSync(p0));
+          if (ps0) {
+            const sk = join(rootDir, 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts');
+            const aArgs = [join(sk, 'diagnose.py'), '--scores', join(dir, 'scores.json'), '--out', join(dir, 'diagnosis.json'), '--history', ps0];
+            if (existsSync(join(dir, 'topics.json'))) aArgs.push('--paper', join(dir, 'topics.json'));
+            const rr = runPy(aArgs, dir);
+            if (rr && rr.ok) { try { dg = JSON.parse(readFileSync(dgFile, 'utf8')); } catch { /* 忽略 */ } trendFixed = true; }
+          }
+        }
+      }
+    } catch { /* 忽略 */ }
+    /* 3) 错题库：本次考试 → data.errorBank（同班同考试覆盖，保留其它考试） */
+    let bankN = 0;
+    try {
+      const bankDir = join(dir, '错题库');
+      const cards = [];
+      const walkB = (p0, depth) => {
+        if (depth > 4) return;
+        let ns = [];
+        try { ns = readdirSync(p0); } catch { return; }
+        for (const nm of ns) {
+          const f0 = join(p0, nm);
+          let st;
+          try { st = statSync(f0); } catch { continue; }
+          if (st.isDirectory()) { if (nm === '原卷') continue; walkB(f0, depth + 1); }
+          else if (nm.endsWith('.json') && f0.indexOf('题目') >= 0) {
+            try { const c0 = JSON.parse(readFileSync(f0, 'utf8')); if (c0 && c0.no) cards.push({ c: c0, f: f0 }); } catch { /* 忽略 */ }
+          }
+        }
+      };
+      if (existsSync(bankDir)) walkB(bankDir, 0);
+      if (cards.length) {
+        const cidNow = clsNow ? clsNow.id : cid0;
+        const cnNow = clsNow ? clsNow.name : (rec.className || cn0 || '');
+        const kept = (data.errorBank || []).filter((x) => !(x.classId === cidNow && x.examName === examName));
+        const tNow = nowIso();
+        /* 裁图 / OCR 题干（供错题库页面展开显示错题卡片，点击看大图） */
+        const cropsDir = join(dir, 'crops');
+        let cropKeys = [];
+        try { cropKeys = readdirSync(cropsDir).filter((f) => /^q.*\.png$/i.test(f)).map((f) => f.replace(/^q/, '').replace(/\.png$/i, '')); } catch { cropKeys = []; }
+        let ocrMap = {};
+        try { ocrMap = JSON.parse(readFileSync(join(dir, 'ocr-text.json'), 'utf8')); } catch { ocrMap = {}; }
+        /* OCR 按题号切段：合并计分题（11-14）的 OCR 常合在一起，按“题号.”边界拆开，错题详情只显示该题的题干 */
+        const ocrSegs = (function () {
+          const segs = {};
+          for (const k0 of Object.keys(ocrMap)) {
+            const txt = String(ocrMap[k0] || '');
+            const re = /(?:^|\n)\s*(\d{1,2})\s*[.、．]/g;
+            const ms = []; let m0;
+            while ((m0 = re.exec(txt)) !== null) ms.push({ no: m0[1], idx: m0.index, end: m0.index + m0[0].length });
+            for (let i = 0; i < ms.length; i += 1) {
+              const end0 = i + 1 < ms.length ? ms[i + 1].idx : txt.length;
+              const seg = txt.slice(ms[i].end, end0).replace(/\s+/g, ' ').trim();
+              if (seg && !segs[ms[i].no]) segs[ms[i].no] = (ms[i].no + '．' + seg).slice(0, 600);
+            }
+          }
+          return segs;
+        })();
+        /* 合并计分题（如 11-14）对应成绩分析里那张合并裁图 q11-14.png */
+        const mergedRangesOf = (no) => {
+          const n0 = Number(no);
+          for (const k0 of cropKeys) {
+            if (k0.indexOf('-') > 0) {
+              const ab = k0.split('-');
+              if (n0 >= Number(ab[0]) && n0 <= Number(ab[1])) return { key: k0, a: Number(ab[0]), b: Number(ab[1]) };
+            }
+          }
+          return null;
+        };
+        const findCrop = (no) => {
+          const noS = String(no);
+          const mr = mergedRangesOf(noS);
+          if (mr) {
+            const f0 = join(cropsDir, 'q' + mr.key + '.png');
+            if (existsSync(f0)) return f0;
+          }
+          if (cropKeys.indexOf(noS) >= 0) return join(cropsDir, 'q' + noS + '.png');
+          for (const k0 of cropKeys) {
+            if (k0.indexOf('-') > 0) {
+              const ab = k0.split('-');
+              if (Number(noS) >= Number(ab[0]) && Number(noS) <= Number(ab[1])) return join(cropsDir, 'q' + k0 + '.png');
+            }
+          }
+          return '';
+        };
+        for (const it0 of cards) {
+          const c0 = it0.c;
+          const noS = String(c0.no);
+          const full = Number(c0.full) || 0;
+          const rate = Number(c0.class_rate) || 0;
+          const zc = (c0.students || []).filter((x) => Number(x.got) === 0).length;
+          /* 错题裁图：优先 crops/q<题号>.png（合并题 11-14 会映射到 q11-14.png）；再找题目目录里的 第X题.png */
+          let img = findCrop(noS);
+          if (!img) { try { const rel = String(c0.image || c0.png || ''); if (rel) { const cand = join(dirname(it0.f), rel); if (existsSync(cand)) img = cand; } } catch { /* 忽略 */ } }
+          let ocr = '';
+          try {
+            const mr0 = mergedRangesOf(noS);
+            if (mr0) {
+              /* 合并题：OCR 也取这一整块（与合并裁图一致，都是原卷错题文字，不含变式） */
+              const segs0 = [];
+              for (let n0 = mr0.a; n0 <= mr0.b; n0 += 1) { const s0 = ocrSegs[String(n0)] || ''; if (s0) segs0.push(s0); }
+              ocr = segs0.join(String.fromCharCode(10)).slice(0, 900);
+              if (!ocr) { for (const k0 of Object.keys(ocrMap)) { if (k0 === mr0.key) { ocr = String(ocrMap[k0] || '').replace(/\s+/g, ' ').trim().slice(0, 900); if (ocr) break; } } }
+            } else {
+              ocr = ocrSegs[noS] || '';
+              if (!ocr) ocr = String(ocrMap[noS] || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+            }
+          } catch { ocr = ''; }
+          kept.push({
+            id: newId('b_'), classId: cidNow, className: cnNow, examId: '', examName,
+            no: noS, type: String(c0.type || ''), topic: String(c0.topic || ''),
+            score: full, rate, avg: Math.round(full * rate * 10) / 10, zeroCount: zc,
+            file: it0.f, image: img || '', dir: dir, ocr, scope: 'class',
+            createdAt: tNow,
+          });
+        }
+        data.errorBank = kept;
+        bankN = cards.length;
+      }
+    } catch { /* 忽略 */ }
+    /* 4) 标记同步时间与记录 */
+    const tSync = nowIso();
+    let recNow = null;
+    try {
+      recNow = (data.analyses || []).find((x) => (rec.id && x.id === rec.id) || (x.dir && x.dir === dir)) || null;
+      if (recNow) {
+        recNow.at = recNow.at || recNow.createdAt || tSync;
+        recNow.name = recNow.name || ((recNow.className || cn0 ? (recNow.className || cn0) + ' · ' : '') + (examName || '成绩分析'));
+        recNow.syncedAt = recNow.createdAt || tSync;
+      }
+    } catch { /* 忽略 */ }
+    data.settings = data.settings || {};
+    data.settings.analysisSyncAt = tSync;
+    data.settings.analysisSync = { classId: clsNow ? clsNow.id : cid0, className: clsNow ? clsNow.name : cn0, examName, dir, at: tSync, students: names.length, bank: bankN, examId: recNow ? recNow.id : '' };
+    /* 分析完成即同步到多班对比（同场考试去重/覆盖） */
+    try { syncExamsFromAnalyses(data); } catch { /* 忽略 */ }
+    writeData(rootDir, data);
+    return { ok: true, students: names.length, bank: bankN, examName, cls: clsNow ? clsNow.name : cn0, trendFixed };
+  } catch (e) {
+    return { ok: false, reason: String((e && e.message) || e).slice(0, 120) };
+  }
+}
+
+/* 整年级质量分析报告产物（多班对比页的「打开/下载」按钮用）：扫描报告目录里的 docx/xlsx/pptx，不依赖用户手工登记 */
+function gradeReportDirs(rootDir) {
+  const out = [];
+  const seen = new Set();
+  for (const base of [String(rootDir || ''), join(String(rootDir || ''), '2026-11期中分析')]) {
+    if (!base) continue;
+    let names = [];
+    try { names = readdirSync(base); } catch { names = []; }
+    for (const nm of names) {
+      if (!/^质量分析报告/.test(nm)) continue;
+      const dir = resolve(join(base, nm));
+      if (seen.has(dir.toLowerCase())) continue;
+      let st;
+      try { st = statSync(dir); } catch { continue; }
+      if (!st.isDirectory()) continue;
+      let has = false;
+      try { has = readdirSync(dir).some((f) => /\.(pptx|docx|xlsx|pdf)$/i.test(f)); } catch { has = false; }
+      if (!has) continue;
+      seen.add(dir.toLowerCase());
+      out.push({ dir, name: nm, mtime: st.mtimeMs || 0 });
+    }
+  }
+  out.sort((a, b) => b.mtime - a.mtime);
+  return out;
+}
+function gradeReports(rootDir) {
+  const reports = [];
+  const order = ['pptx', 'docx', 'xlsx'];
+  for (const d of gradeReportDirs(rootDir)) {
+    const byStem = new Map();
+    let files = [];
+    try { files = readdirSync(d.dir); } catch { files = []; }
+    for (const fn of files) {
+      const m = /^(.*)\.(pptx|docx|xlsx)$/i.exec(fn);
+      if (!m) continue;
+      let st;
+      try { st = statSync(join(d.dir, fn)); } catch { continue; }
+      if (!st.isFile()) continue;
+      const kind = m[2].toLowerCase();
+      if (!byStem.has(m[1])) byStem.set(m[1], []);
+      byStem.get(m[1]).push({ kind, name: fn, path: join(d.dir, fn), size: st.size, mtime: st.mtime.toISOString() });
+    }
+    for (const [stem, fsx] of byStem.entries()) {
+      fsx.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+      const kinds = fsx.map((f) => f.kind);
+      if (!kinds.includes('pptx') && !kinds.includes('docx')) continue;
+      reports.push({
+        id: d.name + '|' + stem,
+        title: stem,
+        dir: d.dir,
+        updatedAt: fsx[0].mtime,
+        files: fsx,
+        kinds,
+        hasAll: order.every((k) => kinds.includes(k)),
+      });
+    }
+  }
+  reports.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  return reports;
+}
+function isGradeReportPath(rootDir, fullPath) {
+  try {
+    const fp = resolve(String(fullPath || ''));
+    if (!/\.(pptx|docx|xlsx|pdf)$/i.test(fp)) return false;
+    const lower = fp.toLowerCase();
+    for (const d of gradeReportDirs(rootDir)) {
+      const dl = d.dir.toLowerCase();
+      if (lower.startsWith(dl + '\\')) return true;
+    }
+  } catch { /* 忽略 */ }
+  return false;
+}
+
+function stepOk(a) {
+  return !!(a && Array.isArray(a.steps) && a.steps.length && a.steps.every((x) => x.status === 'done'));
+}
+
+const SHEET_JOBS = new Map();
+
+function workspaceRoot(ctx) {
+  const reg = svcOf(ctx, 'workspaceRegistry');
+  let listed = [];
+  try { listed = (reg && typeof reg.list === 'function' ? reg.list() : []) || []; } catch { listed = []; }
+  const norm = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase();
+  const known = (p) => !listed.length || listed.some((w) => w && norm(w.path) === norm(p));
+  try {
+    const sc = svcOf(ctx, 'sessionController');
+    const cur = sc && typeof sc.current === 'function' ? sc.current() : undefined;
+    const wid = cur && (cur.workspaceId || (cur.workspace && cur.workspace.id));
+    if (wid && reg && typeof reg.get === 'function') {
+      const w = reg.get(wid);
+      if (w && w.path && known(w.path)) return w.path;
+    }
+    const p = cur && (cur.workspacePath || (cur.workspace && cur.workspace.path));
+    if (p && known(p)) return p;
+  } catch { /* 下一个 */ }
+  try {
+    const hit = listed.find((w) => w && w.path);
+    if (hit) return hit.path;
+  } catch { /* 忽略 */ }
+  return process.cwd();
+}
+
+const dataFile = (root) => join(root, 'teaching', 'my-workbench', 'data.json');
+const uploadsDir = (root) => join(root, 'teaching', 'my-workbench', 'uploads');
+
+/* ================= 静态数据加密（AES-256-GCM，主密钥由 Windows DPAPI 封装） =================
+ * data.json 与课程表数据以随机 IV + 认证标签的密文形式落盘；主密钥只以当前 Windows 用户的
+ * DPAPI 密文保存在 my-workbench/.vault-key.json，不随页面/API 返回，也不写入日志。
+ * 这是“本机同一 Windows 用户”级保护：可阻止直接拿文件、换账号或简单离线查看，不能替代杀毒/系统补丁。
+ */
+const VAULT_FORMAT = 'my-workbench-vault';
+const VAULT_VERSION = 1;
+const VAULT_KEY_WRAP = 'dpapi-currentuser';
+const VAULT_KEY_FILE = '.vault-key.json';
+const VAULT_KEY_CACHE = new Map();
+const DPAPI_WRAP_PS = "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security;$in=[Console]::In.ReadToEnd().Trim();$b=[Convert]::FromBase64String($in);$e=[Security.Cryptography.ProtectedData]::Protect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser);[Console]::Out.Write([Convert]::ToBase64String($e))";
+const DPAPI_UNWRAP_PS = "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security;$in=[Console]::In.ReadToEnd().Trim();$b=[Convert]::FromBase64String($in);$e=[Security.Cryptography.ProtectedData]::Unprotect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser);[Console]::Out.Write([Convert]::ToBase64String($e))";
+function wbVaultKeyPath(root) { return join(root, 'teaching', 'my-workbench', VAULT_KEY_FILE); }
+function wbDpapi(buf, protect) {
+  const ps = join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const exe = existsSync(ps) ? ps : 'powershell.exe';
+  try {
+    const out = execFileSync(exe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', protect ? DPAPI_WRAP_PS : DPAPI_UNWRAP_PS], {
+      input: buf.toString('base64'), encoding: 'utf8', timeout: 20000, windowsHide: true, maxBuffer: 1024 * 1024,
+    });
+    return Buffer.from(String(out || '').replace(/\s+/g, ''), 'base64');
+  } catch (e) {
+    throw new Error('系统密钥保护失败（Windows DPAPI 不可用）：' + String((e && e.message) || e).slice(0, 120));
+  }
+}
+function wbVaultKey(root, create) {
+  const kp = wbVaultKeyPath(root);
+  const cacheKey = kp.toLowerCase();
+  if (VAULT_KEY_CACHE.has(cacheKey)) return VAULT_KEY_CACHE.get(cacheKey);
+  if (existsSync(kp)) {
+    let j = null;
+    try { j = JSON.parse(readFileSync(kp, 'utf8')); } catch { /* 下面统一报错 */ }
+    if (!j || j.format !== 'my-workbench-vault-key' || j.wrap !== VAULT_KEY_WRAP || typeof j.wrappedKey !== 'string') throw new Error('数据密钥文件损坏或格式不对');
+    const key = wbDpapi(Buffer.from(j.wrappedKey, 'base64'), false);
+    if (!key || key.length !== 32) throw new Error('数据密钥解封失败（长度不符）');
+    VAULT_KEY_CACHE.set(cacheKey, key);
+    return key;
+  }
+  if (!create) throw new Error('找不到加密数据的主密钥');
+  const key = randomBytes(32);
+  const wrapped = wbDpapi(key, true);
+  const kf = { format: 'my-workbench-vault-key', version: 1, wrap: VAULT_KEY_WRAP, wrappedKey: wrapped.toString('base64'), createdAt: nowIso() };
+  mkdirSync(dirname(kp), { recursive: true });
+  writeFileSync(kp, JSON.stringify(kf, null, 2), { encoding: 'utf8', mode: 0o600 });
+  VAULT_KEY_CACHE.set(cacheKey, key);
+  return key;
+}
+function wbVaultAad(label) { return Buffer.from('my-workbench-vault|' + String(label || 'data') + '|v1', 'utf8'); }
+function wbVaultEncrypt(obj, root, label) {
+  const key = wbVaultKey(root, true);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(wbVaultAad(label));
+  const ct = Buffer.concat([cipher.update(Buffer.from(JSON.stringify(obj), 'utf8')), cipher.final()]);
+  return JSON.stringify({ format: VAULT_FORMAT, version: VAULT_VERSION, alg: 'AES-256-GCM', keyId: createHash('sha256').update(key).digest('hex').slice(0, 16), iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: ct.toString('base64') });
+}
+function wbVaultDecrypt(text, root, label) {
+  let env = null;
+  try { env = JSON.parse(text); } catch { throw new Error('加密数据文件不是合法 JSON'); }
+  if (!env || env.format !== VAULT_FORMAT) return null;
+  if (env.version !== VAULT_VERSION || env.alg !== 'AES-256-GCM') throw new Error('不支持的加密数据版本');
+  const key = wbVaultKey(root, false);
+  const keyId = createHash('sha256').update(key).digest('hex').slice(0, 16);
+  if (env.keyId && env.keyId !== keyId) throw new Error('加密数据的密钥不匹配');
+  const iv = Buffer.from(String(env.iv || ''), 'base64');
+  const tag = Buffer.from(String(env.tag || ''), 'base64');
+  if (iv.length !== 12 || tag.length !== 16) throw new Error('加密数据格式错误');
+  try {
+    const d = createDecipheriv('aes-256-gcm', key, iv);
+    d.setAAD(wbVaultAad(label));
+    d.setAuthTag(tag);
+    const pt = Buffer.concat([d.update(Buffer.from(String(env.data || ''), 'base64')), d.final()]);
+    return JSON.parse(pt.toString('utf8'));
+  } catch { throw new Error('加密数据完整性校验失败（可能被篡改或密钥不匹配）'); }
+}
+function wbReadVaultJson(file, root, label) {
+  if (!existsSync(file)) return null;
+  const text = readFileSync(file, 'utf8');
+  const plain = wbVaultDecrypt(text, root, label);
+  return plain === null ? JSON.parse(text) : plain;
+}
+function wbAtomicWrite(file, body) {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = file + '.tmp-' + process.pid + '-' + randomBytes(4).toString('hex');
+  writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600 });
+  try {
+    for (let i = 0; i < 10; i += 1) {
+      try { renameSync(tmp, file); return; } catch (e) {
+        const until = Date.now() + 30 * (i + 1);
+        while (Date.now() < until) { /* 等文件锁释放 */ }
+      }
+    }
+    throw new Error('替换加密数据文件失败');
+  } finally { try { if (existsSync(tmp)) rmSync(tmp, { force: true }); } catch { /* 忽略 */ } }
+}
+function wbWriteVaultJson(file, obj, root, label) {
+  const sealed = wbVaultEncrypt(obj, root, label);
+  wbAtomicWrite(file, sealed);
+  return sealed;
+}
+/* 首次加载新版：把旧明文 data.json / 课程表改为密文；旧明文只保存在内存，不另留明文备份。迁移前先做完整解密回读。 */
+function wbMigrateVaultFiles(rootDir) {
+  const jobs = [
+    { file: dataFile(rootDir), label: 'data', normalizeData: true },
+    { file: join(rootDir, 'teaching', 'course-table', 'data.json'), label: 'course', normalizeData: false },
+  ];
+  const migrated = [];
+  for (const job of jobs) {
+    if (!existsSync(job.file)) continue;
+    const rawText = readFileSync(job.file, 'utf8');
+    let obj = JSON.parse(rawText);
+    if (obj && obj.format === VAULT_FORMAT) continue;
+    if (job.normalizeData) obj = normalize(obj);
+    if (job.label === 'course' && (!obj || !Array.isArray(obj.periods) || !Array.isArray(obj.courses))) throw new Error('课程表数据格式不对，跳过加密迁移');
+    const sealed = wbVaultEncrypt(obj, rootDir, job.label);
+    const back = wbVaultDecrypt(sealed, rootDir, job.label);
+    if (!back || JSON.stringify(back) !== JSON.stringify(obj)) throw new Error('加密迁移回读校验失败：' + job.label);
+    const dirB = join(rootDir, 'teaching', 'my-workbench', 'backups', 'vault');
+    mkdirSync(dirB, { recursive: true });
+    const stamp = nowIso().replace(/[:.]/g, '-');
+    writeFileSync(join(dirB, job.label + '-' + stamp + '.enc.json'), sealed, { encoding: 'utf8', flag: 'wx' });
+    wbAtomicWrite(job.file, sealed);
+    migrated.push(job.label);
+  }
+  return migrated;
+}
+
+/* ---------------- 数据 ---------------- */
+
+/* ================= 教师头像（2026-12-18：用户提供的「教师头像最终版.zip」20 张） =================
+ * 学科×男/女。这里保存公开元数据；实际图片在 assets/avatars/，通过只读接口供页面显示。
+ * 用户自定义头像不入磁盘图片目录，而是 320px WebP data URL 随已加密的 profile 一起保存。
+ */
+const WB_PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
+const WB_AVATAR_DIR = join(WB_PLUGIN_DIR, 'assets', 'avatars');
+/* 市场安装副本位于 profile/node_modules，不在 <工作区>/my-workbench。插件自带脚本必须用自身目录定位。 */
+function ensureBundledSkills(rootDir) {
+  try {
+    const src = join(WB_PLUGIN_DIR, 'assets', 'skills', 'junior-math-score-diagnosis');
+    const dst = join(rootDir, 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis');
+    if (!existsSync(join(src, 'SKILL.md')) || existsSync(join(dst, 'SKILL.md'))) return false;
+    mkdirSync(dirname(dst), { recursive: true });
+    cpSync(src, dst, { recursive: true, force: false, errorOnExist: false, filter: (p) => !String(p).includes('__pycache__') });
+    return true;
+  } catch { return false; }
+}
+const TEACHER_AVATAR_GROUPS = [['chinese','语文'],['math','数学'],['english','英语'],['physics','物理'],['chemistry','化学'],['biology','生物'],['geography','地理'],['music','音乐'],['art','美术'],['pe','体育']];
+const TEACHER_AVATARS = TEACHER_AVATAR_GROUPS.flatMap(([code, subject]) => [
+  { id: 'teacher-' + code + '-m', code, subject, gender: '男', label: subject + ' · 男老师', file: 'teacher-' + code + '-m.webp' },
+  { id: 'teacher-' + code + '-f', code, subject, gender: '女', label: subject + ' · 女老师', file: 'teacher-' + code + '-f.webp' },
+]);
+const TEACHER_AVATAR_BY_ID = Object.fromEntries(TEACHER_AVATARS.map((a) => [a.id, a]));
+const OLD_AVATAR_IDS = new Set(['cat', 'bear', 'fox', 'panda', 'rabbit', 'penguin']);
+const CUSTOM_AVATAR_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+const CUSTOM_AVATAR_MAX = 900 * 1024;
+function defaultTeacherAvatar(subject) {
+  const s = String(subject || '');
+  const hit = TEACHER_AVATAR_GROUPS.find(([, label]) => s.indexOf(label) >= 0);
+  /* 新用户默认学科是数学；其他未收录的学科（如道法/历史）先落数学·男老师款，可在头像栏再选或上传。 */
+  return hit ? ('teacher-' + hit[0] + '-m') : 'teacher-math-m';
+}
+function validCustomAvatar(s) {
+  const v = String(s || '');
+  if (!CUSTOM_AVATAR_RE.test(v) || v.length > CUSTOM_AVATAR_MAX) return false;
+  try {
+    const raw = Buffer.from(v.slice(v.indexOf(',') + 1), 'base64');
+    if (raw.length < 100 || raw.length > CUSTOM_AVATAR_MAX) return false;
+    if (/^data:image\/png/.test(v)) return raw[0] === 0x89 && raw[1] === 0x50 && raw[2] === 0x4E && raw[3] === 0x47;
+    if (/^data:image\/jpeg/.test(v)) return raw[0] === 0xFF && raw[1] === 0xD8;
+    if (/^data:image\/webp/.test(v)) return raw.slice(0, 4).toString('ascii') === 'RIFF' && raw.slice(8, 12).toString('ascii') === 'WEBP';
+    return false;
+  } catch { return false; }
+}
+function normalizeAvatar(v, subject) {
+  const s = String(v || '');
+  if (TEACHER_AVATAR_BY_ID[s]) return s;
+  if (validCustomAvatar(s)) return s;
+  /* 旧版 cat/bear/... 不再作为首选：升级后自动落到按学科匹配的新教师头像；用户可随时换。 */
+  return defaultTeacherAvatar(subject);
+}
+
+function emptyData() {
+  return {
+    version: 3,
+    classes: [], courses: [], timetable: [], timetableImports: [], exams: [], errorBank: [], analyses: [], seats: {}, todos: [], deliverables: [], shuotiTasks: [], retestPapers: [],
+    analysisJob: null,
+    analysisRunning: null,
+    settings: {
+      qitian: { account: '', password: '', role: '', lastLoginAt: '' },
+      profile: { name: '', grade: '', subject: '', textbook: '', avatar: 'teacher-math-m', school: '', done: false, updatedAt: '' },
+      reminder: { enabled: false, morningBrief: true, advance: 10, channel: 'system', webhook: '', token: '', email: { host: 'smtp.qq.com', port: 465, user: '', pass: '', to: '' }, remindUntil: '', planAt: '', asked: false, memoEnabled: false, memoTime: '20:00', lastMemoReminder: '' },
+      weather: { at: 0, city: '', place: null, payload: null },
+      ai: { baseUrl: 'https://api.deepseek.com', key: '', model: 'deepseek-chat' },
+    },
+  };
+}
+
+function normalize(raw) {
+  const d = emptyData();
+  if (!raw || typeof raw !== 'object') return d;
+  if (Array.isArray(raw.classes)) {
+    d.classes = raw.classes.map((c, i) => ({
+      id: String(c.id || newId('c_')),
+      name: String(c.name || '班级' + (i + 1)).trim() || '班级' + (i + 1),
+      color: String(c.color || PALETTE[i % PALETTE.length]),
+      students: Array.isArray(c.students) ? c.students.map((s) => String(s).trim()).filter(Boolean) : [],
+      createdAt: c.createdAt || nowIso(),
+    }));
+  }
+  const classIdOf = (nm) => {
+    const hit = d.classes.find((c) => c.name === String(nm || '').trim());
+    return hit ? hit.id : '';
+  };
+  if (Array.isArray(raw.courses)) {
+    d.courses = raw.courses.map((c) => ({
+      id: String(c.id || newId('l_')),
+      date: todayStr(c.date),
+      start: String(c.start || ''),
+      end: String(c.end || ''),
+      classId: String(c.classId || classIdOf(c.className) || ''),
+      className: String(c.className || ''),
+      subject: String(c.subject || '数学'),
+      note: String(c.note || (c.period ? '原第 ' + c.period + ' 节' : '')),
+    }));
+  } else if (Array.isArray(raw.lessons)) {
+    /* v1 → v2 迁移 */
+    d.courses = raw.lessons.map((l) => ({
+      id: String(l.id || newId('l_')),
+      date: todayStr(l.date),
+      start: '',
+      end: '',
+      classId: classIdOf(l.className),
+      className: String(l.className || ''),
+      subject: String(l.subject || '数学'),
+      note: l.period ? '原第 ' + l.period + ' 节' : '',
+    }));
+  }
+  if (Array.isArray(raw.timetable)) {
+    d.timetable = raw.timetable.map((t) => ({
+      id: String(t.id || newId('t_')),
+      weekday: Math.min(7, Math.max(1, Number(t.weekday) || 1)),
+      period: Number(t.period) || 0,
+      classId: String(t.classId || ''),
+      className: String(t.className || ''),
+      subject: String(t.subject || '数学'),
+      start: String(t.start || '08:00'),
+      end: String(t.end || '08:45'),
+    }));
+  }
+  if (raw.settings && raw.settings.reminder) {
+    const r = raw.settings.reminder;
+    d.settings.reminder = {
+      enabled: !!r.enabled,
+      morningBrief: r.morningBrief !== false,
+      advance: Math.min(120, Math.max(0, Number(r.advance) || 10)),
+      channel: String(r.channel || 'system'),
+      webhook: String(r.webhook || ''),
+      token: String(r.token || ''),
+      email: {
+        host: String((r.email && r.email.host) || 'smtp.qq.com'),
+        port: Number((r.email && r.email.port) || 465),
+        user: String((r.email && r.email.user) || ''),
+        pass: String((r.email && r.email.pass) || ''),
+        to: String((r.email && r.email.to) || ''),
+      },
+      remindUntil: String(r.remindUntil || ''),
+      planAt: String(r.planAt || ''),
+      asked: !!r.asked,
+      memoEnabled: !!r.memoEnabled,
+      memoTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(String(r.memoTime || '')) ? String(r.memoTime) : '20:00',
+      lastMemoReminder: String(r.lastMemoReminder || ''),
+    };
+  }
+  if (raw.settings && raw.settings.ai) {
+    const a = raw.settings.ai;
+    d.settings.ai = {
+      baseUrl: String(a.baseUrl || 'https://api.deepseek.com'),
+      key: String(a.key || ''),
+      model: String(a.model || 'deepseek-chat'),
+    };
+  }
+  if (raw.settings && raw.settings.weather) {
+    d.settings.weather = {
+      at: Number(raw.settings.weather.at) || 0,
+      city: String(raw.settings.weather.city || ''),
+      place: raw.settings.weather.place || null,
+      payload: raw.settings.weather.payload || null,
+    };
+  }
+  if (raw.settings && raw.settings.profile) {
+    const p = raw.settings.profile;
+    d.settings.profile = {
+      name: String(p.name || ''),
+      grade: String(p.grade || ''),
+      subject: String(p.subject || ''),
+      textbook: String(p.textbook || ''),
+      avatar: normalizeAvatar(p.avatar, p.subject),
+      school: String(p.school || ''),
+      classes: Array.isArray(p.classes) ? p.classes.map((x) => String(x)).filter(Boolean) : [],
+      done: !!p.done,
+      updatedAt: String(p.updatedAt || ''),
+    };
+  }
+  if (Array.isArray(raw.deliverables)) {
+    d.deliverables = raw.deliverables.map((x) => ({
+      id: String(x.id || newId('d_')),
+      name: String(x.name || ''),
+      path: String(x.path || ''),
+      kind: String(x.kind || 'file'),
+      source: String(x.source || ''),
+      at: String(x.at || ''),
+    })).filter((x) => x.path).slice(-200);
+  }
+  if (Array.isArray(raw.retestPapers)) {
+    d.retestPapers = raw.retestPapers.map((x) => ({
+      id: String(x.id || newId('rt_')),
+      name: String(x.name || ''),
+      path: String(x.path || ''),
+      pdfPath: String(x.pdfPath || ''),
+      pdfName: String(x.pdfName || ''),
+      scope: x.scope === 'class' ? 'class' : 'grade',
+      classId: String(x.classId || ''),
+      className: String(x.className || ''),
+      examNames: Array.isArray(x.examNames) ? x.examNames.map(String) : [],
+      count: Number(x.count) || 0,
+      totalScore: Number(x.totalScore) || 0,
+      pages: Number(x.pages) || 0,
+      at: String(x.at || ''),
+    })).filter((x) => x.path).slice(-30);
+  }
+  if (Array.isArray(raw.todos)) {
+    d.todos = raw.todos.map((t) => ({
+      id: String(t.id || newId('t_')),
+      text: String(t.text || ''),
+      done: !!t.done,
+      at: String(t.at || ''),
+    })).filter((t) => t.text);
+  }
+  if (raw.seats && typeof raw.seats === 'object') {
+    /* 每班最多 5 张座位表（旧格式单个对象自动升级为 1 张的数组）；按创建时间从早到晚存，超出留最新 5 张 */
+    d.seats = {};
+    const normSeat = (s, cid, i0) => {
+      if (!s || typeof s !== 'object') return null;
+      const at = String(s.at || '');
+      return {
+        id: String(s.id || ('st_' + cid + '_' + i0 + '_' + (Date.parse(at) || Date.now()))),
+        rows: Number(s.rows) || 0,
+        layout: Array.isArray(s.layout) ? s.layout.map((row) => (Array.isArray(row) ? row.map((x) => String(x || '')) : [])) : [],
+        teacherDesk: !!s.teacherDesk,
+        at,
+        createdAt: String(s.createdAt || at || ''),
+      };
+    };
+    for (const [cid, s] of Object.entries(raw.seats)) {
+      const arr = Array.isArray(s) ? s : [s];
+      let list = arr.map((x, i0) => normSeat(x, cid, i0)).filter((x) => x && x.layout.length);
+      list.sort((a, b) => (Date.parse(a.createdAt || a.at || 0) || 0) - (Date.parse(b.createdAt || b.at || 0) || 0));
+      if (list.length > 5) list = list.slice(-5);
+      if (list.length) d.seats[cid] = list;
+    }
+  }
+  if (Array.isArray(raw.timetableImports)) {
+    d.timetableImports = raw.timetableImports.map((x) => ({
+      id: String(x.id || newId('i_')),
+      createdAt: String(x.createdAt || nowIso()),
+      status: String(x.status || 'pending'),
+      sessionId: String(x.sessionId || ''),
+      dir: String(x.dir || ''),
+      count: Number(x.count) || 0,
+      doneAt: String(x.doneAt || ''),
+      files: Array.isArray(x.files) ? x.files : [],
+      note: String(x.note || ''),
+    }));
+  }
+  if (Array.isArray(raw.exams)) {
+    d.exams = raw.exams.map((e) => {
+      const students = Array.isArray(e.students) ? e.students.map((s) => ({
+        name: String((s && s.name) || '').trim(),
+        score: Number((s && s.score) != null ? s.score : s) || 0,
+        no: String((s && s.no) || ''),
+      })).filter((s) => s.name) : [];
+      return {
+        id: String(e.id || newId('e_')),
+        classId: String(e.classId || ''),
+        className: String(e.className || ''),
+        name: String(e.name || '未命名考试'),
+        date: todayStr(e.date),
+        subject: String(e.subject || '数学'),
+        full: Number(e.full) || 150,
+        source: String(e.source || 'manual'),
+        examGuid: String(e.examGuid || ''),
+        summary: String(e.summary || ''),
+        analysisAt: String(e.analysisAt || ''),
+        skillRuns: Array.isArray(e.skillRuns) ? e.skillRuns.slice(-12).map((r) => ({
+          at: String(r.at || ''), dir: String(r.dir || ''), docx: String(r.docx || ''), xlsx: String(r.xlsx || ''),
+          table: r.table || null, practice: r.practice || null, practiceList: r.practiceList || null,
+          count: Number(r.count) || 0, avg: Number(r.avg) || 0, passRate: Number(r.passRate) || 0,
+        })) : [],
+        skill: (e.skill && typeof e.skill === 'object') ? {
+          dir: String(e.skill.dir || ''), docx: String(e.skill.docx || ''), xlsx: String(e.skill.xlsx || ''),
+          at: String(e.skill.at || ''), table: e.skill.table || null,
+        } : null,
+        students,
+        createdAt: e.createdAt || nowIso(),
+      };
+    });
+  }
+  if (Array.isArray(raw.errorBank)) {
+    d.errorBank = raw.errorBank.map((b) => ({
+      id: String(b.id || newId('b_')),
+      scope: String(b.scope || 'class'),
+      classId: String(b.classId || ''),
+      examId: String(b.examId || ''),
+      examName: String(b.examName || ''),
+      no: String(b.no || ''),
+      type: String(b.type || ''),
+      topic: String(b.topic || ''),
+      score: Number(b.score) || 0,
+      rate: Number(b.rate) || 0,
+      avg: Number(b.avg) || 0,
+      zeroCount: Number(b.zeroCount) || 0,
+      file: String(b.file || ''),
+      className: String(b.className || ''),
+      image: String(b.image || ''),
+      dir: String(b.dir || ''),
+      ocr: String(b.ocr || ''),
+      createdAt: b.createdAt || nowIso(),
+    }));
+  }
+  if (raw.analysisRunning && typeof raw.analysisRunning === 'object') {
+    const r0 = raw.analysisRunning;
+    d.analysisRunning = { classId: String(r0.classId || ''), className: String(r0.className || ''), examName: String(r0.examName || ''), startedAt: Number(r0.startedAt) || 0, dirName: String(r0.dirName || ''), status: String(r0.status || 'running'), steps: Array.isArray(r0.steps) ? r0.steps.map((x) => ({ key: String(x.key || ''), label: String(x.label || ''), status: String(x.status || 'wait'), detail: String(x.detail || '').slice(0, 200), at: x.at || '' })) : [] };
+  }
+  if (raw.analysisJob && typeof raw.analysisJob === 'object') {
+    const j = raw.analysisJob;
+    d.analysisJob = {
+      id: String(j.id || ''),
+      classId: String(j.classId || ''),
+      examId: String(j.examId || ''),
+      status: String(j.status || 'idle'),
+      startedAt: String(j.startedAt || ''),
+      finishedAt: String(j.finishedAt || ''),
+      reportFiles: Array.isArray(j.reportFiles) ? j.reportFiles.map((f) => ({ path: String(f.path || ''), name: String(f.name || '') })) : [],
+      steps: Array.isArray(j.steps) ? j.steps.map((s) => ({
+        key: String(s.key || ''), label: String(s.label || ''), status: String(s.status || 'wait'), detail: String(s.detail || ''),
+      })) : [],
+    };
+  }
+  if (Array.isArray(raw.analyses)) {
+    d.analyses = raw.analyses.map((a) => ({
+      id: String(a.id || newId('a_')),
+      classId: String(a.classId || ''),
+      className: String(a.className || ''),
+      examId: String(a.examId || ''),
+      examName: String(a.examName || ''),
+      dir: String(a.dir || ''),
+      files: Array.isArray(a.files) ? a.files : [],
+      status: String(a.status || 'handoff'),
+      sessionId: String(a.sessionId || ''),
+      sourceZip: String(a.sourceZip || ''),
+      chainStarted: String(a.chainStarted || ''),
+      steps: Array.isArray(a.steps) ? a.steps.map((x) => ({
+        key: String(x.key || ''), label: String(x.label || ''),
+        status: String(x.status || 'wait'), detail: String(x.detail || ''), at: x.at || '',
+      })) : [],
+      createdAt: a.createdAt || nowIso(),
+      at: a.at || a.createdAt || nowIso(),
+      name: String(a.name || ''),
+      syncedAt: String(a.syncedAt || ''),
+    }));
+  }
+  /* 同一班、同一场考试只保留一条；每次分析的结果存在 skillRuns 里 */
+  (function dedupeExams() {
+    const map = new Map();
+    for (const e of d.exams) {
+      const k = (e.classId || e.className || '') + '|' + normExamKey(e.name);
+      const prev = map.get(k);
+      if (!prev) { map.set(k, e); continue; }
+      const score = (x) => Date.parse(x.analysisAt || x.createdAt || 0) || 0;
+      const newer = score(e) >= score(prev) ? e : prev;
+      const older = newer === e ? prev : e;
+      newer.skillRuns = (newer.skillRuns || []).concat(older.skillRuns || []).map((r) => r).slice(-12);
+      if (!newer.summary && older.summary) newer.summary = older.summary;
+      if ((!newer.students || !newer.students.length) && older.students && older.students.length) newer.students = older.students;
+      map.set(k, newer);
+    }
+    d.exams = Array.from(map.values());
+  })();
+
+  if (raw.settings && raw.settings.qitian) {
+    d.settings.qitian = {
+      account: String(raw.settings.qitian.account || ''),
+      password: String(raw.settings.qitian.password || ''),
+      role: String(raw.settings.qitian.role || ''),
+      lastLoginAt: String(raw.settings.qitian.lastLoginAt || ''),
+    };
+  }
+  if (raw.settings) {
+    if (raw.settings.analysisEpoch) d.settings.analysisEpoch = Number(raw.settings.analysisEpoch) || 0;
+    if (raw.settings.analysisSyncAt) d.settings.analysisSyncAt = String(raw.settings.analysisSyncAt || '');
+    if (raw.settings.analysisSync && typeof raw.settings.analysisSync === 'object') {
+      const y0 = raw.settings.analysisSync;
+      d.settings.analysisSync = { classId: String(y0.classId || ''), className: String(y0.className || ''), examName: String(y0.examName || ''), dir: String(y0.dir || ''), at: String(y0.at || ''), students: Number(y0.students) || 0, bank: Number(y0.bank) || 0, examId: String(y0.examId || '') };
+    }
+  }
+  return d;
+}
+
+const DATA_CACHE = new Map();
+const WEAK_CACHE = { key: '', payload: null };
+
+function readData(root) {
+  const licGate = getLicenseStatus();
+  if (!licGate.valid) { const le = new Error('工作台许可证未激活或已失效：' + licGate.reason); le.code = 'LICENSE_REQUIRED'; throw le; }
+  const file = dataFile(root);
+  if (!existsSync(file)) return { file, exists: false, data: emptyData() };
+  let lastErr = null;
+  for (let i = 0; i < 6; i += 1) {
+    try {
+      const plain = wbReadVaultJson(file, root, 'data');
+      const data = normalize(plain);
+      DATA_CACHE.set(file, data);
+      return { file, exists: true, data };
+    } catch (e) {
+      lastErr = e;
+      const msg = String((e && e.message) || e);
+      /* 认证标签/密钥错误是确定性的篡改信号：立即拒绝使用（fail closed），不能拿缓存继续、更不能把旧数据写回去掩盖。 */
+      if (/完整性校验|密钥|加密数据|不支持的加密/.test(msg)) throw new Error('数据文件安全校验失败，已拒绝使用：' + msg);
+      const until = Date.now() + 25 * (i + 1);
+      while (Date.now() < until) { /* 等写盘完成再读 */ }
+    }
+  }
+  const last = DATA_CACHE.get(file);
+  if (last) return { file, exists: true, data: last, error: '读取抖动，已用上次缓存' };
+  return { file, exists: true, data: emptyData(), error: '数据文件读取失败：' + String((lastErr && lastErr.message) || lastErr) };
+}
+
+function writeData(root, data) {
+  const file = dataFile(root);
+  const out = normalize(data);
+  /* 数据只以加密信封落盘：随机 IV + GCM 认证标签，临时文件也同样是密文，随后原子改名。 */
+  wbWriteVaultJson(file, out, root, 'data');
+  return file;
+}
+
+/* ---------------- 统计 ---------------- */
+function examStats(e) {
+  const scores = (e.students || []).map((s) => s.score).filter((n) => Number.isFinite(n));
+  const full = Number(e.full) || 150;
+  if (!scores.length) return { count: 0, avg: 0, max: 0, min: 0, passRate: 0, excellentRate: 0, full };
+  const sum = scores.reduce((a, b) => a + b, 0);
+  const avg = sum / scores.length;
+  const pass = scores.filter((n) => n >= full * 0.6).length;
+  const excellent = scores.filter((n) => n >= full * 0.85).length;
+  return {
+    count: scores.length,
+    avg: Math.round(avg * 10) / 10,
+    max: Math.max.apply(null, scores),
+    min: Math.min.apply(null, scores),
+    passRate: Math.round((pass / scores.length) * 1000) / 10,
+    excellentRate: Math.round((excellent / scores.length) * 1000) / 10,
+    full,
+  };
+}
+
+/* 课表里“班级实际课程”：只保留任教班级的课（教研/会议等非班级条目不算），用于提醒次数与早报统计 */
+function actualClassCourses(ct, data) {
+  try {
+    const taught = Array.from(new Set((((data.settings || {}).profile || {}).classes || []).filter(Boolean)));
+    const normCls = (x) => String(x || '').replace(/[（）()]/g, '').replace(/\s+/g, '').replace(/晚$/, '');
+    const taughtN = taught.map(normCls).filter(Boolean);
+    const guessSubj = String(((data.settings || {}).profile || {}).subject || '');
+    const list = (ct && ct.courses) || [];
+    return list.filter((c) => {
+      const cn = String(c.className || '');
+      if (/教研|会议|培训|值日|班会|活动/.test(cn)) return false;
+      if (taughtN.length) {
+        const x = normCls(cn);
+        return taughtN.some((t) => x === t || x.indexOf(t) >= 0 || t.indexOf(x) >= 0);
+      }
+      const sub = String(c.subject || '').trim();
+      return !!sub && (!guessSubj || sub === guessSubj || sub === '晚' || /晚/.test(sub));
+    });
+  } catch { return []; }
+}
+
+/* 教学备忘卡片的未完成事项：提醒时直接把真实内容拿出来，已完成/空内容不提醒。 */
+function pendingMemoTexts(data) {
+  return ((data && data.todos) || [])
+    .filter((t) => t && !t.done && String(t.text || '').trim())
+    .map((t) => String(t.text || '').replace(/\s+/g, ' ').trim());
+}
+function memoReminderLine(data) {
+  const items = pendingMemoTexts(data);
+  return items.length ? ('备忘录：' + items.join('；')) : '';
+}
+function courseReminderText(t, lead, includeMemo, data) {
+  const nl = String.fromCharCode(10);
+  let msg = String(t.start || '') + (t.end ? '–' + String(t.end) : '') + ' ' + (t.className || '') + ' ' + (t.subject || '') + '，' + (lead === 0 ? '现在上课' : ('还有 ' + lead + ' 分钟'));
+  if (includeMemo) {
+    const memoLine = memoReminderLine(data);
+    if (memoLine) msg += nl + memoLine;
+  }
+  return msg;
+}
+
+/* 给提醒设置弹窗用的课表统计：今天几节、按周几分布（用于算“到几号共提醒几次”） */
+function reminderInfoFor(root, dataOverride) {
+  try {
+    const data = dataOverride || readData(root).data;
+    const ctF = join(root, 'teaching', 'course-table', 'data.json');
+    if (!existsSync(ctF)) return null;
+    const ct = wbReadVaultJson(ctF, root, 'course');
+    if (!ct) return null;
+    const ps = ct.periods || [];
+    const all = (ct.courses || []);
+    const actual = actualClassCourses(ct, data).map((c) => {
+      const p0 = ps.find((q) => q.id === c.periodStartId) || {};
+      const p1 = ps.find((q) => q.id === c.periodEndId) || p0;
+      return { weekday: Number(c.weekday) || 1, start: String(p0.start || ''), end: String(p1.end || p0.end || ''), className: String(c.className || ''), subject: String(c.subject || '') };
+    });
+    const now = new Date();
+    const wd = now.getDay() === 0 ? 7 : now.getDay();
+    const pad2 = (x) => String(x).padStart(2, '0');
+    const weekdayCounts = {};
+    for (let i = 1; i <= 7; i += 1) weekdayCounts[i] = actual.filter((c) => c.weekday === i).length;
+    const todayList = actual.filter((c) => c.weekday === wd).sort((a, b) => String(a.start).localeCompare(String(b.start)));
+    return { weekday: wd, date: now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate()), weekdayCounts, todayList, total: actual.length, excluded: all.length - actual.length };
+  } catch { return null; }
+}
+
+/* 脱敏后再发给浏览器：密码/令牌只回“是否已保存”，前端不回显明文；保存时留空由后端保留原密文值。 */
+function redactReminderForClient(r) {
+  const x = Object.assign({}, r || {});
+  x.hasToken = !!x.token; x.token = '';
+  x.hasWebhook = !!x.webhook; x.webhook = '';
+  const em = Object.assign({}, x.email || {});
+  em.hasPass = !!em.pass; em.pass = '';
+  x.email = em;
+  return x;
+}
+function redactSettingsForClient(s) {
+  const x = JSON.parse(JSON.stringify(s || {}));
+  if (x.qitian) { x.qitian.hasPassword = !!x.qitian.password; x.qitian.password = ''; }
+  if (x.reminder) x.reminder = redactReminderForClient(x.reminder);
+  if (x.ai) { x.ai.hasKey = !!x.ai.key; x.ai.key = ''; }
+  return x;
+}
+
+function publicData(root, dOverride) {
+  const { file, exists, data, error } = dOverride ? { file: dataFile(root), exists: true, data: dOverride, error: null } : readData(root);
+  return {
+    file,
+    exists,
+    hostVersion: HOST_VERSION,
+    version: HOST_VERSION,
+    license: getLicenseStatus(),
+    build: BUILD_TAG,
+    error: error || null,
+    workspace: root,
+    classes: data.classes,
+    courses: data.courses,
+    timetable: data.timetable,
+    retestPapers: data.retestPapers || [],
+    seats: data.seats,
+    todos: data.todos,
+    deliverables: data.deliverables,
+    timetableImports: data.timetableImports,
+    analysisJob: data.analysisJob,
+    profile: data.settings.profile,
+    reminder: redactReminderForClient(data.settings.reminder),
+    reminderInfo: reminderInfoFor(root, data),
+    exams: data.exams.map((e) => ({ ...e, stats: examStats(e) })),
+    errorBank: data.errorBank,
+    analyses: data.analyses,
+    settings: redactSettingsForClient(data.settings),
+  };
+}
+
+/* ---------------- HTTP 小工具 ---------------- */
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 60 * 1024 * 1024) { reject(new Error('请求体太大（>60MB）')); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw) return resolve({});
+      try { resolve(JSON.parse(raw)); } catch { reject(new Error('JSON 解析失败')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function json(res, status, payload) {
+  try {
+    res.statusCode = status;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.end(JSON.stringify(payload));
+  } catch { /* 忽略 */ }
+}
+
+const WB_LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
+function localFence(req) {
+  const h = (req && req.headers) || {};
+  const rawHost = String(h.host || '').trim().toLowerCase();
+  if (!rawHost) return true;
+  const hostNoPort = rawHost.replace(/:\d+$/, '');
+  if (WB_LOOPBACK_HOSTS.indexOf(hostNoPort) < 0) return true;
+  /* 浏览器跨站请求的补充围栏（DSH 自身登录态是第一道门；这里防 DNS 重绑定 / 跨站提交）。 */
+  const site = String(h['sec-fetch-site'] || '').toLowerCase();
+  if (site && site !== 'same-origin' && site !== 'none') return true;
+  const origin = String(h.origin || '').trim();
+  if (origin) {
+    try {
+      const o = new URL(origin);
+      if (o.protocol !== 'http:' && o.protocol !== 'https:') return true;
+      if (String(o.host || '').toLowerCase() !== rawHost) return true;
+      if (WB_LOOPBACK_HOSTS.indexOf(String(o.hostname || '').toLowerCase()) < 0) return true;
+    } catch { return true; }
+  }
+  return false;
+}
+/* 严格判断 target 是否在 base 目录之内：同时检查 resolve 后的相对路径与真实路径（防 ../ 与目录联接/符号链接逃逸）。 */
+function wbIsInside(base, target) {
+  try {
+    const b = resolve(String(base || ''));
+    const t = resolve(String(target || ''));
+    const insideLex = (from, to) => { const r = relative(from, to); return r === '' || (!isAbsolute(r) && r !== '..' && !r.startsWith('..\\') && !r.startsWith('../')); };
+    if (!insideLex(b, t)) return false;
+    if (existsSync(b) && existsSync(t)) {
+      try { return insideLex(realpathSync(b), realpathSync(t)); } catch { return false; }
+    }
+    return true;
+  } catch { return false; }
+}
+
+/* ---------------- Excel / CSV 课表解析（不依赖 AI） ---------------- */
+const pad2 = (n) => String(n).padStart(2, '0');
+
+const SHEET2JSON_PY = [
+  'import sys, json, os',
+  'src, out = sys.argv[1], sys.argv[2]',
+  'ext = os.path.splitext(src)[1].lower()',
+  'sheets = []',
+  "if ext in ('.xlsx', '.xlsm'):",
+  '    import openpyxl',
+  '    wb = openpyxl.load_workbook(src, data_only=True)',
+  '    for ws in wb.worksheets:',
+  "        rows = [[('' if c is None else str(c)) for c in row] for row in ws.iter_rows(values_only=True)]",
+  "        sheets.append({'name': ws.title, 'rows': rows})",
+  "elif ext == '.xls':",
+  '    import xlrd',
+  '    wb = xlrd.open_workbook(src)',
+  '    for sh in wb.sheets():',
+  '        rows = [[str(sh.cell_value(r, c)) for c in range(sh.ncols)] for r in range(sh.nrows)]',
+  "        sheets.append({'name': sh.name, 'rows': rows})",
+  "elif ext == '.pdf':",
+  '    import pdfplumber',
+  '    with pdfplumber.open(src) as pdf:',
+  '        for i, page in enumerate(pdf.pages):',
+  '            tables = page.extract_tables() or []',
+  '            got = False',
+  '            for t in tables:',
+  "                rows = [[('' if c is None else str(c)) for c in row] for row in t if any(row)]",
+  '                if rows:',
+  "                    sheets.append({'name': 'PDF第%d页' % (i + 1), 'rows': rows})",
+  '                    got = True',
+  '            if not got:',
+  "                txt = (page.extract_text() or '').splitlines()",
+  '                rows = [[ln] for ln in txt if ln.strip()]',
+  "                if rows: sheets.append({'name': 'PDF第%d页' % (i + 1), 'rows': rows})",
+  "json.dump({'sheets': sheets}, open(out, 'w', encoding='utf-8'), ensure_ascii=False)",
+].join('\n');
+
+/** 修正常量里被双重转义的换行：只在引号外把 \n 变成真换行，引号内保留转义 */
+function pySource(src) {
+  let out = '';
+  let q = '';
+  let esc = false;
+  const t = String(src || '');
+  for (let i = 0; i < t.length; i += 1) {
+    const ch = t[i];
+    if (esc) { out += ch; esc = false; continue; }
+    if (ch === '\\') {
+      if (t[i + 1] === 'n' && !q) { out += String.fromCharCode(10); i += 1; continue; }
+      out += ch; esc = true; continue;
+    }
+    if (q) { if (ch === q) q = ''; out += ch; continue; }
+    if (ch === '"' || ch === "'") { q = ch; out += ch; continue; }
+    out += ch;
+  }
+  return out;
+}
+
+/** 从注册表 App Paths 里找 WPS 的主程序（HKCU 优先），找不到返回空 */
+function wpsExe(name) {
+  try {
+    const r = execFileSync('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + name, '/ve'],
+      { encoding: 'utf8', timeout: 3000, windowsHide: true });
+    const m = /REG_SZ\s+(.+\.exe)/i.exec(r);
+    if (m && existsSync(m[1].trim())) return m[1].trim();
+  } catch { /* 忽略 */ }
+  return '';
+}
+
+/** 用 WPS 打开（按扩展名选 wps/wpp/et），没有 WPS 就交给系统默认程序 */
+function openWithWps(filePath) {
+  const ext = extname(String(filePath)).toLowerCase();
+  const want = ['.pptx', '.ppt'].includes(ext) ? 'wpp.exe' : (['.xlsx', '.xls'].includes(ext) ? 'et.exe' : 'wps.exe');
+  let exe = wpsExe(want);
+  if (!exe) exe = wpsExe('wps.exe');
+  if (exe) {
+    const cp = spawn(exe, [String(filePath)], { detached: true, stdio: 'ignore', windowsHide: false });
+    cp.unref();
+    return 'wps';
+  }
+  execFileSync('cmd.exe', ['/c', 'start', '', String(filePath)], { windowsHide: true, timeout: 8000 });
+  return 'default';
+}
+
+function pythonCandidates() {
+  const out = [];
+  if (process.env.DSH_PYTHON) out.push(process.env.DSH_PYTHON);
+  try { out.push(join(dirname(process.execPath), '..', '..', 'python', 'python.exe')); } catch { /* 忽略 */ }
+  if (process.env.USERPROFILE) out.push(join(process.env.USERPROFILE, '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', 'python.exe'));
+  out.push('python');
+  out.push('python3');
+  return out.filter(Boolean);
+}
+
+function workbookToJson(filePath, workDir) {
+  const py = join(workDir, 'sheet2json.py');
+  writeFileSync(py, SHEET2JSON_PY, 'utf8');
+  const out = join(workDir, 'sheet-' + basename(filePath).replace(/[^\w.\-]/g, '_') + '.json');
+  for (const bin of pythonCandidates()) {
+    try {
+      if (!existsSync(bin) && bin.indexOf('python') === 0) {
+        execFileSync(bin, ['-c', 'import sys'], { stdio: 'ignore', timeout: 8000 });
+      }
+      execFileSync(bin, [py, filePath, out], { stdio: 'ignore', timeout: 30000 });
+      if (existsSync(out)) return JSON.parse(readFileSync(out, 'utf8'));
+    } catch { /* 换下一个解释器 */ }
+  }
+  return null;
+}
+
+/* ---------------- 粘贴文本的课表解析 ---------------- */
+
+const OCR_PY = `# -*- coding: utf-8 -*-
+import sys, json, os
+import numpy as np
+from PIL import Image
+
+S = 2.0
+
+def groups(profile, thr):
+    idx = [i for i, v in enumerate(profile) if v > thr]
+    out, cur = [], []
+    for i in idx:
+        if cur and i - cur[-1] <= 3:
+            cur.append(i)
+        else:
+            if cur: out.append((cur[0], cur[-1]))
+            cur = [i]
+    if cur: out.append((cur[0], cur[-1]))
+    return out
+
+def try_rapidocr(src, workdir):
+    from rapidocr_onnxruntime import RapidOCR
+    img = Image.open(src).convert("RGB")
+    w, h = img.size
+    sc = 1.0   # 不放大：RapidOCR 在原始分辨率下对整行文字识别更完整
+    p0 = os.path.join(workdir, "ocr-in.png")
+    if sc != 1.0:
+        img = img.resize((int(w * sc), int(h * sc)), Image.LANCZOS)
+    img.save(p0)
+    engine = RapidOCR()
+    res, _ = engine(p0)
+    words = []
+    text = ""
+    for it in (res or []):
+        box = it[0]; t = str(it[1] or "").strip()
+        if not t: continue
+        xs = [float(q[0]) for q in box]; ys = [float(q[1]) for q in box]
+        x0, x1 = min(xs) / sc, max(xs) / sc
+        y0, y1 = min(ys) / sc, max(ys) / sc
+        words.append({"t": t, "x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0})
+        text += t + chr(10)
+    return words, text.strip()
+
+def try_winsdk(src, workdir):
+    import asyncio
+    from winsdk.windows.media.ocr import OcrEngine
+    from winsdk.windows.graphics.imaging import BitmapDecoder
+    from winsdk.windows.storage import StorageFile, FileAccessMode
+    img = Image.open(src).convert("L")
+    w, h = img.size
+    big = img.resize((int(w * S), int(h * S)), Image.LANCZOS).convert("RGB")
+    bpath = os.path.join(workdir, "ocr-big.png")
+    big.save(bpath)
+    async def go():
+        engine = OcrEngine.try_create_from_user_profile_languages()
+        words = []
+        text = ""
+        if engine is not None:
+            f = await StorageFile.get_file_from_path_async(bpath)
+            s = await f.open_async(FileAccessMode.READ)
+            dec = await BitmapDecoder.create_async(s)
+            bmp = await dec.get_software_bitmap_async()
+            r = await engine.recognize_async(bmp)
+            text = r.text
+            for ln in r.lines:
+                for wd in ln.words:
+                    b = wd.bounding_rect
+                    words.append({"t": wd.text, "x": b.x / S, "y": b.y / S, "w": b.width / S, "h": b.height / S})
+        return engine is not None, words, text
+    ok, words, text = asyncio.run(go())
+    return words, text
+
+def main():
+    src, out, workdir = sys.argv[1], sys.argv[2], sys.argv[3]
+    img = Image.open(src)
+    a0 = np.asarray(img.convert("L"))
+    cols = [int((x[0] + x[1]) // 2) for x in groups((a0 < 128).mean(axis=0), 0.5)]
+    notes = []
+    for name in ("rapidocr", "winsdk"):
+        try:
+            if name == "rapidocr":
+                words, text = try_rapidocr(src, workdir)
+            else:
+                words, text = try_winsdk(src, workdir)
+            if text:
+                json.dump({"ok": True, "engine": name, "cols": cols, "words": words, "text": text, "lines": text.splitlines()},
+                          open(out, "w", encoding="utf-8"), ensure_ascii=False)
+                return
+            notes.append(name + ": empty")
+        except Exception as e:
+            notes.append(name + ": " + str(e)[:160])
+    json.dump({"ok": False, "engine": "", "cols": cols, "words": [], "text": "", "reason": "; ".join(notes)},
+              open(out, "w", encoding="utf-8"), ensure_ascii=False)
+
+main()`;
+
+/** 找工作区的 pylibs（RapidOCR 等 OCR 依赖装在这里），供 OCR 子进程 import */
+function findPylibs(startDir) {
+  const cands = [];
+  try {
+    let d0 = resolve(startDir || '.');
+    for (let i = 0; i < 9; i += 1) {
+      cands.push(join(d0, 'pylibs'));
+      const up = dirname(d0);
+      if (up === d0) break;
+      d0 = up;
+    }
+  } catch { /* 忽略 */ }
+  try { cands.push(join(process.cwd(), 'pylibs')); } catch { /* 忽略 */ }
+  cands.push('D:\\DeepSeek_workspace\\pylibs');
+  for (const c0 of cands) { try { if (c0 && existsSync(join(c0, 'rapidocr_onnxruntime')) || (c0 && existsSync(c0))) return c0; } catch { /* 忽略 */ } }
+  return '';
+}
+
+/** 读图 OCR（优先 RapidOCR，winsdk 兜底），返回 {ok, text, words, cols}；失败返回 null */
+function ocrImage(filePath, workDir) {
+  const py = join(workDir, 'ocr.py');
+  writeFileSync(py, OCR_PY, 'utf8');
+  const out = join(workDir, 'ocr-' + basename(filePath).replace(/[^\w.\-]/g, '_') + '.json');
+  const errs = [];
+  const winPath = String(filePath).replace(/\//g, '\\');
+  const libDir = findPylibs(workDir);
+  const env = { ...process.env };
+  if (libDir) env.PYTHONPATH = [libDir, env.PYTHONPATH || ''].filter(Boolean).join(';');
+  for (const bin of pythonCandidates()) {
+    try {
+      execFileSync(bin, [py, winPath, out, workDir.replace(/\//g, '\\')], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, env });
+      if (existsSync(out)) {
+        const j = JSON.parse(readFileSync(out, 'utf8'));
+        if (j && j.ok && j.text) return j;
+        errs.push(bin + ': OCR 返回空（' + JSON.stringify(j).slice(0, 120) + '）');
+      } else errs.push(bin + ': 没有输出文件');
+    } catch (e) { errs.push(bin + ': ' + String((e && e.message) || e).slice(0, 90) + ' | stderr=' + String((e && e.stderr) || '').slice(0, 3000)); }
+  }
+  try { writeFileSync(join(workDir, 'ocr-error.txt'), errs.join('\n'), 'utf8'); } catch { /* 忽略 */ }
+  return null;
+}
+
+/** 图片课表：网格线定列（列序即周一到周日）+ 词坐标定行，识别更稳 */
+
+/** 从上传文件里抽课表；xlsx/xls/pdf/csv 直接解析，图片走 Windows OCR + 文本解析 */
+
+/* ---------------- 名单识别：从图片 / Excel / CSV 里抽学生姓名 ---------------- */
+const NAME_STOP = new Set(['姓名', '学号', '班级', '性别', '成绩', '分数', '总分', '序号', '备注', '科目', '数学', '语文', '英语',
+  '物理', '化学', '生物', '政治', '历史', '地理', '体育', '音乐', '美术', '年级', '班主任', '教师', '时间', '星期', '上午', '下午',
+  '晚自习', '早读', '合计', '平均', '排名', '名次', '考场', '座位', '姓名学号', '学生', '名单', '课表', '课程']);
+
+function namesFromText(text) {
+  const toks = String(text || '').split(/[\s,，、;；|/\\\t]+/).map((t) => t.trim()).filter(Boolean);
+  const out = [];
+  for (const t of toks) {
+    if (!/^[\u4e00-\u9fa5]{2,4}$/.test(t)) continue;
+    if (NAME_STOP.has(t)) continue;
+    if (/(班|年级|学校|中学|小学|老师|教师|科目|上午|下午|课表|名单)/.test(t)) continue;
+    out.push(t);
+  }
+  return Array.from(new Set(out));
+}
+
+/** 从 OCR 的词坐标还原出「按行拼好的文字」，再把姓名挑出来 */
+function namesFromOcr(ocr) {
+  const words = (ocr && ocr.words) || [];
+  const lines = [];
+  for (const w of words.slice().sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2))) {
+    const cy = w.y + w.h / 2;
+    let ln = lines.find((x) => Math.abs(x.cy - cy) < 12);
+    if (!ln) { ln = { cy, words: [] }; lines.push(ln); }
+    ln.words.push(w);
+  }
+  const texts = lines.map((ln) => {
+    const ws = ln.words.slice().sort((a, b) => a.x - b.x);
+    let out = '';
+    let prevEnd = null;
+    for (const w of ws) {
+      if (prevEnd != null && w.x - prevEnd > 40) out += ' ';
+      out += w.t;
+      prevEnd = w.x + w.w;
+    }
+    return out;
+  });
+  return namesFromText(texts.join('\n'));
+}
+
+/* ---------------- 数学成绩分析技能包桥接 ---------------- */
+const SKILL_SCRIPTS = (() => {
+  const cands = [
+    join(process.cwd(), '.agents', 'skills', 'junior-math-score-diagnosis', 'scripts'),
+    'D:/DeepSeek_workspace/.agents/skills/junior-math-score-diagnosis/scripts',
+  ];
+  for (const c of cands) { try { if (existsSync(c)) return c; } catch { /* 忽略 */ } }
+  return cands[1];
+})();
+
+function runPy(args, cwd, env) {
+  for (const bin of pythonCandidates()) {
+    try {
+      const out = execFileSync(bin, args, {
+        cwd, stdio: ['ignore', 'pipe', 'pipe'], timeout: 280000, encoding: 'utf8',
+        env: (function () {
+          const base = process.env;
+          const pys = ['D:\\DeepSeek_workspace\\pylibs', join(process.cwd(), 'pylibs')];
+          const pp = [pys.find((x) => x && existsSync(x)) || '', base.PYTHONPATH].filter(Boolean).join(';');
+          return { ...base, PYTHONPATH: pp, ...(env || {}) };
+        })(),
+      });
+      return { ok: true, out: String(out || '') };
+    } catch (e) {
+      const m1 = String((e && (e.stdout || '')) || '').trim();
+      const m2 = String((e && (e.stderr || '')) || '').trim();
+      const msg = [m1, m2].filter(Boolean).join('\n') || String((e && e.message) || e);
+      if (/ENOENT|not recognized/i.test(String((e && (e.stderr || e.message)) || e))) continue;
+      return { ok: false, out: msg };
+    }
+  }
+  return { ok: false, out: '找不到 python' };
+}
+
+const ANA_PROCS = new Map();   /* dir -> Set(pid)：用于「清除进度」中断 */
+
+const GEN_PRACTICE_PY = "import sys, json, os\nfrom docx import Document\ndiag_path, out_dir = sys.argv[1], sys.argv[2]\nos.makedirs(out_dir, exist_ok=True)\nd = json.load(open(diag_path, encoding=\"utf-8\"))\nstudents = d.get(\"students\") or []\nmanifest = {}\nfor s in students:\n    name = s.get(\"name\") or s.get(\"student\") or \"\"\n    if not name: continue\n    doc = Document()\n    doc.add_heading(name + \" · 数学薄弱点重做练习\", level=1)\n    total = s.get(\"total\")\n    rank = s.get(\"rank\") or s.get(\"class_rank\") or \"\"\n    doc.add_paragraph(\"本次总分：\" + str(total if total is not None else \"—\") + \"　班级排名：\" + str(rank))\n    weak = s.get(\"weak_topics\") or s.get(\"topics\") or []\n    if weak:\n        doc.add_heading(\"薄弱知识点\", level=2)\n        for w in weak[:5]:\n            if isinstance(w, dict):\n                t = w.get(\"topic\") or w.get(\"name\") or \"\"\n                r = w.get(\"rate\")\n                rate = (str(round(float(r) * 100, 1)) + \"%\") if isinstance(r, (int, float)) else \"—\"\n            else:\n                t, rate = str(w), \"—\"\n            doc.add_paragraph(\"· \" + str(t) + \"（得分率 \" + rate + \"）\")\n    lost = s.get(\"lost_items\") or s.get(\"lost\") or []\n    if lost:\n        doc.add_heading(\"主要失分题（先看答案第一步，再独立重做）\", level=2)\n        for it in lost[:8]:\n            no = it.get(\"no\") if isinstance(it, dict) else it\n            doc.add_paragraph(\"第 \" + str(no) + \" 题\")\n    path = os.path.join(out_dir, \"补弱练习-\" + name + \".docx\")\n    doc.save(path)\n    manifest[name] = path\njson.dump(manifest, open(os.path.join(out_dir, \"manifest.json\"), \"w\", encoding=\"utf-8\"), ensure_ascii=False)\nprint(len(manifest))";
+
+const PPTX_DRAFT_PY = "import sys, json, re\\nfrom pptx import Presentation\\nprs = Presentation(sys.argv[1])\\npages = []\\nfor i, s in enumerate(prs.slides, 1):\\n    t = []\\n    for sh in s.shapes:\\n        if sh.has_text_frame and sh.text_frame.text.strip():\\n            t.append(sh.text_frame.text.strip())\\n    pages.append((i, t))\\nfirst = pages[0][1][0] if pages and pages[0][1] else \"\"\\ntitle = first.split(\"\\n\")[0].strip()\\ntitle = re.sub(r\"\\s+\", \" \", title)[:40]\\nbody = \"\\n\".join(\"\\n\".join(t) for _, t in pages)\\ndef pick(kws, n=2):\\n    out = []\\n    for line in body.splitlines():\\n        s = line.strip()\\n        if 2 < len(s) < 60 and any(k in s for k in kws):\\n            out.append(s)\\n        if len(out) >= n:\\n            break\\n    return out\\nconcept = pick([\"概念\", \"定义\", \"叫作\", \"称为\", \"比例\"], 2)\\nthink = pick([\"思考\", \"判断\", \"是否相似\", \"相似吗\", \"区别\"], 2)\\nknow = title.split(\" \")[-1] if \" \" in title else title\\ngoals = [\\n    \"1．理解\" + know + \"的定义，能说出它与已学知识的区别与联系。\",\\n    \"2．会用符号或式子表示\" + know + \"，能进行基本计算与判断。\",\\n    \"3．能运用\" + know + \"解决简单实际问题。\",\\n]\\nkey = concept[0] if concept else (know + \"的概念与基本性质\")\\nhard = think[0] if think else (\"概念的条件辨析与符号表达的准确性\")\\nprint(json.dumps({\"title\": title, \"goals\": goals, \"key\": key, \"hard\": hard, \"slides\": len(pages)}, ensure_ascii=False))";
+
+const PPTX_TEXT_PY = "import sys, json\nfrom pptx import Presentation\nprs = Presentation(sys.argv[1])\nout = []\nfor i, slide in enumerate(prs.slides, 1):\n    texts = []\n    for shape in slide.shapes:\n        if shape.has_text_frame:\n            t = shape.text_frame.text.strip()\n            if t:\n                texts.append(t)\n        if shape.has_table:\n            for row in shape.table.rows:\n                cells = [c.text.strip() for c in row.cells]\n                if any(cells):\n                    texts.append(\" | \".join(cells))\n    if texts:\n        out.append(\"第%d页：\" % i)\n        out.extend(texts)\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\nprint(len(out))";
+
+/* ── 说题课件结构：四段骨架 + 12 个必答页 ─────────────────────────── */
+
+/** x^2 → x²、t^3 → t³：模型爱写 ^，PPT 里不好看 */
+
+/** 把模型返回的文案整理成渲染器认得的 spec：保证封面、目录、分节页与 12 个必答页都在 */
+/* 中考说题 AI：OCR → 模型写五段式说题稿 → 用 making-zhongkao-shuoti 模板/主题排 26 页 → 自检交付 */
+async function shuotiAiGenerate(rootDir, src, manualText) {
+  const steps = [
+    { key: 'ocr', label: '① OCR 转写题面', status: 'wait', detail: '' },
+    { key: 'write', label: '② 模型写说题稿', status: 'wait', detail: '' },
+    { key: 'deck', label: '③ 按模板生成课件', status: 'wait', detail: '' },
+    { key: 'check', label: '④ 自检交付', status: 'wait', detail: '' },
+  ];
+  const secOf = (t0) => Math.max(1, Math.round((Date.now() - t0) / 1000));
+  const BT = String.fromCharCode(96);
+  const NL = String.fromCharCode(10);
+  if (!src || !existsSync(src)) return { ok: false, reason: '没收到文件', steps };
+  const { data } = readData(rootDir);
+  const ai = (data.settings && data.settings.ai) || {};
+  if (!ai.key) return { ok: false, reason: '还没配置 AI Key', steps };
+  const work = join(rootDir, 'teaching', 'my-workbench', 'shuoti', 'ai-' + Date.now());
+  mkdirSync(work, { recursive: true });
+  const manual = String(manualText || '').trim();
+  const usedManual = manual.length > 20;
+  let ocr = usedManual ? manual : '';
+  if (!usedManual) try {
+    const o0 = ocrImage(src, work);
+    ocr = typeof o0 === 'string' ? o0 : (o0 && (o0.text || o0.raw || (Array.isArray(o0.lines) ? o0.lines.join(NL) : ''))) || '';
+    ocr = String(ocr);
+  } catch { ocr = ''; }
+  steps[0].status = ocr ? 'done' : 'fail';
+  steps[0].detail = ocr ? ((usedManual ? '用老师核定题面 ' : '识别 ') + ocr.replace(/\s+/g, '').length + ' 字') : '没识别出文字';
+  if (!ocr) return { ok: false, reason: 'OCR 没识别出题面文字', steps, ocr };
+
+  let spec = null;
+  const tModel0 = Date.now();
+  try {
+    let facts = '';
+    try {
+      const fp = join(rootDir, 'teaching', 'my-workbench', 'exam-facts.md');
+      if (existsSync(fp)) facts = readFileSync(fp, 'utf8').slice(0, 4200);
+    } catch { /* 忽略 */ }
+    const sys = [
+      '你是一位资深初中数学教研员兼说题评委，任务是给九年级数学老师做一套可直接上台的“中考说题”课件。',
+      '只输出一个 JSON 对象（不要代码块、不要解释）。顶层结构：',
+      '{"title":"封面主标题≤14字","subtitle":"副标题≤26字","meta":"学段·题型·分值","structure":"全题主线一句话≤24字",',
+      ' "cover_fig":{可选抛物线图},"section_notes":{"立题":"≤18字","考情":"≤18字","解题":"≤18字","变式":"≤18字","收束":"≤18字"},',
+      ' "closing":{"subtitle":"收束致谢语≤24字"},"note":"开场备注≤40字","pages":[ 18 页 ]}',
+      '',
+      'pages 固定 18 页、按下列顺序与版式（每页都要有 section/layout/key/title/kicker/note/tip）：',
+      '1. section=立题 layout=twocol key=standard title=课标要求与本题立意（left: 课标要求（标“节选”，不逐字编原文）；right: 本题立意、能力层级、核心素养）',
+      '2. section=立题 layout=cards key=points title=三问对应三类核心考点（cards 3 张：t=考点名≤8字，d=考什么+怎么考+课堂切口≤85字，写满 2–3 行）',
+      '3. section=考情 layout=table key=source title=真题出处与同类设问（head=[年份·题位, 载体, 关键条件, 设问落点, 与本题关系]；3–5 行；第一行第一列写“本题·改编”，第二列写“出处未查到（改编题）”，其余行只能列【已核实资料】里的年份题位）',
+      '4. section=考情 layout=stem key=stem title=题目呈现：三问逐层递进（para=题面要点≤80字；cards 3 张：t=第(1)/(2)/(3)问+任务≤10字，d=条件与目标≤45字）',
+      '5. section=考情 layout=twocol key=insight title=考情洞察：命题人偏爱什么（left: 三个必考落点；right: 本题如何对应/难度靠什么拉开）',
+      '6. section=解题 layout=figure key=structure title=模型解构：这道题只做了一个动作（fig=抛物线图+关键点/线段；para=主线说明；bullets 3 条）',
+      '7. section=解题 layout=content key=solve1 title=第(1)问：…（para 推导≤130字；bullets 3 条：关键步骤/结论）',
+      '8. section=解题 layout=content key=solve2 title=第(2)问：…（para + bullets，可带 fig）',
+      '9. section=解题 layout=figure key=solve3 title=第(3)问：把几何条件翻译成根（fig=抛物线/数轴；para+bullets）',
+      '10. section=解题 layout=figure key=solve4 title=第(3)问：临界与端点分类（fig=抛物线/数轴；para+bullets，写清相切、开区间、端点）',
+      '11. section=解题 layout=twocol key=methods title=两法对比：代数根分布 vs 图象平移（left/right 各 head+paras+bullets，最后说适用场景）',
+      '12. section=解题 layout=table key=rubric title=参考答案与关键步骤（head=[问次, 参考答案, 关键步骤, 易错提醒]；3–4 行；明确“官方分步评分未公开，仅列参考答案与关键步骤”）',
+      '13. section=变式 layout=errors key=errors title=四类典型错误要当心（cards 4 张：t=错因≤8字，d=学生怎么错+怎么防≤85字）',
+      '14. section=变式 layout=cards key=variants title=变式：改条件、改问法、换背景（cards 3 张：t=变式名≤8字，d=改什么+结论/思路≤85字）',
+      '15. section=变式 layout=twocol key=variants2 title=变式深读：结论还活不活（left/right 各写 1–2 个变式的解答与与本题联系）',
+      '16. section=收束 layout=twocol key=board title=板书设计：三栏对应三问（left: 三栏板书要点；right: 关键图/易错提醒/可追问点）',
+      '17. section=收束 layout=cards key=homework title=作业分层：基础、提升、挑战（cards 3 张：t=层名≤8字，d=题目+答案要点≤85字）',
+      '18. section=收束 layout=cards key=summary title=课堂小结：三句话带回（cards 3 张：t=一句话结论≤10字，d=展开说明≤85字）',
+      '',
+      '字段规范：',
+      '- title：结论句，≤18 字，不要“分析/探究/浅谈”这类空词；kicker：≤26 字副标题；tip：底部一句话≤34 字（结论/提醒/追问）；note：讲稿备注，格式“建议 40 秒｜这页只讲：…”，≤55 字。',
+      '- twocol：left/right 均为 {"head":"≤12字","paras":["≤75字",…0–2条],"bullets":["≤22字",…2–4条]}。',
+      '- cards/errors：cards=[{"t":"≤10字","d":"≤85字"}]，3–4 张；errors 用 4 张。d 要写具体（错因+对策 / 改什么+结论 / 题目+答案要点），不要一句话带过。',
+      '- table：head 为列名数组（≤8字），rows 为 3–6 行，每格≤14字。',
+      '- content：para ≤130 字 + bullets 2–4 条（每条≤32字）。',
+      '- figure：fig 必填（见下），para ≤110 字，bullets 2–4 条（每条≤30字），可加 side_head（≤8字）。',
+      '- stem：使用上传的原题图；para 写题面要点；cards 3 张。',
+      '- cover_fig 与 figure 的 fig 三选一（坐标必须真在图象上，程序会丢弃不在曲线上的点）：',
+      '  {"type":"parabola","a":-1,"b":-2,"c":6,"xr":[-6.5,4.5],"yr":[-10,9],"roots":true,"title":"y=−x²−2x+6","pts":[[-4,-2,"A",196,112,60,-46,10],[2,-2,"B",196,112,60,-46,10],[0,6,"C",196,112,60,20,-42]]}',
+      '  {"type":"numberline","xr":[-6,7],"intervals":[[-4,-3,"[",")"],[0,5,"(","]"]],"marks":[[-4,"t=−4 相切","196,112,60"]]}',
+      '  {"type":"bars","cats":["考点A","考点B"],"vals":[3,2],"title":"出现频次"}',
+      '  pts 每项：[横坐标, 纵坐标, 字母, r, g, b, 标签偏移x, 标签偏移y]；抛物线题至少 2 页带图（structure 一页 + 第(3)问临界一页）。',
+      '',
+      '内容硬规则：',
+      '1) 先把 OCR 题面在心里逐字核对（条件、坐标、符号、三问问法）；有错字按数学常识修正，但拿不准的数值不能编。',
+      '2) 每一问的推导与答案必须自己算准并回代检验（在草稿里完成复核）；正文只写最终正确的推导，不要出现“？复核/验算发现/刚才算错”这类自我纠错的过程话术；实在不确定才简短写“待核”。',
+      '3) 来源页：年份/题号/分值/原题出处只能引用【已核实的安徽卷真题资料】；本题若为改编或查不到出处，第一行第一列写“本题·改编”、第二列写“出处未查到（改编题）”，其余行写已核实的同类设问（年份·题位与关系）。严禁出现 OCR 与已核实资料之外的任何学校名、区县、年份、题号（例如“大连117中期末23题”这类内容一律不许写）；官方分步评分细则未公开，rubric 只列参考答案与关键步骤。',
+      '4) 主线（structure）必须在前 6 页说清；各页内容不要互相重复；每页只讲一件事，标题就是结论。',
+      '5) 变式要具体：改哪个条件、变成什么题、结论/思路怎么变；易错要写“学生怎么错+怎么防”。',
+      '6) 数学式用纯文本（x²、−、≤、≥、∈、√、Δ、∪、(0,5]），不要 LaTeX、不要 Markdown、不要 ** 加粗。',
+      '7) 严格按 18 页输出，页数不足或字段缺失视为不合格。',
+    ].join(NL);
+    const r = await fetch((ai.baseUrl || 'https://api.deepseek.com') + '/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + ai.key },
+      body: JSON.stringify({
+        model: ai.model || 'deepseek-chat',
+        temperature: 0.32,
+        max_tokens: 8000,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: sys },
+          { role: 'user', content: '题面转写（OCR，可能有错字；先在心里逐字复述题面，再作答）：' + ocr.slice(0, 3200)
+            + (facts ? NL + NL + '【已核实的安徽卷真题资料（可引用；未列出的年份一律写“未查到”，严禁编造）】' + NL + facts : '') },
+        ],
+      }),
+    });
+    const j = await r.json();
+    if (!r.ok) { steps[1].status = 'fail'; steps[1].detail = JSON.stringify(j).slice(0, 160); return { ok: false, reason: '模型调用失败', steps, ocr }; }
+    let txt = String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '');
+    txt = txt.split(BT + BT + BT + 'json').join('').split(BT + BT + BT).join('').split(BT).join('');
+    const a0 = txt.indexOf('{');
+    const en = txt.lastIndexOf('}');
+    let obj = null;
+    try { obj = JSON.parse(txt.slice(a0, en + 1)); } catch { obj = null; }
+    if (!obj || !Array.isArray(obj.pages) || obj.pages.length < 8) {
+      steps[1].status = 'fail'; steps[1].detail = '模型返回解析失败或页数不足';
+      return { ok: false, reason: '模型返回解析失败（页数 ' + (obj && obj.pages ? obj.pages.length : 0) + '）', steps, ocr };
+    }
+    const pages = obj.pages.filter((x) => x && typeof x === 'object' && String(x.title || '').trim());
+    spec = {
+      title: String(obj.title || '中考数学 · 说题'),
+      subtitle: String(obj.subtitle || ''),
+      meta: String(obj.meta || ''),
+      structure: String(obj.structure || ''),
+      cover_fig: obj.cover_fig || null,
+      section_notes: obj.section_notes || {},
+      closing: obj.closing || {},
+      note: String(obj.note || ''),
+      pages,
+    };
+    /* 来源页净化：不允许出现 OCR / 已核实资料之外的学校名、年份等“编造出处” */
+    try {
+      let facts0 = '';
+      try { const fp0 = join(rootDir, 'teaching', 'my-workbench', 'exam-facts.md'); if (existsSync(fp0)) facts0 = readFileSync(fp0, 'utf8'); } catch { /* 忽略 */ }
+      const srcPg = (spec.pages || []).find((x) => String(x.key || '') === 'source' || String(x.layout || '') === 'table');
+      const badRe = /(117中|大连|中学|附中|期末|学年|月考|期中|联考|模拟卷|九年级（上）|九年级\(上\))/;
+      if (srcPg && Array.isArray(srcPg.rows)) {
+        for (const row of srcPg.rows) {
+          if (!Array.isArray(row)) continue;
+          for (let ci = 0; ci < row.length; ci += 1) {
+            const cell = String(row[ci] || '');
+            const mm = badRe.exec(cell);
+            if (mm && ocr.indexOf(mm[1]) < 0 && facts0.indexOf(mm[1]) < 0) row[ci] = '出处未查到（改编题）';
+          }
+        }
+      }
+    } catch { /* 忽略 */ }
+    steps[1].status = 'done';
+    steps[1].detail = '说题稿 ' + pages.length + ' 页（' + secOf(tModel0) + 's）' + (spec.structure ? '｜主线：' + spec.structure.slice(0, 22) : '');
+  } catch (e) {
+    steps[1].status = 'fail'; steps[1].detail = String((e && e.message) || e).slice(0, 160);
+    return { ok: false, reason: '模型返回解析失败', steps, ocr };
+  }
+
+  try {
+    const sj = join(work, 'slides.json');
+    writeFileSync(sj, JSON.stringify(spec), 'utf8');
+    const skillDir = join(rootDir, '.agents', 'skills', 'making-zhongkao-shuoti', 'scripts');
+    const sc = runPy([join(skillDir, 'scaffold.py'), work, '--sample'], work);
+    if (!sc.ok) { steps[2].status = 'fail'; steps[2].detail = String(sc.out || '模板脚手架失败').slice(0, 160); return { ok: false, reason: '模板准备失败', steps, ocr }; }
+    const out = join(work, 'deck.pptx');
+    const tDeck0 = Date.now();
+    const rp = runPy([join(WB_PLUGIN_DIR, 'shuoti_ai_deck.py'), work, sj, src, out], work);
+    if (!rp.ok || !existsSync(out)) { steps[2].status = 'fail'; steps[2].detail = String(rp.out || '').slice(0, 180); return { ok: false, reason: '出片失败', steps, ocr, work }; }
+    const ptxt = String(rp.out || '');
+    const pm = /OK\s+(\d+)/.exec(ptxt);
+    const nPages = pm ? Number(pm[1]) : 0;
+    const ovm = /OVERFLOW\s+(\d+)/.exec(ptxt);
+    const ovN = ovm ? Number(ovm[1]) : 0;
+    steps[2].status = 'done';
+    steps[2].detail = '页数 ' + nPages + '（' + secOf(tDeck0) + 's）' + (nPages >= 22 && nPages <= 28 ? '' : '（超出 22–28，建议调整）');
+    const dDir = join(rootDir, 'teaching', 'my-workbench', 'deliverables');
+    mkdirSync(dDir, { recursive: true });
+    const target = join(dDir, '说题-' + basename(src).replace(/\.(png|jpe?g|webp|bmp)$/i, '') + '.pptx');
+    copyFileSync(out, target);
+    steps[3].status = 'done';
+    steps[3].detail = basename(target) + '｜' + nPages + ' 页 · ' + (ovN ? ('溢出自检提示 ' + ovN + ' 处') : '溢出自检通过') + ' · 含讲稿备注与配图';
+    return { ok: true, path: target, name: basename(target), steps, ocr: ocr.slice(0, 1500), pages: nPages, overflow: ovN };
+  } catch (e) {
+    steps[2].status = 'fail'; steps[2].detail = String((e && e.message) || e).slice(0, 160);
+    return { ok: false, reason: '出片异常', steps, ocr, work };
+  }
+}
+
+const SHUOTI_TEXT_PY = "import sys\nfrom pptx import Presentation\nfrom pptx.util import Cm, Pt\npptx, txtfile = sys.argv[1], sys.argv[2]\ntext = open(txtfile, encoding=\"utf-8\").read().strip()\nif not text:\n    print(\"empty\"); raise SystemExit(0)\nprs = Presentation(pptx)\ns = prs.slides.add_slide(prs.slide_layouts[6])\nbox = s.shapes.add_textbox(Cm(1.5), Cm(1.5), Cm(22), Cm(12))\ntf = box.text_frame; tf.word_wrap = True\nfirst = True\nfor line in text.splitlines():\n    line = line.strip()\n    if not line:\n        continue\n    p = tf.paragraphs[0] if first else tf.add_paragraph()\n    first = False\n    r = p.add_run(); r.text = line; r.font.size = Pt(12); r.font.name = \"微软雅黑\"\nprs.save(pptx)\nprint(\"ok\")";
+
+const SHUOTI_IMG_PY = "import sys\nfrom pptx import Presentation\nfrom pptx.util import Cm\npptx, img = sys.argv[1], sys.argv[2]\nprs = Presentation(pptx)\nblank = prs.slide_layouts[6]\ns = prs.slides.add_slide(blank)\ntry:\n    pic = s.shapes.add_picture(img, Cm(2), Cm(2), width=Cm(21))\nexcept Exception:\n    pass\nprs.save(pptx)\nprint(\"ok\")";
+
+const LESSON_AUTO_PY = "import sys, json, re, subprocess, os\\nfrom docx import Document\\ntpl, content_path, out_docx, spec_path = sys.argv[1:5]\\nskill = sys.argv[5] if len(sys.argv) > 5 else \"\"\\nraw = open(content_path, encoding=\"utf-8\").read()\\nKEYS = [\"课题\",\"课型\",\"课时\",\"教学目标\",\"教学重点\",\"教学难点\",\"学情分析\",\"教学方法\",\"教具准备\",\"教学过程\",\"板书设计\",\"作业布置\",\"教学反思\",\"设计意图\",\"内容调整\"]\\nsections = {}\\ncur = None\\nfor line in raw.splitlines():\\n    s = line.strip()\\n    m = re.match(r\"^#*\\s*([\\u4e00-\\u9fa5]{2,8})\\s*[:：]\\s*(.*)$\", s)\\n    if m and m.group(1) in KEYS:\\n        cur = m.group(1); sections[cur] = m.group(2).strip()\\n    elif cur and s:\\n        sections[cur] = (sections.get(cur, \"\") + \"\\n\" + s).strip()\\ndoc = Document(tpl)\\nfills = []\\nfor ti, tbl in enumerate(doc.tables):\\n    for ri, row in enumerate(tbl.rows):\\n        prev_tc = None\\n        for ci, cell in enumerate(row.cells):\\n            tc = cell._tc\\n            if prev_tc is not None and tc is prev_tc:\\n                continue\\n            prev_tc = tc\\n            text = cell.text.strip()\\n            if text:\\n                continue\\n            label = \"\"\\n            for k in range(ci - 1, -1, -1):\\n                t2 = row.cells[k].text.strip()\\n                if t2:\\n                    label = t2; break\\n            if not label and ri > 0:\\n                t3 = tbl.rows[ri - 1].cells[ci].text.strip()\\n                label = t3\\n            hit = None\\n            for k, v in sections.items():\\n                if k and k in label:\\n                    hit = (k, v); break\\n            if hit and hit[1].strip():\\n                fills.append({\"table\": ti, \"row\": ri, \"col\": ci, \"lines\": [x for x in hit[1].splitlines() if x.strip()]})\\nspec = {\"template\": tpl, \"out\": out_docx, \"font\": \"宋体\", \"size\": 9.0, \"fills\": fills}\\njson.dump(spec, open(spec_path, \"w\", encoding=\"utf-8\"), ensure_ascii=False, indent=1)\\nres = {\"out\": out_docx, \"fills\": len(fills), \"filled_labels\": [f[\"lines\"][0][:12] for f in fills]}\\nif skill and os.path.exists(os.path.join(skill, \"fill_docx_table.py\")):\\n    r = subprocess.run([sys.executable, os.path.join(skill, \"fill_docx_table.py\"), spec_path], capture_output=True, text=True)\\n    res[\"fill_rc\"] = r.returncode\\n    res[\"fill_out\"] = (r.stdout or \"\")[-300:] + (r.stderr or \"\")[-300:]\\n    v = subprocess.run([sys.executable, os.path.join(skill, \"verify_docx_layout.py\"), tpl, out_docx], capture_output=True, text=True)\\n    res[\"verify_rc\"] = v.returncode\\n    res[\"verify\"] = (v.stdout or \"\")[-400:]\\nprint(json.dumps(res, ensure_ascii=False))";
+
+const AI_LESSON_FILL_PY = "# -*- coding: utf-8 -*-\nimport sys, json, copy\nfrom docx import Document\nfrom docx.text.paragraph import Paragraph\n\n\ndef cell_paras(cell):\n    return cell.paragraphs\n\n\ndef body_donor(tb):\n    for r in tb.rows:\n        for c in r.cells[1:]:\n            for p in c.paragraphs:\n                if p.runs and p.runs[0].text.strip():\n                    return p\n    return None\n\n\ndef pick_donor(tb, row_idx, col_idx):\n    \"\"\"优先同列其他行（跳过标签列），再同行右侧，保证字体/行距与模板一致\"\"\"\n    best = None\n    for r in tb.rows:\n        try:\n            c = r.cells[col_idx]\n        except Exception:\n            continue\n        if c._tc is tb.rows[row_idx].cells[col_idx]._tc:\n            continue\n        for p in c.paragraphs:\n            if p.runs and p.runs[0].text.strip():\n                best = p\n                break\n        if best:\n            return best\n    for c in tb.rows[row_idx].cells:\n        if c.paragraphs and c.paragraphs[0].runs and c.paragraphs[0].runs[0].text.strip():\n            return c.paragraphs[0]\n    return body_donor(tb)\n\n\ndef fill_cell(cell, text, donor):\n    \"\"\"整段克隆 donor 的段落 XML，只换文字：字体/字号/行距/缩进全部照旧\"\"\"\n    lines = [x for x in str(text).split('\\n')]\n    if not lines:\n        return\n    # 单元格本身已有文字格式时，以它为准（保住加粗、缩进、行距）\n    if cell.paragraphs and cell.paragraphs[0].runs:\n        donor = cell.paragraphs[0]\n    # 清空除首段外的段落\n    for p in cell.paragraphs[1:]:\n        p._p.getparent().remove(p._p)\n    p0 = cell.paragraphs[0]\n    if donor is not None:\n        newp = copy.deepcopy(donor._p)\n        p0._p.addnext(newp)\n        p0._p.getparent().remove(p0._p)\n        p0 = Paragraph(newp, cell)\n    else:\n        if not p0.runs:\n            p0.add_run('')\n        for r in p0.runs[1:]:\n            r._r.getparent().remove(r._r)\n    # 首行\n    runs = p0.runs\n    if runs:\n        runs[0].text = lines[0]\n        for r in runs[1:]:\n            r._r.getparent().remove(r._r)\n    else:\n        p0.add_run(lines[0])\n    # 余下行：复制同一段 XML\n    cur = p0\n    for ln in lines[1:]:\n        np = copy.deepcopy(p0._p)\n        cur._p.addnext(np)\n        par = Paragraph(np, cell)\n        for r in par.runs[1:]:\n            r._r.getparent().remove(r._r)\n        if par.runs:\n            par.runs[0].text = ln\n        else:\n            par.add_run(ln)\n        cur = par\n\n\ndef steps_text(steps):\n    cn = ['一', '二', '三', '四', '五', '六', '七', '八', '九']\n    out = []\n    for i, s in enumerate(steps):\n        out.append('%s、%s' % (cn[i] if i < len(cn) else str(i + 1), s.get('name', '')))\n        if s.get('teacher'):\n            out.append('　　' + str(s['teacher']))\n        if s.get('intent'):\n            out.append('　　【设计意图】' + str(s['intent']))\n        if s.get('adjust') and str(s['adjust']) != '无需调整':\n            out.append('　　【内容调整及原因】' + str(s['adjust']))\n        out.append('')\n    return '\\n'.join(out).strip()\n\n\ndef main():\n    tpl, data_path, out = sys.argv[1], sys.argv[2], sys.argv[3]\n    d = json.load(open(data_path, encoding='utf-8'))\n    doc = Document(tpl)\n    tb = doc.tables[0]\n    goals = d.get('goals') or []\n    goal_text = '\\n'.join('%d．%s' % (i + 1, g) for i, g in enumerate(goals)) if goals else ''\n    steps = {str(s.get('name', '')).strip(): s for s in (d.get('steps') or [])}\n    filled = []\n\n    for ri, r in enumerate(tb.rows):\n        cells = r.cells\n        label = cells[0].text.strip()\n        if not label:\n            continue\n        if label == '课题组' or label == '课题':\n            fill_cell(cells[1], d.get('course') or '', pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '教学目标':\n            fill_cell(cells[1], goal_text, pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '教学重点':\n            fill_cell(cells[1], d.get('key') or '', pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '教学难点':\n            fill_cell(cells[1], d.get('hard') or '', pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '授课类型':\n            if d.get('type'):\n                fill_cell(cells[1], d.get('type'), pick_donor(tb, ri, 1))\n            if len(cells) > 3 and d.get('hours'):\n                fill_cell(cells[3], str(d.get('hours')), pick_donor(tb, ri, 3))\n        elif label == '教学过程':\n            fill_cell(cells[1], steps_text(list(steps.values())), pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '板书设计':\n            fill_cell(cells[1], d.get('board') or '', pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '作业布置':\n            fill_cell(cells[1], d.get('homework') or '', pick_donor(tb, ri, 1)); filled.append(label)\n        elif len(cells) >= 4 and label in steps:\n            s = steps[label]\n            merged = cells[1]._tc is cells[2]._tc\n            if merged:\n                parts = []\n                if s.get('teacher'):\n                    parts.append(str(s['teacher']))\n                if s.get('intent'):\n                    parts.append('设计意图：' + str(s['intent']))\n                if s.get('adjust') and str(s['adjust']) != '无需调整':\n                    parts.append('内容调整及原因：' + str(s['adjust']))\n                if parts:\n                    fill_cell(cells[1], '\\n'.join(parts), pick_donor(tb, ri, 1))\n            else:\n                fill_cell(cells[1], s.get('teacher') or '', pick_donor(tb, ri, 1))\n                fill_cell(cells[2], s.get('intent') or '', pick_donor(tb, ri, 2))\n                if str(s.get('adjust') or '') != '无需调整':\n                    fill_cell(cells[3], s.get('adjust') or '', pick_donor(tb, ri, 3))\n            filled.append(label)\n    doc.save(out)\n\n    chk = Document(out)\n    t2 = chk.tables[0]\n    empty = []\n    for r in t2.rows:\n        label = r.cells[0].text.strip()\n        if label == '教学反思':\n            continue\n        val = r.cells[1].text.strip()\n        if not val or '待补充' in val:\n            empty.append(label)\n    print(json.dumps({'ok': True, 'filled': filled, 'empty': empty}, ensure_ascii=False))\n\n\nmain()\n";
+
+const ANA_CHECK_PY = "import sys, json, os\nimport openpyxl\nfrom docx import Document\nd = json.load(open(sys.argv[1], encoding='utf-8'))\nout = {'errors': [], 'warns': []}\nxlsx, docx, pdir = d.get('xlsx',''), d.get('docx',''), d.get('practice','')\nstudents = d.get('students', 0)\nif not os.path.exists(docx) or os.path.getsize(docx) < 20000:\n    out['errors'].append('Word 报告缺失或过小')\nif not os.path.exists(xlsx):\n    out['errors'].append('Excel 缺失')\nelse:\n    wb = openpyxl.load_workbook(xlsx, read_only=True)\n    if len(wb.sheetnames) < 6:\n        out['errors'].append('Excel 工作表不足：%s' % wb.sheetnames)\n    ws = wb.worksheets[0]\n    vals = []\n    for i, row in enumerate(ws.iter_rows(min_row=2, max_row=200, values_only=True)):\n        if row and len(row) > 2 and isinstance(row[2], (int, float)):\n            vals.append(row[2])\n        if i > 60: break\n    if len(vals) < max(1, students * 0.6):\n        out['errors'].append('诊断总表总分列有效数据过少：%d' % len(vals))\n    wb.close()\nif pdir and os.path.isdir(pdir):\n    n = len([f for f in os.listdir(pdir) if f.endswith('.docx')])\n    if students and n < students * 0.8:\n        out['warns'].append('练习份数 %d < 学生数 %d' % (n, students))\nelse:\n    out['warns'].append('未生成每人练习')\nopen(sys.argv[3], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False))\n";
+
+const LESSON_PY = "import sys, json, re\\nfrom docx import Document\\nfrom docx.shared import Pt\\ntext, out = sys.argv[1], sys.argv[2]\\nraw = open(text, encoding=\"utf-8\").read()\\nkeys = [\"课题\",\"课型\",\"课时\",\"教学目标\",\"教学重点\",\"教学难点\",\"学情分析\",\"教学方法\",\"教具准备\",\"教学过程\",\"板书设计\",\"作业布置\",\"教学反思\"]\\nfields = {}\\nlines = [l.strip() for l in raw.splitlines() if l.strip()]\\ncur = None\\nfor l in lines:\\n    m = re.match(r\"^#*\\s*([\\u4e00-\\u9fa5]{2,6})\\s*[:：]\\s*(.*)$\", l)\\n    if m and m.group(1) in keys:\\n        cur = m.group(1)\\n        fields[cur] = m.group(2).strip()\\n    elif cur:\\n        fields[cur] = (fields.get(cur, \"\") + \"\\n\" + l).strip()\\nfor k in keys:\\n    fields.setdefault(k, \"\")\\nmissing = [k for k in keys if not fields.get(k)]\\ndoc = Document()\\ndoc.add_heading(fields.get(\"课题\") or \"教学设计\", level=1)\\nrows = [(\"课题\", fields[\"课题\"]), (\"课型\", fields[\"课型\"]), (\"课时\", fields[\"课时\"]),\\n        (\"教学目标\", fields[\"教学目标\"]), (\"教学重点\", fields[\"教学重点\"]), (\"教学难点\", fields[\"教学难点\"]),\\n        (\"学情分析\", fields[\"学情分析\"]), (\"教学方法\", fields[\"教学方法\"]), (\"教具准备\", fields[\"教具准备\"]),\\n        (\"教学过程\", fields[\"教学过程\"]), (\"板书设计\", fields[\"板书设计\"]), (\"作业布置\", fields[\"作业布置\"]),\\n        (\"教学反思\", fields[\"教学反思\"])]\\nt = doc.add_table(rows=0, cols=2)\\nt.style = \"Table Grid\"\\nfor k, v in rows:\\n    cells = t.add_row().cells\\n    cells[0].text = k\\n    cells[1].text = (v if v else \"（待补充）\")\\ndoc.save(out)\\njson.dump({\"missing\": missing, \"filled\": [k for k in keys if fields.get(k)]}, open(out + \".json\", \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(missing))";
+
+const FOURRATE_PDF_PY = "import sys, json, re\\nimport pdfplumber\\nout = []\\nseen = set()\\ncls_re = re.compile(r\"([七八九])年级(\\d+)班\")\\nname_re = re.compile(r\"^[\\u4e00-\\u9fa5]{2,4}$\")\\nwith pdfplumber.open(sys.argv[1]) as pdf:\\n    for page in pdf.pages:\\n        txt = page.extract_text() or \"\"\\n        for line in txt.split(\"\\n\"):\\n            s = line.strip()\\n            m = cls_re.search(s)\\n            if not m:\\n                continue\\n            cname = m.group(0)\\n            if cname in seen:\\n                continue\\n            tail = s[m.end():].strip()\\n            parts = re.split(r\"[\\s]+\", tail)\\n            teacher = \"\"\\n            for p in parts[:3]:\\n                if name_re.match(p):\\n                    teacher = p\\n                    break\\n            if teacher:\\n                seen.add(cname)\\n                out.append({\"className\": cname, \"teacher\": teacher})\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
+
+const FOURRATE_PY = "import sys, json\\nimport openpyxl\\nwb = openpyxl.load_workbook(sys.argv[1], data_only=True)\\nout = []\\nfor ws in wb.worksheets:\\n    ci = ti = -1\\n    start = -1\\n    for r in range(1, min(ws.max_row, 12) + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if any(\"班级\" == v or v.startswith(\"班级\") for v in vals) and any(\"任课教师\" in v or \"教师\" == v for v in vals):\\n            ci = next((i for i, v in enumerate(vals) if \"班级\" in v), -1)\\n            ti = next((i for i, v in enumerate(vals) if \"任课教师\" in v or v == \"教师\"), -1)\\n            start = r + 1\\n            break\\n    if start < 0:\\n        continue\\n    for r in range(start, ws.max_row + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if ci >= len(vals):\\n            continue\\n        cname = vals[ci]\\n        tname = vals[ti] if ti < len(vals) else \"\"\\n        if not cname or \"全校\" in cname:\\n            continue\\n        if not tname or tname in (\"-\", \"—\"):\\n            continue\\n        out.append({\"className\": cname, \"teacher\": tname})\\n    break\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
+
+const EXPORT_PY = "import sys, json\\nfrom openpyxl import Workbook\\nfrom openpyxl.styles import Font, Alignment, PatternFill\\ndata = json.load(open(sys.argv[1], encoding=\"utf-8\"))\\nwb = Workbook(); ws = wb.active; ws.title = data.get(\"title\", \"scores\")[:31]\\nws.append(data[\"heads\"])\\nfor c in ws[1]:\\n    c.font = Font(bold=True); c.fill = PatternFill(\"solid\", fgColor=\"E6F4F1\"); c.alignment = Alignment(horizontal=\"center\")\\nfor r in data[\"rows\"]: ws.append(r)\\nfor i in range(1, len(data[\"heads\"]) + 1):\\n    ws.column_dimensions[chr(64 + i)].width = 14\\nwb.save(sys.argv[2])\\nprint(len(data[\"rows\"]))";
+
+/** 读诊断 xlsx 的「诊断总表」前 80 行 */
+function readDiagnosisTable(xlsxPath, workDir) {
+  const py = join(workDir, 'read_diag.py');
+  writeFileSync(py, [
+    'import sys, json, openpyxl',
+    'wb = openpyxl.load_workbook(sys.argv[1], data_only=True)',
+    'ws = next((w for w in wb.worksheets if "诊断" in w.title), wb.worksheets[0])',
+    'rows = []',
+    'for r in ws.iter_rows(values_only=True):',
+    "    rows.append([('' if c is None else str(c)) for c in r])",
+    "    if len(rows) >= 400: break",
+    "extra = {}",
+    "for name in wb.sheetnames:",
+    "    if '练习' in name and '清单' in name:",
+    "        w2 = wb[name]; rr = []",
+    "        for r in w2.iter_rows(values_only=True):",
+    "            rr.append([('' if c is None else str(c)) for c in r])",
+    "            if len(rr) >= 120: break",
+    "        extra['practiceList'] = {'sheet': name, 'rows': rr}",
+    "json.dump({'sheet': ws.title, 'rows': rows, 'extra': extra}, open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False)",
+  ].join('\n'), 'utf8');
+  const out = join(workDir, 'diag-table.json');
+  const r = runPy([py, xlsxPath, out], workDir);
+  if (!r.ok || !existsSync(out)) return null;
+  try { return JSON.parse(readFileSync(out, 'utf8')); } catch { return null; }
+}
+
+/* ---------------- 天气文本 ---------------- */
+function wmoText(code) {
+  const c = Number(code);
+  if (c === 0) return '晴';
+  if (c === 1) return '基本晴';
+  if (c === 2) return '多云';
+  if (c === 3) return '阴';
+  if (c === 45 || c === 48) return '雾';
+  if (c >= 51 && c <= 57) return '毛毛雨';
+  if (c >= 61 && c <= 67) return '雨';
+  if (c >= 71 && c <= 77) return '雪';
+  if (c >= 80 && c <= 82) return '阵雨';
+  if (c >= 85 && c <= 86) return '阵雪';
+  if (c >= 95) return '雷雨';
+  return '多云';
+}
+
+function weatherAdvice(temp, code, pop, tmax, tmin) {
+  const out = [];
+  if (pop >= 50 || (code >= 51 && code <= 82) || code >= 95) out.push('带伞');
+  if (Number(tmin) <= 3) out.push('早晚很冷，穿厚外套');
+  else if (Number(tmin) <= 10) out.push('早晚凉，加件外套');
+  if (Number(tmax) >= 33) out.push('天气热，注意防暑补水');
+  if (Number.isFinite(Number(tmax)) && Number.isFinite(Number(tmin)) && Number(tmax) - Number(tmin) >= 10) out.push('昼夜温差大');
+  if (code >= 95) out.push('雷雨天气注意出行安全');
+  return out.length ? out.join('；') : '天气平稳，注意喝水';
+}
+
+/* ---------------- 成绩分层与分析 ---------------- */
+function bandsOf(full) {
+  const f = Number(full) || 150;
+  return [
+    { key: 'A', name: '优秀', min: f * 0.9, color: '#D64557' },
+    { key: 'B', name: '良好', min: f * 0.8, color: '#E8A33D' },
+    { key: 'C', name: '及格', min: f * 0.6, color: '#4C7DF0' },
+    { key: 'D', name: '待提高', min: -1, color: '#8F959E' },
+  ];
+}
+
+function bandOf(score, full) {
+  const list = bandsOf(full);
+  for (const b of list) if (Number(score) >= b.min) return b;
+  return list[list.length - 1];
+}
+
+/** 生成班级考试简介 + 个人学情行 */
+function analyzeExam(cls, exam) {
+  const full = Number(exam.full) || 150;
+  const rows = (exam.students || []).slice().sort((a, b) => b.score - a.score);
+  const n = rows.length;
+  if (!n) return { summary: '', personal: [] };
+  const scores = rows.map((r) => r.score);
+  const sum = scores.reduce((a, b) => a + b, 0);
+  const avg = Math.round((sum / n) * 10) / 10;
+  const max = scores[0];
+  const min = scores[n - 1];
+  const mid = n % 2 ? scores[(n - 1) / 2] : (scores[n / 2 - 1] + scores[n / 2]) / 2;
+  const pass = scores.filter((s) => s >= full * 0.6).length;
+  const good = scores.filter((s) => s >= full * 0.8).length;
+  const excellent = scores.filter((s) => s >= full * 0.9).length;
+  const bands = bandsOf(full).map((b) => {
+    const cnt = rows.filter((r) => bandOf(r.score, full).key === b.key).length;
+    return { ...b, count: cnt };
+  });
+  const personal = rows.map((r, i) => ({
+    name: r.name,
+    score: r.score,
+    rank: i + 1,
+    diff: Math.round((r.score - avg) * 10) / 10,
+    band: bandOf(r.score, full).key,
+    bandName: bandOf(r.score, full).name,
+  }));
+  const lines = [
+    (cls ? cls.name : '本班') + ' · ' + exam.name + '（' + exam.date + '）',
+    '参考 ' + n + ' 人｜均分 ' + avg + '｜最高 ' + max + '｜最低 ' + min + '｜中位数 ' + mid,
+    '及格率 ' + (Math.round((pass / n) * 1000) / 10) + '%｜优良率 ' + (Math.round((good / n) * 1000) / 10) + '%｜优秀率 ' + (Math.round((excellent / n) * 1000) / 10) + '%',
+    '分数段：' + bands.map((b) => b.name + ' ' + b.count + ' 人').join('｜'),
+    '与班均差：高于均分 ' + personal.filter((p) => p.diff > 0).length + ' 人，低于均分 ' + personal.filter((p) => p.diff < 0).length + ' 人；'
+      + '待提高段 ' + (bands[3] ? bands[3].count : 0) + ' 人是接下来补差的重点。',
+  ];
+  return { summary: lines.join('\n'), personal, bands, avg };
+}
+
+/* ---------------- 交给 AI ---------------- */
+async function handoff(ctx, promptText, cwd) {
+  const sc = svcOf(ctx, 'sessionController');
+  if (!sc || typeof sc.create !== 'function' || typeof sc.prompt !== 'function') {
+    return { ok: false, reason: '当前环境无法自动开新对话，请把任务文本粘贴到对话框继续。', prompt: promptText };
+  }
+  const errs = [];
+  let created = null;
+  let used = '';
+  const tryCreate = async (req, tag) => {
+    try {
+      const r = await sc.create(req);
+      if (r && r.sessionId) { created = r; used = tag; return true; }
+      errs.push(tag + ': 没返回 sessionId');
+      return false;
+    } catch (e) { errs.push(tag + ': ' + String((e && e.message) || e).slice(0, 140)); return false; }
+  };
+  if (cwd) {
+    if (await tryCreate({ cwd }, 'cwd')) { /* 成功：会话直接建在工作区 */ }
+    else {
+      /* 兼容：通过工作区注册表用 workspaceId 建会话（同样落在工作区，可写分析目录） */
+      try {
+        const reg = svcOf(ctx, 'workspaceRegistry');
+        const list = (reg && typeof reg.list === 'function') ? reg.list() : [];
+        const lp = String(cwd).toLowerCase();
+        const hit = list.find((w) => String((w && w.path) || '').toLowerCase() === lp);
+        if (hit && hit.id) await tryCreate({ workspaceId: hit.id }, 'workspaceId');
+        else errs.push('workspaceRegistry: 没找到工作区 ' + cwd);
+      } catch (e) { errs.push('registry: ' + String((e && e.message) || e).slice(0, 100)); }
+    }
+  } else {
+    await tryCreate({}, 'default');
+  }
+  if (!created) {
+    const reason = '开不出工作区内的 AI 会话（' + (errs.join('；') || '未知原因') + '）';
+    try { ctx.logger?.warn?.('my-workbench: handoff 失败 ' + reason); } catch { /* 忽略 */ }
+    return { ok: false, reason, prompt: promptText };
+  }
+  const sessionId = created.sessionId;
+  try {
+    await sc.prompt({
+      requestId: 'my-wb-' + Date.now() + '-' + Math.random().toString(16).slice(2),
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: promptText }],
+    }, new AbortController().signal);
+  } catch (e) {
+    return { ok: false, sessionId, reason: '会话已开但发送任务失败：' + String((e && e.message) || e).slice(0, 120) };
+  }
+  try { ctx.logger?.info?.('my-workbench: handoff 成功 ' + sessionId + ' via ' + used + ' cwd=' + (cwd || '')); } catch { /* 忽略 */ }
+  return { ok: true, sessionId, usedCwd: used };
+}
+
+/* ============================ 插件主体 ============================ */
+export function apply(ctx) {
+  const log = (m) => { try { ctx.logger?.info?.('my-workbench: ' + m); } catch { /* 忽略 */ } };
+  const done = { routes: 0, tools: 0, prompt: 'no' };
+  const root = () => workspaceRoot(ctx);
+  const save = (data) => writeData(root(), data);
+  try { WB_ROOT = root(); } catch (e) { /* 忽略 */ }
+  try { writeFileSync(join(root(), 'teaching', 'my-workbench', '.last-apply.json'), JSON.stringify({ at: nowIso(), hostVersion: HOST_VERSION, avatars: TEACHER_AVATARS.length }), 'utf8'); } catch { /* 启动标记不可写不影响使用 */ }
+  try { ensureBundledSkills(root()); } catch { /* 自带技能复制失败不阻断启动 */ }
+  /* 启动即把旧版明文 data.json 与课程表迁移为 AES-256-GCM 密文（迁移前做加密回读校验；只留加密副本）。 */
+  try { const mv0 = wbMigrateVaultFiles(root()); if (mv0.length) log('已启用静态加密：' + mv0.join('、')); } catch (e) { log('静态加密初始化失败：' + String((e && e.message) || e)); }
+
+  /* ---------- 路由 ---------- */
+  const registerRoutes = () => {
+    const ws = svcOf(ctx, 'webServer');
+    if (!ws || typeof ws.register !== 'function') { log('webServer 不可用'); return; }
+    const disposers = [];
+    const licenseExempt = new Set(['/my-workbench/api/license/status', '/my-workbench/api/license/activate', '/my-workbench/api/data']);
+    const add = (path, methods, handler) => disposers.push(ws.register({
+      kind: 'exact',
+      path,
+      handler: (req, res) => {
+        if (localFence(req)) { json(res, 403, { ok: false, reason: '只允许本机访问' }); return; }
+        const m = String(req.method || 'GET').toUpperCase();
+        if (!methods.includes(m)) { json(res, 405, { ok: false, reason: '方法不允许' }); return; }
+        if (m === 'POST' && !/^application\/json\b/i.test(String((req.headers || {})['content-type'] || ''))) { json(res, 415, { ok: false, reason: '请求类型必须是 application/json' }); return; }
+        try { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('Cross-Origin-Resource-Policy', 'same-origin'); } catch { /* 忽略 */ }
+        if (!licenseExempt.has(path)) {
+          const licNow = getLicenseStatus();
+          if (!licNow.valid) { json(res, 402, { ok: false, licenseRequired: true, license: licNow, reason: licNow.reason || '工作台许可证未激活' }); return; }
+        }
+        Promise.resolve()
+          .then(() => handler(req, res))
+          .catch((e) => json(res, 500, { ok: false, reason: String((e && e.message) || e) }));
+      },
+    }));
+
+    /* 许可证：状态/激活是唯一未激活时仍允许访问的接口（仅返回机器码与提示，不读取工作台数据）。 */
+    add('/my-workbench/api/license/status', ['GET'], (req, res) => {
+      try { json(res, 200, { ok: true, license: getLicenseStatus() }); } catch (e) { json(res, 200, { ok: false, reason: '许可证状态读取失败' }); }
+    });
+    add('/my-workbench/api/license/activate', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const key = String((b && (b.key || b.licenseKey)) || '').trim();
+        if (!key) { json(res, 200, { ok: false, reason: '请输入授权密钥', license: getLicenseStatus() }); return; }
+        if (key.length > 8192) { json(res, 200, { ok: false, reason: '授权密钥格式不对', license: getLicenseStatus() }); return; }
+        const v = saveStoredLicenseKey(key);
+        if (!v.valid) { json(res, 200, { ok: false, reason: v.reason || '授权密钥验证失败', license: getLicenseStatus() }); return; }
+        json(res, 200, { ok: true, license: getLicenseStatus() });
+      } catch (e) { json(res, 200, { ok: false, reason: '激活失败，请确认密钥完整后重试', license: getLicenseStatus() }); }
+    });
+
+    /* 说题：停止/删除任务（记录 + 文件） */
+    add('/my-workbench/api/shuoti/delete', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const id = String(b.id || '');
+        const paths = Array.isArray(b.paths) ? b.paths : [];
+        if (id) data.deliverables = (data.deliverables || []).filter((x) => x.id !== id);
+        const teaching = join(root(), 'teaching');
+        for (const p0 of paths) {
+          try {
+            const fp = resolve(String(p0));
+            if (wbIsInside(teaching, fp) && existsSync(fp)) rmSync(fp, { force: true });
+          } catch { /* 忽略 */ }
+        }
+        save(data);
+        json(res, 200, { ok: true });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 120) }); }
+    });
+
+        /* 课程表（my-workbench 内置功能）：读写 teaching/course-table/data.json */
+    const CT_DIR = () => join(root(), 'teaching', 'course-table');
+    const CT_FILE = () => join(CT_DIR(), 'data.json');
+    const ctRead = () => { try { const d = wbReadVaultJson(CT_FILE(), root(), 'course'); if (d && Array.isArray(d.periods) && Array.isArray(d.courses)) return d; } catch { /* 忽略 */ } return null; };
+    add('/my-workbench/api/course/data', ['GET'], (req, res) => {
+      json(res, 200, { ok: true, data: ctRead() });
+    });
+    add('/my-workbench/api/course/save', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const d = b && b.data;
+        if (!d || !Array.isArray(d.periods) || !Array.isArray(d.courses)) { json(res, 200, { ok: false, reason: '数据格式不对（需要 periods 和 courses 数组）' }); return; }
+        mkdirSync(CT_DIR(), { recursive: true });
+        const oldCt = ctRead();
+        if (oldCt) {
+          /* 旧版这里会复制明文 .bak；现在备份也走同一 AES-GCM 密文，避免加密后的数据被旧备份绕过 */
+          try { wbWriteVaultJson(join(CT_DIR(), 'backup', 'data.' + new Date().toISOString().replace(/[:.]/g, '-') + '.enc.json'), oldCt, root(), 'course'); } catch { /* 备份失败不阻断保存 */ }
+        }
+        wbWriteVaultJson(CT_FILE(), d, root(), 'course');
+        const back = ctRead();
+        if (!back || !Array.isArray(back.periods)) { json(res, 200, { ok: false, reason: '回读校验失败' }); return; }
+        json(res, 200, { ok: true, savedAt: nowIso() });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
+    });
+
+    /* 课程表导入：xlsx/xls/csv/txt/docx 解析，图片/PDF 走 RapidOCR */
+    add('/my-workbench/api/course/import', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const name = String(b.name || '').toLowerCase();
+        const buf = Buffer.from(String(b.data || '').replace(/^data:[^;]+;base64,/, ''), 'base64');
+        const work = join(root(), 'teaching', 'course-table', 'import-tmp');
+        mkdirSync(work, { recursive: true });
+        const fp = join(work, 'imp-' + Date.now() + '-' + name.replace(/[^\w.\-]/g, '_'));
+        writeFileSync(fp, buf);
+        if (/\.(csv|txt)$/.test(name)) {
+          const text = buf.toString('utf8').replace(/^\uFEFF/, '');
+          const rows = text.split(/\r?\n/).map((l) => l.split(/[,\t]/).map((c2) => c2.trim())).filter((r) => r.some(Boolean));
+          json(res, 200, { ok: true, rows, kind: 'text' });
+          return;
+        }
+        if (/\.json$/.test(name)) { json(res, 200, { ok: true, rows: [], json: JSON.parse(buf.toString('utf8')), kind: 'json' }); return; }
+        const pyFile = join(work, 'imp.py');
+        const code = String.raw`import sys, json, os
+path, name = sys.argv[1], sys.argv[2].lower()
+out = {'rows': [], 'kind': 'table'}
+try:
+    if name.endswith(('.xlsx', '.xlsm')):
+        import openpyxl
+        wb = openpyxl.load_workbook(path, data_only=True)
+        ws = wb.worksheets[0]
+        rows = []
+        for r in ws.iter_rows(values_only=True):
+            rows.append(['' if v is None else str(v).strip() for v in r])
+        out['rows'] = rows
+    elif name.endswith('.docx'):
+        from docx import Document
+        doc = Document(path)
+        rows = []
+        for t in doc.tables:
+            for r in t.rows:
+                rows.append([c.text.strip() for c in r.cells])
+        if not rows:
+            for p2 in doc.paragraphs:
+                if p2.text.strip(): rows.append([p2.text.strip()])
+        out['rows'] = rows
+    elif name.endswith(('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.pdf')):
+        if name.endswith('.pdf'):
+            import fitz
+            doc = fitz.open(path)
+            imgs = []
+            for i, pg in enumerate(doc):
+                pix = pg.get_pixmap(dpi=200)
+                ip = path + '-%d.png' % i
+                pix.save(ip); imgs.append(ip)
+            img_paths = imgs
+        else:
+            img_paths = [path]
+        from rapidocr_onnxruntime import RapidOCR
+        ocr = RapidOCR()
+        lines = []
+        for ip in img_paths:
+            try: rr, _ = ocr(ip)
+            except Exception: rr = []
+            for it in (rr or []):
+                box = it[0]; txt = str(it[1] or '').strip()
+                if txt: lines.append((round(min(q[1] for q in box) / 10), round(min(q[0] for q in box) / 10), txt))
+        # 第二遍：灰度 + 自动对比度 + 二值化后再 OCR，补回彩色/浅底格子里漏掉的字
+        from PIL import Image as _PILImage, ImageOps as _ImageOps
+        for ip in img_paths:
+            try:
+                gi = _PILImage.open(ip).convert('L')
+                gi = _ImageOps.autocontrast(gi)
+                bw = gi.point(lambda v: 255 if v > 170 else 0)
+                ip2 = ip + '.bw.png'; bw.save(ip2)
+            except Exception:
+                continue
+            try: rr2, _ = ocr(ip2)
+            except Exception: rr2 = []
+            for it in (rr2 or []):
+                box2 = it[0]; t2 = str(it[1] or '').strip()
+                if not t2: continue
+                y2 = round(min(q[1] for q in box2) / 10); x2 = round(min(q[0] for q in box2) / 10)
+                dup = None
+                for i3, L in enumerate(lines):
+                    if abs(L[0] - y2) <= 3 and abs(L[1] - x2) <= 6: dup = i3; break
+                if dup is None: lines.append((y2, x2, t2))
+                elif len(t2) > len(lines[dup][2]): lines[dup] = (y2, x2, t2)
+        lines.sort()
+        # 把 OCR 文字拼回课表：表头“星期/周X”定列，左侧时间范围行定行
+        import re as _re
+        hdr = [t for t in lines if _re.match(r'^(周|星期)[一二三四五六日天]$', t[2].strip())]
+        if len(hdr) >= 2:
+            hdr.sort(key=lambda z: z[1])
+            anchors = [(z[1], z[2].strip()) for z in hdr]
+            hy = min(z[0] for z in hdr)
+            colx = [a[0] for a in anchors]
+            def _col(cx):
+                k = 0; best = 1e9
+                for idx, x in enumerate(colx):
+                    if abs(cx - x) < best: best = abs(cx - x); k = idx
+                return k
+            T_RE = _re.compile(r'([0-9]{1,2})[:：]([0-9]{2})\s*[~～—–\-]\s*([0-9]{1,2})[:：]([0-9]{2})')
+            left = [t for t in lines if t[1] < colx[0] - 12 and t[0] > hy + 5]
+            left.sort(key=lambda z: z[0])
+            anchors2 = []
+            for t in left:
+                m = T_RE.search(t[2])
+                if not m: continue
+                label = ''
+                for q in left:
+                    if q is t or not (t[0] - 46 <= q[0] <= t[0] + 12): continue
+                    mm = _re.search(r'([1-8])\s*节', q[2])
+                    if mm: label = '第' + mm.group(1) + '节'
+                    if '晚自习' in q[2]: label = '晚自习'
+                tm = '%02d:%02d~%02d:%02d' % (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)))
+                if any(z[1].endswith(tm) for z in anchors2): continue
+                anchors2.append((t[0], (label + ' ' + tm).strip()))
+            if len(anchors2) >= 2:
+                anchors2.sort()
+                hdr_set = set(id(z) for z in hdr)
+                rows = [['节次/时间'] + [a[1] for a in anchors]]
+                for i2, (ay, lab) in enumerate(anchors2):
+                    cells = [lab] + [''] * len(anchors)
+                    prev_y = (anchors2[i2 - 1][0] + ay) / 2.0 if i2 > 0 else ay - 34
+                    next_y = (ay + anchors2[i2 + 1][0]) / 2.0 if i2 + 1 < len(anchors2) else ay + 40
+                    for t in lines:
+                        if id(t) in hdr_set: continue
+                        if t[0] <= hy + 2 or t[1] < colx[0] - 12: continue
+                        if not (prev_y <= t[0] < next_y): continue
+                        tx = t[2].strip()
+                        if '午休' in tx or tx in ('上午', '下午', '星期', '节次'): continue
+                        if T_RE.search(tx) or _re.search(r'^[1-8]\s*节$', tx) or '晚自习' == tx: continue
+                        k = _col(t[1]) + 1
+                        cells[k] = (cells[k] + ' ' + tx).strip() if cells[k] else tx
+                    rows.append(cells)
+                merged = []; seen = {}
+                for r0 in rows:
+                    key = r0[0]
+                    m2 = T_RE.search(key)
+                    if m2: key = key[m2.start():]
+                    if key in seen:
+                        old = merged[seen[key]]
+                        for j2 in range(1, len(r0)):
+                            if r0[j2] and (not old[j2] or len(r0[j2]) > len(old[j2])): old[j2] = r0[j2]
+                    else:
+                        seen[key] = len(merged); merged.append(list(r0))
+                out['rows'] = merged
+            else:
+                out['rows'] = [[t[2]] for t in lines]
+        else:
+            out['rows'] = [[t[2]] for t in lines]
+        out['kind'] = 'ocr'
+except Exception as e:
+    out['error'] = str(e)
+open(sys.argv[3], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False))`;
+        writeFileSync(pyFile, code, 'utf8');
+        const outJson = fp + '.out.json';
+        const r = runPy([pyFile, fp, name, outJson], work);
+        let parsed = null;
+        try { parsed = JSON.parse(readFileSync(outJson, 'utf8')); } catch (e) { parsed = null; }
+        if (!parsed) { json(res, 200, { ok: false, reason: '解析失败：' + String((r && r.out) || '').slice(0, 160) }); return; }
+        if (parsed.error) { json(res, 200, { ok: false, reason: '解析出错：' + String(parsed.error).slice(0, 160) }); return; }
+        json(res, 200, { ok: true, rows: parsed.rows || [], kind: parsed.kind || 'table' });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) }); }
+    });
+
+    /* 课程表提醒：Server酱代理发送 */
+    add('/my-workbench/api/course/push', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const key = String(b.key || '').trim();
+        if (!/^SCT/i.test(key)) { json(res, 200, { ok: false, reason: 'SendKey 应以 SCT 开头' }); return; }
+        const body = new URLSearchParams({ title: String(b.title || '课程提醒'), desp: String(b.desp || '') });
+        const r = await fetch('https://sctapi.ftqq.com/' + encodeURIComponent(key) + '.send', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+        const js = await r.json().catch(() => ({}));
+        json(res, 200, { ok: !!r.ok && (js.code === 0 || js.code === undefined), out: String(js.message || js.msg || ('HTTP ' + r.status)).slice(0, 120) });
+      } catch (e) { json(res, 200, { ok: false, reason: '发送失败：' + String((e && e.message) || e).slice(0, 120) }); }
+    });
+
+    /* 班级学情：取该班最近一次分析的交付物（Word 报告摘要 + 诊断数据 Excel 表） */
+    /* 真实逐人失分统计（按班级 + 知识点聚合；同一知识点多题/多场 → 至少失一题的人数并集） */
+    add('/my-workbench/api/analysis/weak-topics', ['GET'], async (req, res) => {
+      try {
+        const { data } = readData(root());
+        const eb = data.errorBank || [];
+        /* 缓存键：错题库签名 + 参与统计的 diagnosis.json 的 mtime/size；任一变化才重算 */
+        let wkey = JSON.stringify(eb.map((b) => [b.id || '', b.classId || '', b.className || '', b.examName || '', b.topic || '', b.no || '', b.rate || 0]));
+        try {
+          for (const a of (data.analyses || [])) {
+            if (!a || a.status !== 'done' || !a.dir) continue;
+            const fp0 = join(a.dir, 'diagnosis.json');
+            if (existsSync(fp0)) { const st0 = statSync(fp0); wkey += '|' + String(a.id || '') + ':' + st0.mtimeMs + ':' + st0.size; }
+          }
+        } catch (e0) { /* 忽略缓存键细节 */ }
+        if (WEAK_CACHE.key === wkey && WEAK_CACHE.payload) { json(res, 200, WEAK_CACHE.payload); return; }
+        const classKeys = new Map();
+        for (const b of eb) {
+          const cid = String(b.classId || ''); const cname = String(b.className || '');
+          const ck = cid || cname; if (!ck) continue;
+          if (!classKeys.has(ck)) classKeys.set(ck, { id: cid, name: cname });
+          else if (!classKeys.get(ck).name && cname) classKeys.get(ck).name = cname;
+        }
+        const info = {};
+        for (const b of eb) {
+          const ck = String(b.classId || b.className || ''); const en = String(b.examName || '');
+          if (!ck || !en) continue;
+          const k = ck + '|' + en; if (info[k]) continue;
+          const cinfo = classKeys.get(ck) || {};
+          const recs = (data.analyses || []).filter((a) => a.status === 'done' && a.dir && String(a.examName || '') === en
+            && (String(a.classId || '') === ck || (cinfo.name && String(a.className || '') === cinfo.name)))
+            .sort((a, b2) => String(b2.at || b2.createdAt || '').localeCompare(String(a.at || a.createdAt || '')));
+          let got = null;
+          for (const a of recs) {
+            const fp = join(a.dir, 'diagnosis.json');
+            if (!existsSync(fp)) continue;
+            try { const dg = JSON.parse(readFileSync(fp, 'utf8')); got = { dg, rec: a }; break; } catch (e) { /* 试下一条 */ }
+          }
+          if (!got) continue;
+          const dg = got.dg;
+          const valid = [];
+          for (const st of (dg.students || [])) {
+            if (st.absent) continue;
+            const uid = String(st.id || st.name || '');
+            const lost = new Set();
+            for (const it of (st.lost_items || [])) {
+              const loss = Number(it.lost != null ? it.lost : (it.loss != null ? it.loss : ((Number(it.full) || 0) - (Number(it.got) || 0)))) || 0;
+              if (loss > 0) lost.add(String(it.no));
+            }
+            valid.push({ uid, lost });
+          }
+          const itemMap = {};
+          for (const it of (dg.item_stats || [])) itemMap[String(it.no)] = { zero: Number(it.zero) || 0 };
+          info[k] = { valid, itemMap, itemNos: Object.keys(itemMap), totalStudents: valid.length };
+        }
+        const mapNo = (no, itemNos) => {
+          no = String(no);
+          if (itemNos.indexOf(no) >= 0) return no;
+          for (const k of itemNos) {
+            const m = /^(\d+)\s*[-–—]\s*(\d+)$/.exec(k);
+            if (m && Number(no) >= Number(m[1]) && Number(no) <= Number(m[2])) return k;
+          }
+          return null;
+        };
+        const build = (group, onlyExam) => {
+          const perExam = {};
+          for (const g of group) {
+            const ck = String(g.classId || g.className || ''); const en = String(g.examName || '');
+            if (onlyExam && en !== onlyExam) continue;
+            const inf = info[ck + '|' + en]; if (!inf) continue;
+            const mn = mapNo(g.no, inf.itemNos); if (!mn) continue;
+            if (!perExam[en]) perExam[en] = new Set();
+            perExam[en].add(mn);
+          }
+          const ens = Object.keys(perExam);
+          if (!ens.length) return null;
+          const lost = new Set(); const total = new Set(); let zero = 0; let merged = false; const mapped = [];
+          for (const en of ens) {
+            const inf = info[String(group[0].classId || group[0].className || '') + '|' + en]; if (!inf) continue;
+            const nos = Array.from(perExam[en]);
+            for (const s of inf.valid) {
+              total.add(s.uid);
+              for (const no of nos) { if (s.lost.has(no)) { lost.add(s.uid); break; } }
+            }
+            for (const no of nos) { zero += (inf.itemMap[no] || {}).zero || 0; if (/-/.test(no)) merged = true; mapped.push(en + ':' + no); }
+          }
+          return { lostStudents: lost.size, zero, totalStudents: total.size, real: true, merged, mapped: mapped.length };
+        };
+        const byClass = {};
+        for (const [ck, cinfo] of classKeys) {
+          const list = eb.filter((b) => String(b.classId || b.className || '') === ck);
+          const exams = Array.from(new Set(list.map((b) => String(b.examName || '')).filter(Boolean)));
+          const allGroups = new Map();
+          for (const b of list) { const tp = String(b.topic || ('第' + b.no + '题')); if (!allGroups.has(tp)) allGroups.set(tp, []); allGroups.get(tp).push(b); }
+          const topicsAll = {};
+          for (const [tp, arr] of allGroups) { const st = build(arr, null); if (st) topicsAll[tp] = st; }
+          const allTotal = new Set();
+          for (const en of exams) { const inf = info[ck + '|' + en]; if (inf) for (const st of inf.valid) allTotal.add(st.uid); }
+          const byExam = {};
+          for (const en of exams) {
+            const rows = list.filter((b) => String(b.examName || '') === en);
+            const groups = new Map();
+            for (const b of rows) { const tp = String(b.topic || ('第' + b.no + '题')); if (!groups.has(tp)) groups.set(tp, []); groups.get(tp).push(b); }
+            const topics = {};
+            for (const [tp, arr] of groups) { const st = build(arr, en); if (st) topics[tp] = st; }
+            byExam[en] = { topics, totalStudents: (info[ck + '|' + en] || {}).totalStudents || 0 };
+          }
+          byClass[ck] = { id: cinfo.id || '', name: cinfo.name || '', all: { topics: topicsAll, totalStudents: allTotal.size }, byExam };
+        }
+        const outWeak = { ok: true, generatedAt: nowIso(), byClass };
+        WEAK_CACHE.key = wkey; WEAK_CACHE.payload = outWeak;
+        json(res, 200, outWeak);
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) }); }
+    });
+
+    add('/my-workbench/api/class/insight', ['GET'], async (req, res) => {
+      try {
+        const u = new URL(req.url, 'http://local');
+        const classId = u.searchParams.get('classId') || '';
+        const aid = String(u.searchParams.get('analysisId') || '');
+        const { data } = readData(root());
+        const cls = (data.classes || []).find((x) => x.id === classId) || null;
+        if (!cls) { json(res, 200, { ok: true, found: false, reason: '班级不存在' }); return; }
+        const list = (data.analyses || []).filter((a) => a.classId === classId || a.className === cls.name).sort((a, b) => ((Date.parse(b.createdAt || 0) || 0) - (Date.parse(a.createdAt || 0) || 0)));
+        /* 指定 analysisId（最近分析点进来）优先；找不到再回退最新一次 */
+        let rec = aid ? (list.find((a) => a.dir && existsSync(a.dir) && (String(a.id) === aid || String(a.dir) === aid)) || null) : null;
+        if (!rec) rec = list.find((a) => a.dir && existsSync(a.dir));   /* 最新一次分析（按创建时间倒序） */
+        if (!rec) {
+          /* 记录被清过：按分析目录名（含班级名）找最近一次 */
+          try {
+            const abase = join(root(), 'teaching', 'my-workbench', 'analysis');
+            const want = String(cls.name || '').replace(/\s+/g, '');
+            const hit = readdirSync(abase).filter((n0) => n0.replace(/\s+/g, '').indexOf(want) >= 0).sort().pop();
+            if (hit) {
+              const mm = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(hit);
+              const localDate = mm ? (mm[1] + '-' + mm[2] + '-' + mm[3] + ' ' + mm[4] + ':' + mm[5]) : '';
+              rec = { id: 'dir:' + hit, className: cls.name, examName: '', createdAt: localDate || new Date(statSync(join(abase, hit)).mtime).toISOString(), dir: join(abase, hit) };
+            }
+          } catch { /* 忽略 */ }
+        }
+        if (!rec) { json(res, 200, { ok: true, found: false, className: cls.name }); return; }
+        /* 自动同步：最新分析若还没同步过（旧记录/刚分析完），或错题库缺裁图/来源（旧版数据），把该班各次分析都同步好 */
+        try {
+          const ebCls = (data.errorBank || []).filter((b) => b.classId === cls.id || b.className === cls.name);
+          const weakBank = ebCls.length > 0 && ebCls.some((b) => !b.image || !b.dir);
+          if (!rec.at || !rec.name || !rec.syncedAt || rec.syncedAt !== rec.createdAt || weakBank) {
+            let any0 = false;
+            for (const r0 of list.slice().reverse()) {
+              try { const sy0 = syncAnalysisDeliverables(root(), r0, cls); if (sy0 && sy0.ok) any0 = true; } catch { /* 忽略 */ }
+            }
+            if (any0) { try { const d3 = readData(root()).data; rec = (d3.analyses || []).find((x) => x.dir === rec.dir) || rec; } catch { /* 忽略 */ } }
+          }
+        } catch { /* 忽略 */ }
+        const dir = rec.dir;
+        const pyF = join(dir, '_insight_dump.py');
+        const outJ = join(dir, '_insight_dump.json');
+        const code = String.raw`import sys, json, glob, os, base64
+d = sys.argv[1]
+out = {'xlsx': None, 'docx': None}
+try:
+    import openpyxl
+    xs = sorted(glob.glob(os.path.join(d, '*诊断数据*.xlsx')) + glob.glob(os.path.join(d, '*.xlsx')))
+    if xs:
+        wb = openpyxl.load_workbook(xs[0], data_only=False)
+        sheets = []
+        for ws in wb.worksheets:
+            rows = []
+            for r in ws.iter_rows(values_only=True):
+                rows.append(['' if v is None else str(v).strip() for v in r])
+            links = {}
+            try:
+                for row in ws.iter_rows():
+                    for c in row:
+                        try:
+                            if c.hyperlink:
+                                tg = str(getattr(c.hyperlink, 'target', '') or '')
+                                lc = str(getattr(c.hyperlink, 'location', '') or '')
+                                if tg or lc:
+                                    links[str(c.row - 1) + ':' + str(c.column - 1)] = {'t': tg, 'l': lc}
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            images = []
+            try:
+                for im in getattr(ws, '_images', []):
+                    fr = getattr(im.anchor, '_from', None)
+                    if fr is None:
+                        continue
+                    try:
+                        data = im._data()
+                    except Exception:
+                        continue
+                    images.append({'r': int(fr.row), 'c': int(fr.col), 'src': 'data:image/jpeg;base64,' + base64.b64encode(data).decode('ascii')})
+            except Exception:
+                pass
+            merges = []
+            try:
+                for m in ws.merged_cells.ranges:
+                    merges.append([int(m.min_row) - 1, int(m.min_col) - 1, int(m.max_row) - 1, int(m.max_col) - 1])
+            except Exception:
+                pass
+            sheets.append({'name': ws.title, 'rows': rows[:200], 'links': links, 'images': images[:200], 'merges': merges})
+        out['xlsx'] = {'file': os.path.basename(xs[0]), 'sheets': sheets}
+except Exception as e:
+    out['xlsx_err'] = str(e)
+try:
+    from docx import Document
+    ds = sorted(glob.glob(os.path.join(d, '*诊断报告*.docx')) + glob.glob(os.path.join(d, '*.docx')))
+    if ds:
+        doc = Document(ds[0])
+        paras = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+        tables = []
+        for t in doc.tables[:4]:
+            rows = []
+            for r in t.rows:
+                rows.append([c.text.strip() for c in r.cells])
+            tables.append(rows[:12])
+        out['docx'] = {'file': os.path.basename(ds[0]), 'paras': paras[:60], 'tables': tables}
+except Exception as e:
+    out['docx_err'] = str(e)
+open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False))`;
+        /* 缓存：xlsx/docx 没有比 _insight_dump.json 更新时，直接复用现成 dump，不再每次重跑 Python */
+        let needDump = true;
+        try {
+          if (existsSync(outJ)) {
+            const outT = statSync(outJ).mtimeMs;
+            const docT = readdirSync(dir).filter((n0) => /\.(xlsx|xlsm|docx)$/i.test(n0)).reduce((mx, n0) => Math.max(mx, statSync(join(dir, n0)).mtimeMs), 0);
+            if (outT >= docT) needDump = false;
+          }
+        } catch (e0) { needDump = true; }
+        let rr = { ok: true };
+        if (needDump) {
+          try { if (!existsSync(pyF) || readFileSync(pyF, 'utf8') !== code) writeFileSync(pyF, code, 'utf8'); } catch (e0) { /* 忽略 */ }
+          rr = runPy([pyF, dir, outJ], dir);
+        }
+        let dump = null;
+        try { dump = JSON.parse(readFileSync(outJ, 'utf8')); } catch { dump = null; }
+        if (!dump && !needDump) {
+          try { rr = runPy([pyF, dir, outJ], dir); dump = JSON.parse(readFileSync(outJ, 'utf8')); } catch (e0) { /* 忽略 */ }
+        }
+        let dateStr = String(rec.createdAt || '');
+        try { const dt = new Date(rec.createdAt); if (!isNaN(dt.getTime())) { const pp = (n) => String(n).padStart(2, '0'); dateStr = dt.getFullYear() + '-' + pp(dt.getMonth() + 1) + '-' + pp(dt.getDate()) + ' ' + pp(dt.getHours()) + ':' + pp(dt.getMinutes()); } } catch { /* 忽略 */ }
+                /* 计算班级整体学情概括（基于最近一次分析的 diagnosis.json） */
+        let overview = null;
+        try {
+          const dg0 = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
+          const cs0 = dg0.class_stats || {};
+          const st0 = (dg0.students || []).filter((x) => x.total != null);
+          const sorted0 = st0.slice().sort((a, b) => Number(b.total) - Number(a.total));
+          const weakTopics0 = (dg0.topic_stats || []).filter((t) => t.rate != null).slice().sort((a, b) => a.rate - b.rate).slice(0, 6);
+          const weakItems0 = (dg0.item_stats || []).filter((i) => i.rate != null && i.rate <= 0.75).slice().sort((a, b) => a.rate - b.rate).slice(0, 8);
+          const top5 = sorted0.slice(0, 5).map((x) => ({ name: x.name, total: x.total }));
+          const low5 = sorted0.slice(-5).reverse().map((x) => ({ name: x.name, total: x.total }));
+          const pct = (v) => (v == null ? '—' : (Math.round(v * 1000) / 10) + '%');
+          const bandList = [
+            { key: 'red', label: '130 分及以上', min: 130, color: '#E5484D' },
+            { key: 'yellow', label: '120–129 分', min: 120, color: '#E8A33D' },
+            { key: 'blue', label: '110–119 分', min: 110, color: '#4C7DF0' },
+            { key: 'gray', label: '90–109 分', min: 90, color: '#8A94A6' },
+            { key: 'pink', label: '90 分以下', min: 0, color: '#EE7DA2' },
+          ].map((b) => ({ label: b.label, color: b.color, count: Number((cs0.bands || {})[b.key] || 0) }));
+          const sentences = [];
+          if (cs0.present != null) {
+            sentences.push('本次考试参考 ' + cs0.present + ' 人，平均分 ' + (cs0.avg != null ? cs0.avg : '—') + ' 分（满分 150 分），最高分 ' + (cs0.max != null ? cs0.max : '—') + ' 分，最低分 ' + (cs0.min != null ? cs0.min : '—') + ' 分，中位数 ' + (cs0.median != null ? cs0.median : '—') + ' 分；及格率（≥90 分）' + (cs0.pass_rate != null ? cs0.pass_rate + '%' : '—') + '，优秀率（≥120 分）' + (cs0.good_rate != null ? cs0.good_rate + '%' : '—') + '。');
+            const bs = bandList.map((b) => b.label + ' ' + b.count + ' 人').join('，');
+            sentences.push('分数段分布：' + bs + '。');
+          }
+          if (weakTopics0.length) sentences.push('相对薄弱的考点：' + weakTopics0.map((t) => t.topic + '（得分率 ' + pct(t.rate) + '）').join('、') + '。');
+          if (weakItems0.length) sentences.push('得分率偏低的题目：' + weakItems0.map((i) => '第 ' + i.no + ' 题（' + (i.type || '') + '·' + (i.topic || '') + '，得分率 ' + pct(i.rate) + '）').join('；') + '。');
+          if (low5.length) sentences.push('需要重点关注的同学：' + low5.map((x) => x.name + '（' + x.total + ' 分）').join('、') + '。');
+          if (top5.length) sentences.push('表现较好的同学：' + top5.map((x) => x.name + '（' + x.total + ' 分）').join('、') + '。');
+          const examTitle = rec.examName || (dump && dump.docx && dump.docx.paras && dump.docx.paras[0]) || '';
+          overview = {
+            examName: examTitle,
+            stats: { n: cs0.present, avg: cs0.avg, max: cs0.max, min: cs0.min, median: cs0.median, passRate: cs0.pass_rate, goodRate: cs0.good_rate },
+            bands: bandList,
+            weakTopics: weakTopics0.map((t) => ({ topic: t.topic, rate: t.rate, full: t.full })),
+            weakItems: weakItems0.map((i) => ({ no: i.no, type: i.type, topic: i.topic, rate: i.rate })),
+            topStudents: top5,
+            lowStudents: low5,
+            sentences,
+          };
+        } catch { overview = null; }
+        /* 个人练习交付物：最近一次分析的「补弱练习-姓名.docx」清单（分析/重建练习后自动更新到页面） */
+        let practice = { dir: '', files: [], count: 0, examName: rec.examName || '', at: rec.syncedAt || rec.createdAt || '' };
+        try {
+          const pdir = join(dir, 'practice');
+          const pref = join(pdir, '个人练习');
+          const bdir = existsSync(pref) ? pref : pdir;
+          if (existsSync(bdir)) {
+            const fl = [];
+            for (const fn of readdirSync(bdir)) {
+              if (!/^补弱练习-.*\.docx$/i.test(fn)) continue;
+              const fp = join(bdir, fn);
+              let st = null;
+              try { st = statSync(fp); } catch { st = null; }
+              fl.push({ name: fn.replace(/^补弱练习-/, '').replace(/\.docx$/i, ''), file: fn, path: fp, size: st ? st.size : 0, mtime: st ? new Date(st.mtimeMs).toISOString() : '' });
+            }
+            fl.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+            let manAt = '';
+            try { const mf0 = JSON.parse(readFileSync(join(pdir, 'manifest.json'), 'utf8')); manAt = String(mf0.generated_at || mf0.at || ''); } catch { /* 忽略 */ }
+            practice = { dir: bdir, files: fl, count: fl.length, examName: rec.examName || '', at: rec.syncedAt || rec.createdAt || '', manifestAt: manAt };
+          }
+        } catch (e0) { practice = { dir: '', files: [], count: 0, error: String((e0 && e0.message) || e0).slice(0, 80) }; }
+        json(res, 200, { ok: true, found: true, analysis: { id: rec.id, examName: rec.examName, date: dateStr, dir }, dump, overview, practice });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) }); }
+    });
+
+    /* 班级最近一次分析（用于页面重新打开/任务完成后恢复结果） */
+    add('/my-workbench/api/analysis/latest', ['GET'], async (req, res) => {
+      try {
+        const u = new URL(req.url, 'http://local');
+        const classId = u.searchParams.get('classId') || '';
+        const { data } = readData(root());
+        const cls = (data.classes || []).find((c) => c.id === classId) || null;
+        /* classId 为空时表示“当前这次分析（不限定班级）”——页面已不显示班级选择，班级由报表文件名自动识别 */
+        const run0 = data.analysisRunning;
+        /* 只有本进程任务在跑、或标记还很新时才认为“正在分析”；服务重启后的陈旧标记直接忽略 */
+        const runFresh = !!(run0 && (ANALYSIS_JOB_ACTIVE || !run0.startedAt || (Date.now() - Number(run0.startedAt || 0) < 45 * 1000)));
+        if (run0 && runFresh && (!cls || run0.classId === cls.id || run0.className === cls.name) && (Date.now() - Number(run0.startedAt || 0) < 30 * 60 * 1000)) {
+          json(res, 200, { ok: true, found: false, running: true, classId: run0.classId || '', className: run0.className || '', startedAt: run0.startedAt, examName: run0.examName || '', steps: Array.isArray(run0.steps) ? run0.steps : [] });
+          return;
+        }
+        let rec = (data.analyses || []).filter((a) => (cls ? (a.classId === cls.id || a.className === cls.name) : true))
+          .sort((a, b) => ((Date.parse(b.createdAt || 0) || 0) - (Date.parse(a.createdAt || 0) || 0)))
+          .find((a) => a.dir && existsSync(a.dir));
+        if (!rec && cls) {
+          try {
+            const abase = join(root(), 'teaching', 'my-workbench', 'analysis');
+            const want = String(cls.name || '').replace(/\s+/g, '');
+            const hit = readdirSync(abase).filter((n0) => n0.replace(/\s+/g, '').indexOf(want) >= 0).sort().pop();
+            if (hit) {
+              const mm = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(hit);
+              rec = { id: 'dir:' + hit, classId: cls.id, className: cls.name, examName: '', dir: join(abase, hit), status: 'done', steps: [], createdAt: mm ? (mm[1] + '-' + mm[2] + '-' + mm[3] + 'T' + mm[4] + ':' + mm[5] + ':00') : new Date().toISOString() };
+            }
+          } catch { /* 忽略 */ }
+        }
+        if (!rec) {
+          const le = data.lastAnalysisError;
+          json(res, 200, { ok: true, found: false, error: (le && (Date.now() - Number(le.at || 0) < 25 * 60 * 1000)) ? le : null });
+          return;
+        }
+        json(res, 200, { ok: true, found: true, running: false, analysis: { id: rec.id, classId: rec.classId, className: rec.className, examName: rec.examName, date: rec.createdAt, status: rec.status || 'done', dir: rec.dir, steps: rec.steps || [] } });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
+    });
+
+    /* 下载最近一次分析的 Excel / Word 原文件 */
+    add('/my-workbench/api/analysis/file', ['GET'], async (req, res) => {
+      try {
+        const u = new URL(req.url, 'http://local');
+        const classId = u.searchParams.get('classId') || '';
+        const kind = String(u.searchParams.get('kind') || 'xlsx');
+        const aid = String(u.searchParams.get('analysisId') || '');
+        const { data } = readData(root());
+        const cls = (data.classes || []).find((x) => x.id === classId) || null;
+        if (!cls) { res.statusCode = 404; res.end('class not found'); return; }
+        let dir = '';
+        if (aid) { const recA = (data.analyses || []).find((a) => a.dir && existsSync(a.dir) && (String(a.id) === aid || String(a.dir) === aid)); if (recA) dir = recA.dir; }
+        if (!dir) dir = latestDirForClass(cls);
+        if (!dir) { res.statusCode = 404; res.end('no analysis'); return; }
+        const all = readdirSync(dir);
+        const fname = kind === 'docx' ? all.find((n) => /诊断报告\.docx$/.test(n)) : all.find((n) => /诊断数据\.xlsx$/.test(n));
+        if (!fname) { res.statusCode = 404; res.end('file not found'); return; }
+        const buf = readFileSync(join(dir, fname));
+        res.statusCode = 200;
+        res.setHeader('Content-Type', kind === 'docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(fname));
+        res.end(buf);
+      } catch (e) { res.statusCode = 500; res.end(String((e && e.message) || e)); }
+    });
+
+    /* 分析产物内联访问：图片/PDF 直接看；Word 练习先转成网页预览，再一键用 WPS 打开 */
+    /* 该班所有分析目录（最新的排最前）——查看原图/Word/Excel/预览一律按最新分析，避免错拿旧考试的文件 */
+    function analysisDirsForClass(cls) {
+      try {
+        const out = [];
+        const { data } = readData(root());
+        const recs = (data.analyses || []).filter((a) => a.classId === cls.id || a.className === cls.name).sort((a, b) => ((Date.parse(b.createdAt || 0) || 0) - (Date.parse(a.createdAt || 0) || 0)));
+        for (const a of recs) { if (a.dir && existsSync(a.dir) && out.indexOf(a.dir) < 0) out.push(a.dir); }
+        try {
+          const abase = join(root(), 'teaching', 'my-workbench', 'analysis');
+          const want = String(cls.name || '').replace(/\s+/g, '');
+          for (const n of readdirSync(abase).filter((n0) => n0.replace(/\s+/g, '').indexOf(want) >= 0).sort().reverse()) {
+            const d0 = join(abase, n);
+            if (existsSync(d0) && out.indexOf(d0) < 0) out.push(d0);
+          }
+        } catch { /* 忽略 */ }
+        return out;
+      } catch { return []; }
+    }
+    function latestDirForClass(cls) {
+      const list = analysisDirsForClass(cls);
+      return list.length ? list[0] : '';
+    }
+    add('/my-workbench/api/analysis/serve', ['GET'], async (req, res) => {
+      try {
+        const u = new URL(req.url, 'http://local');
+        const classId = u.searchParams.get('classId') || '';
+        const rel = String(u.searchParams.get('path') || '');
+        const dl = u.searchParams.get('download') === '1';
+        const { data } = readData(root());
+        const cls = (data.classes || []).find((x) => x.id === classId) || null;
+        if (!cls) { res.statusCode = 404; res.end('class not found'); return; }
+        const dirs0 = analysisDirsForClass(cls);
+        if (!dirs0.length) { res.statusCode = 404; res.end('no analysis'); return; }
+        let target = ''; let okPath = false;
+        for (const d0 of dirs0) {
+          const t0 = resolve(/^[A-Za-z]:[\\/]/.test(rel) ? rel : join(d0, rel));
+          const b0 = resolve(d0);
+          if (wbIsInside(d0, t0) && existsSync(t0)) { target = t0; okPath = true; break; }
+        }
+        if (!okPath || !target) { res.statusCode = 404; res.end('file not found'); return; }
+        const ext = (target.split('.').pop() || '').toLowerCase();
+        const mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', json: 'application/json', txt: 'text/plain; charset=utf-8' }[ext] || 'application/octet-stream';
+        res.statusCode = 200;
+        res.setHeader('Content-Type', mime);
+        if (dl) res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(basename(target)));
+        res.end(readFileSync(target));
+      } catch (e) { res.statusCode = 500; res.end(String((e && e.message) || e)); }
+    });
+    add('/my-workbench/api/analysis/doc', ['GET'], async (req, res) => {
+      try {
+        const u = new URL(req.url, 'http://local');
+        const classId = u.searchParams.get('classId') || '';
+        const rel = String(u.searchParams.get('path') || '');
+        const { data } = readData(root());
+        const cls = (data.classes || []).find((x) => x.id === classId) || null;
+        if (!cls) { json(res, 200, { ok: false, reason: '班级不存在' }); return; }
+        const dirs0 = analysisDirsForClass(cls);
+        if (!dirs0.length) { json(res, 200, { ok: false, reason: '还没有分析结果' }); return; }
+        let dir = ''; let target = '';
+        for (const d0 of dirs0) {
+          const t0 = resolve(/^[A-Za-z]:[\\/]/.test(rel) ? rel : join(d0, rel));
+          const b0 = resolve(d0);
+          if (wbIsInside(d0, t0) && existsSync(t0)) { dir = d0; target = t0; break; }
+        }
+        if (!dir || !target) { json(res, 200, { ok: false, reason: '文件不存在：' + rel }); return; }
+        const pyF = join(dir, '_doc_preview.py');
+        const outJ = join(dir, '_doc_preview.json');
+        writeFileSync(pyF, "import sys, json, base64, os, html\nfrom docx import Document\nfrom docx.oxml.ns import qn\npath = sys.argv[1]\nout = {'ok': False}\ntry:\n    doc = Document(path)\n    rels = doc.part.related_parts\n    parts = []\n    for child in doc.element.body.iterchildren():\n        if child.tag == qn('w:p'):\n            imgs = []\n            for blip in child.findall('.//' + qn('a:blip')):\n                rid = blip.get(qn('r:embed'))\n                if rid and rid in rels:\n                    try:\n                        imgs.append('data:image/png;base64,' + base64.b64encode(rels[rid].blob).decode('ascii'))\n                    except Exception:\n                        pass\n            txt = ''.join((t.text or '') for t in child.iter(qn('w:t'))).strip()\n            if txt:\n                parts.append('<p>' + html.escape(txt) + '</p>')\n            for im in imgs:\n                parts.append('<div class=\"imgwrap\"><img src=\"' + im + '\"/></div>')\n        elif child.tag == qn('w:tbl'):\n            rows_html = []\n            for tr in child.findall(qn('w:tr')):\n                cells_html = []\n                for tc in tr.findall(qn('w:tc')):\n                    ct = ''.join((t.text or '') for t in tc.iter(qn('w:t'))).strip()\n                    cells_html.append('<td>' + html.escape(ct) + '</td>')\n                rows_html.append('<tr>' + ''.join(cells_html) + '</tr>')\n            parts.append('<table class=\"tbl\">' + ''.join(rows_html) + '</table>')\n    out = {'ok': True, 'html': ''.join(parts), 'name': os.path.basename(path), 'abs': os.path.abspath(path)}\nexcept Exception as e:\n    out = {'ok': False, 'reason': str(e)[:200]}\njson.dump(out, open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False)", 'utf8');
+        const rr = runPy([pyF, target, outJ], dir);
+        let out = null;
+        try { out = JSON.parse(readFileSync(outJ, 'utf8')); } catch { out = null; }
+        if (!out || !out.ok) { json(res, 200, { ok: false, reason: '文档预览失败：' + String((out && out.reason) || (rr && rr.out) || '').slice(0, 160) }); return; }
+        json(res, 200, { ok: true, name: out.name, abs: out.abs, html: out.html });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) }); }
+    });
+    /* 重新生成补弱练习（补齐变式后不必重跑整个分析） */
+    add('/my-workbench/api/analysis/rebuild-practice', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const classId = String(b.classId || '');
+        const { data } = readData(root());
+        let dir0 = String(b.dir || '');
+        let cls = (data.classes || []).find((c) => c.id === classId) || null;
+        let rec = null;
+        if (dir0 && existsSync(dir0)) {
+          rec = (data.analyses || []).find((a) => a.dir === dir0) || null;
+        } else {
+          dir0 = '';
+          rec = (data.analyses || []).filter((a) => (cls ? (a.classId === classId || a.className === cls.name) : true)).sort((a, bb) => ((Date.parse(a.createdAt || 0) || 0) - (Date.parse(bb.createdAt || 0) || 0))).find((a) => a.dir && existsSync(a.dir));
+        }
+        if (!cls && rec) cls = (data.classes || []).find((c) => c.id === rec.classId || c.name === rec.className) || null;
+        if (!cls) { json(res, 200, { ok: false, reason: '找不到这次分析的班级' }); return; }
+        let dir = dir0 || (rec ? rec.dir : '');
+        if (!dir) {
+          const abase = join(root(), 'teaching', 'my-workbench', 'analysis');
+          const want = String(cls.name || '').replace(/\s+/g, '');
+          const hit = readdirSync(abase).filter((n0) => n0.replace(/\s+/g, '').indexOf(want) >= 0).sort().pop();
+          if (hit) dir = join(abase, hit);
+        }
+        if (!dir) { json(res, 200, { ok: false, reason: '还没有分析结果，先跑一次成绩分析' }); return; }
+        const sk = join(root(), 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts');
+        const m = /([七八九]).*?(\d{1,2})/.exec(cls.name) || [];
+        const plat = m[1] ? (m[1] + '年级' + m[2] + '班') : cls.name;
+        let examName = String((rec && rec.examName) || '').trim();
+        if (!examName) { try { examName = String((JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8')).exam || {}).name || '').trim(); } catch { /* 忽略 */ } }
+        if (!existsSync(join(dir, 'variants.json'))) {
+          const vg = findGlobalVariant(examName);
+          if (vg && existsSync(vg)) copyFileSync(vg, join(dir, 'variants.json'));
+        }
+        /* 变式不齐（缺某些失分单元）时：自动开 AI 会话补齐并等它写完；仍缺则报明缺哪几题 */
+        try {
+          let mvR = missingVariantUnits(dir);
+          if (mvR.miss.length) {
+            const evR = await ensureVariants(ctx, dir, examName, cls.name || '');
+            mvR = missingVariantUnits(dir);
+            if (mvR.miss.length) { json(res, 200, { ok: false, missing: true, reason: '缺变式：' + mvR.miss.map((u) => '第' + u.no + '题').join('、') + '（已自动发起补齐，稍后再点一次「重新生成补弱练习」）' }); return; }
+          }
+        } catch { /* 忽略 */ }
+        const weakDir = join(dir, 'practice', '个人练习');
+        const bankArgs = readdirSync(dir).filter((n0) => /^bank-spec-\d+\.json$/.test(n0)).map((n0) => join(dir, n0));
+        const pkgArgs = [join(sk, 'build_student_practice.py'), '--diag', join(dir, 'diagnosis.json'), '--banks', ...(bankArgs.length ? bankArgs : [join(dir, 'diagnosis.json')]), '--originals', join(dir, 'originals.json'), '--variants', join(dir, 'variants.json'), '--a3', '--class-name', plat, '--exam-name', examName || '本次考试', '--out-dir', weakDir, '--manifest', join(dir, 'practice', 'manifest.json'), '--specs-out', join(dir, 'practice', 'specs.json')];
+        if (existsSync(join(dir, '错题库'))) pkgArgs.push('--cards-root', join(dir, '错题库'));
+        const wr = runPy(pkgArgs, dir);
+        const rpDocs = (function () { try { return readdirSync(weakDir).filter((f) => /^补弱练习-.*\.docx$/.test(f)).length; } catch { return 0; } })();
+        if (!(wr.ok && rpDocs > 0)) {
+          json(res, 200, { ok: false, missing: /缺原题或变式/.test(String(wr.out || '')), reason: summarizePracticeOut(wr && wr.out) || '补弱练习生成失败' });
+          return;
+        }
+        try {
+          for (const fn1 of readdirSync(weakDir)) {
+            if (/^补弱练习-.*\.docx$/.test(fn1)) { try { copyFileSync(join(weakDir, fn1), join(dir, 'practice', fn1)); } catch { /* 忽略 */ } }
+          }
+        } catch { /* 忽略 */ }
+        try {
+          const raw = existsSync(join(dir, 'raw')) ? readdirSync(join(dir, 'raw')) : [];
+          const sr = raw.find((n0) => /综合成绩表.*\.xlsx$/i.test(n0));
+          const rArgs = [join(sk, 'build_report.py'), '--diag', join(dir, 'diagnosis.json'), '--out-docx', join(dir, '数学成绩诊断报告.docx'), '--out-xlsx', join(dir, '数学成绩诊断数据.xlsx')];
+          if (sr) rArgs.push('--school-rank', join(dir, 'raw', sr));
+          if (existsSync(join(dir, 'practice', 'manifest.json'))) rArgs.push('--practice-manifest', join(dir, 'practice', 'manifest.json'));
+          if (existsSync(join(dir, 'sheets')) && readdirSync(join(dir, 'sheets')).length) rArgs.push('--answer-dir', join(dir, 'sheets'));
+          try { const pv0 = findPrevAnalysis(data, cls, dir, examName); for (const x1 of prevCompareArgs(pv0)) rArgs.push(x1); } catch { /* 忽略 */ }
+          runPy(rArgs, dir);
+        } catch { /* 忽略 */ }
+        let nw = 0;
+        try { nw = Object.keys(JSON.parse(readFileSync(join(weakDir, 'manifest.json'), 'utf8'))).length; } catch { nw = 0; }
+        try {
+          const fresh = readData(root()).data;
+          const rr = (fresh.analyses || []).find((a) => a.dir === dir);
+          if (rr) {
+            rr.steps = (rr.steps || []).map((x) => x.key === 'practice' ? { ...x, status: 'done', detail: '每人补弱练习已生成（' + nw + ' 份，A3 双栏；原题=原卷裁图）', at: nowIso() } : x);
+            rr.status = 'done';
+            save(fresh);
+            /* 补弱练习重建完成 → 再次自动同步整体学情/名单/错题库 */
+            try { syncAnalysisDeliverables(root(), rr, cls); } catch { /* 忽略 */ }
+          }
+        } catch { /* 忽略 */ }
+        json(res, 200, { ok: true, n: nw, dir });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) }); }
+    });
+    /* 多班对比页：整年级质量分析报告产物（Word/Excel/PPT），供打开/下载 */
+    add('/my-workbench/api/grade-reports', ['GET'], (req, res) => {
+      try { json(res, 200, { ok: true, reports: gradeReports(root()) }); }
+      catch (e) { json(res, 200, { ok: false, reports: [], reason: String((e && e.message) || e) }); }
+    });
+    add('/my-workbench/api/data', ['GET'], (req, res) => {
+      const licData = getLicenseStatus();
+      if (!licData.valid) { json(res, 200, { ok: true, licenseRequired: true, license: licData, hostVersion: HOST_VERSION, version: HOST_VERSION, build: BUILD_TAG }); return; }
+      /* 多班对比自动同步：把已完成的成绩分析同步进 exams（同班同场考试去重）；老数据打开页面也会自动补齐，无需手动再录 */
+      try { const dSync = readData(root()).data; if (syncExamsFromAnalyses(dSync)) writeData(root(), dSync); } catch { /* 忽略 */ }
+      /* 自愈：错题库记录若缺裁图/来源目录（旧版数据），先从各次分析自动补齐再返回，错题库页直接有图 */
+      try {
+        const dR = readData(root()).data;
+        const need = (dR.errorBank || []).some((b) => (b.classId || b.className) && (!b.image || !b.dir));
+        if (need) {
+          const recs0 = (dR.analyses || []).slice().sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+          for (const r0 of recs0) {
+            const c0 = (dR.classes || []).find((c) => c.id === r0.classId || c.name === r0.className) || null;
+            try { syncAnalysisDeliverables(root(), r0, c0); } catch { /* 忽略 */ }
+          }
+        }
+      } catch { /* 忽略 */ }
+      try {
+        const ctF0 = join(root(), 'teaching', 'course-table', 'data.json');
+        if (existsSync(ctF0)) {
+          const ct0 = wbReadVaultJson(ctF0, root(), 'course');
+          const ctRem = ct0.reminder || {};
+          const { data: d0 } = readData(root());
+          const curR0 = d0.settings.reminder || {};
+          const ctOnlyServer = !!ctRem.sctKey && !curR0.token && (!curR0.channel || curR0.channel === 'system');
+          d0.settings.reminder = {
+            ...curR0,
+            enabled: !!(ctRem.desktop || ctRem.wechat),
+            advance: Number(ctRem.defaultMinutes) || curR0.advance || 10,
+            /* 只在没有显式保存过渠道时沿用旧课表的 SendKey；用户在工作台选过的渠道不能被覆盖 */
+            channel: ctOnlyServer ? 'serverchan' : (curR0.channel || 'system'),
+            token: String(curR0.token || ctRem.sctKey || ''),
+            /* 教学备忘提醒与课前提醒共用渠道和截止日，但开关/提醒时间完全独立 */
+            memoEnabled: !!curR0.memoEnabled,
+            memoTime: curR0.memoTime || '20:00',
+          };
+          res.statusCode = 200; res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ ok: true, ...publicData(root(), d0) })); return;
+        }
+      } catch { /* 忽略 */ }
+      json(res, 200, { ok: true, ...publicData(root()) });
+    });
+
+    /* 班级 */
+    add('/my-workbench/api/classes/save', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const nm = String(b.name || '').trim();
+      if (!nm) { json(res, 400, { ok: false, reason: '班级名不能为空' }); return; }
+      const students = Array.isArray(b.students) ? b.students.map((s) => String(s).trim()).filter(Boolean)
+        : String(b.students || '').split(/[、,，;；\s]+/).map((s) => s.trim()).filter(Boolean);
+      let cls = data.classes.find((c) => c.id === b.id) || data.classes.find((c) => c.name === nm);
+      if (cls) {
+        cls.name = nm;
+        cls.students = students;
+        if (b.color) cls.color = String(b.color);
+        if (b.teacher !== undefined) cls.teacher = String(b.teacher || '');
+      } else {
+        cls = { id: newId('c_'), name: nm, color: String(b.color || PALETTE[data.classes.length % PALETTE.length]), students, createdAt: nowIso() };
+        data.classes.push(cls);
+      }
+      save(data);
+      json(res, 200, { ok: true, class: cls });
+    });
+
+    add('/my-workbench/api/classes/delete', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const before = data.classes.length;
+      data.classes = data.classes.filter((c) => c.id !== b.id);
+      data.courses = data.courses.filter((c) => c.classId !== b.id);
+      data.exams = data.exams.filter((e) => e.classId !== b.id);
+      data.errorBank = data.errorBank.filter((x) => x.classId !== b.id);
+      save(data);
+      json(res, 200, { ok: data.classes.length < before, removed: before - data.classes.length });
+    });
+
+    /* 在页面里直接看文件：只放行工作区 teaching/ 下的东西 */
+    add('/my-workbench/api/file', ['GET'], (req, res) => {
+      try {
+        const u = new URL(String(req.url || '/'), 'http://127.0.0.1');
+        const rel = String(u.searchParams.get('path') || '');
+        const root0 = root();
+        const teaching = join(root0, 'teaching');
+        const full = resolve(rel);
+        let allowed = wbIsInside(teaching, full);
+        /* 主密钥、金库备份与技能脚本目录绝不通过下载接口暴露（即使误调也不要越界） */
+        try {
+          const priv = [join(root0, 'teaching', 'my-workbench', VAULT_KEY_FILE), join(root0, 'teaching', 'my-workbench', 'backups'), join(root0, 'teaching', 'my-workbench', 'skills')];
+          if (priv.some((p0) => wbIsInside(p0, full))) allowed = false;
+        } catch { allowed = false; }
+        if (!allowed) {
+          /* 白名单：交付物 / 说题任务里登记过的文件，允许下载（不受根目录差异影响） */
+          try {
+            const { data: d0 } = readData(root());
+            const pool = [].concat(d0.deliverables || [], d0.shuotiTasks || [], d0.analyses || []);
+            allowed = pool.some((x) => {
+              if (!x) return false;
+              if (x.path && resolve(String(x.path)) === full) return true;
+              if (x.deck && resolve(String(x.deck)) === full) return true;
+              return false;
+            });
+          } catch { /* 忽略 */ }
+        }
+        if (!allowed) {
+          /* 质量分析报告产物（报告目录下的 docx/xlsx/pptx）也放行，供多班对比页打开/下载 */
+          try { if (isGradeReportPath(root0, full)) allowed = true; } catch { /* 忽略 */ }
+        }
+        if (!allowed) { json(res, 403, { ok: false, reason: '越界' }); return; }
+        if (!existsSync(full)) { json(res, 404, { ok: false, reason: '文件不存在' }); return; }
+        const ext = extname(full).toLowerCase();
+        const types = {
+          '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+          '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          '.doc': 'application/msword',
+          '.ppt': 'application/vnd.ms-powerpoint',
+          '.json': 'application/json; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+        };
+        const buf = readFileSync(full);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', types[ext] || 'application/octet-stream');
+        res.setHeader('Content-Length', String(buf.length));
+        const dl = u.searchParams.get('download');
+        if (dl) res.setHeader('Content-Disposition', 'attachment; filename="' + encodeURIComponent(basename(full)) + '"');
+        res.end(buf);
+      } catch (e) {
+        json(res, 500, { ok: false, reason: String((e && e.message) || e) });
+      }
+    });
+
+    /* 在资源管理器里定位 */
+    add('/my-workbench/api/reveal', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const p = resolve(String(b.path || ''));
+      if (!existsSync(p)) { json(res, 404, { ok: false, reason: '路径不存在' }); return; }
+      if (!wbIsInside(join(root(), 'teaching'), p)) { json(res, 403, { ok: false, reason: '只能定位工作区内的文件' }); return; }
+      try {
+        execFileSync('explorer.exe', ['/select,' + p], { stdio: 'ignore' });
+        json(res, 200, { ok: true });
+      } catch (e) {
+        json(res, 200, { ok: false, reason: String((e && e.message) || e) });
+      }
+    });
+
+    /* 取某个学生的答题卡图（七天网络） */
+    add('/my-workbench/api/qitian/paper', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      if (!qitianState().loggedIn) {
+        const { data } = readData(root());
+        const q = data.settings.qitian || {};
+        if (q.account && q.password) await loginQitian({ account: q.account, password: q.password });
+      }
+      const args = { examGuid: String(b.examGuid || ''), km: String(b.km || '数学'), studentCode: String(b.studentCode || '') };
+      let urls = [];
+      try {
+        urls = await fetchPaperImages(args);
+      } catch (e) {
+        /* 登录失效 → 用记住的密码重登一次再试 */
+        if (e && (e.code === 'EXPIRED' || /登录/.test(String(e.message || '')))) {
+          const { data } = readData(root());
+          const q = data.settings.qitian || {};
+          if (q.account && q.password) {
+            const lg = await loginQitian({ account: q.account, password: q.password });
+            if (lg.ok) { try { urls = await fetchPaperImages(args); } catch (e2) { urls = []; } }
+          }
+        }
+      }
+      json(res, 200, { ok: urls.length > 0, urls, reason: urls.length ? '' : '没取到答题卡（可能没上传扫描件或登录失效）' });
+    });
+
+    /* 座位表保存 */
+    /* 座位表保存：每班最多 5 张；传 id 则更新该张，不传则新建；超过 5 张自动覆盖最早的那张 */
+    add('/my-workbench/api/seats/save', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const cid = String(b.classId || '');
+        if (!cid) { json(res, 400, { ok: false, reason: '缺少班级' }); return; }
+        if (!data.seats || typeof data.seats !== 'object') data.seats = {};
+        let list = Array.isArray(data.seats[cid]) ? data.seats[cid].filter((x) => x && typeof x === 'object') : (data.seats[cid] && typeof data.seats[cid] === 'object' ? [data.seats[cid]] : []);
+        const layout = Array.isArray(b.layout) ? b.layout.map((row) => (Array.isArray(row) ? row.map((x) => String(x || '')) : [])) : [];
+        const rows = Number(b.rows) || layout.length || 0;
+        /* 删除：明确 delete，或旧写法 rows=0 且没有内容 */
+        const isDel = b.delete === true || (!b.id && rows === 0 && !layout.length);
+        if (isDel) {
+          const did = String(b.id || '');
+          list = did ? list.filter((x) => String(x.id || '') !== did) : [];
+          data.seats[cid] = list;
+          save(data);
+          json(res, 200, { ok: true, deleted: true, seats: list });
+          return;
+        }
+        if (!layout.length || rows <= 0) { json(res, 200, { ok: false, reason: '空座位表不保存' }); return; }
+        const now = nowIso();
+        const wantId = String(b.id || '');
+        let seat = wantId ? list.find((x) => String(x.id || '') === wantId) : null;
+        if (seat) {
+          seat.rows = rows; seat.layout = layout; seat.teacherDesk = !!b.teacherDesk; seat.at = now;
+          if (!seat.createdAt) seat.createdAt = now;
+        } else {
+          seat = { id: newId('st_'), rows, layout, teacherDesk: !!b.teacherDesk, at: now, createdAt: now };
+          list.push(seat);
+        }
+        /* 超出容量：淘汰「创建时间最早」的那张（新保存的覆盖最早的） */
+        const evicted = [];
+        while (list.length > 5) {
+          let oi = -1; let ot = Infinity;
+          for (let i = 0; i < list.length; i += 1) {
+            if (list[i] === seat) continue;
+            const t0 = Date.parse(list[i].createdAt || list[i].at || 0) || 0;
+            if (t0 < ot) { ot = t0; oi = i; }
+          }
+          if (oi < 0) break;
+          evicted.push(list[oi].id);
+          list.splice(oi, 1);
+        }
+        data.seats[cid] = list;
+        save(data);
+        json(res, 200, { ok: true, seat, seats: list, evicted, max: 5 });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
+    });
+
+    /* 座位表删除：删指定一张（不传 id 则清空该班全部） */
+    add('/my-workbench/api/seats/delete', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const cid = String(b.classId || '');
+        const id = String(b.id || '');
+        if (!cid) { json(res, 400, { ok: false, reason: '缺少班级' }); return; }
+        if (!data.seats || typeof data.seats !== 'object') data.seats = {};
+        let list = Array.isArray(data.seats[cid]) ? data.seats[cid] : [];
+        const before = list.length;
+        list = id ? list.filter((x) => String(x.id || '') !== id) : [];
+        data.seats[cid] = list;
+        save(data);
+        json(res, 200, { ok: true, removed: before - list.length, seats: list });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
+    });
+
+    /* 名单同步：从该班最近一次成绩分析里取学生名单（并带回成绩，供座位表按成绩排位） */
+    add('/my-workbench/api/classes/roster/sync', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const cls = data.classes.find((c) => c.id === b.classId) || null;
+        if (!cls) { json(res, 404, { ok: false, reason: '班级不存在' }); return; }
+        let dir = '';
+        let rec = null;
+        const recs = (data.analyses || []).filter((x) => x.classId === cls.id || x.className === cls.name).sort((x, y) => ((Date.parse(y.createdAt || 0) || 0) - (Date.parse(x.createdAt || 0) || 0)));
+        for (const x of recs) { if (x.dir && existsSync(x.dir)) { rec = x; dir = x.dir; break; } }
+        if (!dir) {
+          try {
+            const abase = join(root(), 'teaching', 'my-workbench', 'analysis');
+            const want = String(cls.name || '').replace(/\s+/g, '');
+            const hit = readdirSync(abase).filter((n) => n.replace(/\s+/g, '').indexOf(want) >= 0).sort().pop();
+            if (hit) dir = join(abase, hit);
+          } catch { /* 忽略 */ }
+        }
+        let students = [];
+        let examName = '';
+        let at = '';
+        if (dir) {
+          try {
+            const dg = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
+            students = (dg.students || []).filter((x) => x.total != null).map((x) => ({ name: String(x.name || '').trim(), total: Number(x.total) })).filter((x) => x.name);
+            examName = String((dg.exam || {}).name || (rec && rec.examName) || '');
+            at = String((dg.generated_at || (dg.meta && dg.meta.generated_at) || (rec && rec.createdAt) || ''));
+          } catch { /* 忽略 */ }
+          if (!students.length) {
+            try {
+              const sc = JSON.parse(readFileSync(join(dir, 'scores.json'), 'utf8'));
+              students = (sc.students || []).filter((x) => !x.absent && x.total != null).map((x) => ({ name: String(x.name || '').trim(), total: Number(x.total) })).filter((x) => x.name);
+              examName = String((sc.exam || {}).name || examName || (rec && rec.examName) || '');
+            } catch { /* 忽略 */ }
+          }
+        }
+        let changed = false;
+        if (students.length) {
+          const before = cls.students || [];
+          const names = students.map((x) => x.name);
+          changed = before.length !== names.length || names.some((n, i) => before[i] !== n);
+          cls.students = names;
+          save(data);
+        }
+        json(res, 200, { ok: true, count: students.length || (cls.students || []).length, changed, examName, at, students, dir });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) }); }
+    });
+
+    /* 从七天网络同步本年级同学科各班成绩（用于多班对比） */
+    add('/my-workbench/api/compare/sync', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const q = (data.settings && data.settings.qitian) || {};
+      if (!qitianState().loggedIn) {
+        if (!q.account || !q.password) { json(res, 200, { ok: false, reason: '先在设置里保存七天网络账号' }); return; }
+        const lg = await loginQitian({ account: q.account, password: q.password });
+        if (!lg.ok) { json(res, 200, { ok: false, reason: lg.reason || '登录失败' }); return; }
+      }
+      let seed = (data.exams || []).find((e) => e.name === String(b.examName || '') && e.examGuid) || null;
+      let gradeName = String(b.grade || (seed && seed.gradeName) || '');
+      const km = String(b.subject || (data.settings.profile || {}).subject || seed.subject || '数学');
+      if (!seed) {
+        const list = await listQitianExams();
+        if (!list.ok) { json(res, 200, { ok: false, reason: list.reason || '取七天网络考试列表失败' }); return; }
+        const want = String(b.examName || '').trim();
+        const hit = list.exams.find((e) => e.examName === want)
+          || list.exams.find((e) => want && (e.examName.indexOf(want) >= 0 || want.indexOf(e.examName) >= 0));
+        if (!hit) { json(res, 200, { ok: false, reason: '七天网络里找不到这场考试：' + want }); return; }
+        seed = { examGuid: hit.examGuid, name: hit.examName, date: String(hit.createdTime || '').slice(0, 10), gradeName: hit.gradeName };
+        gradeName = gradeName || hit.gradeName;
+      }
+      try {
+        const sc = await fetchQitianScores({ examGuid: seed.examGuid, km });
+        const gradeChar = /九/.test(gradeName) ? '九' : /八/.test(gradeName) ? '八' : /七/.test(gradeName) ? '七' : '';
+        const rowsInGrade = sc.rows.filter((r) => (!gradeChar || String(r.className || '').indexOf(gradeChar) >= 0));
+        const groups = new Map();
+        for (const r of rowsInGrade) {
+          if (!r.className) continue;
+          if (!groups.has(r.className)) groups.set(r.className, []);
+          groups.get(r.className).push(r);
+        }
+        let n = 0;
+        for (const [cname, list] of groups) {
+          let cls = data.classes.find((c) => sameClass(c.name, cname)) || null;
+          if (!cls) {
+            cls = { id: newId('c_'), name: cname, color: PALETTE[data.classes.length % PALETTE.length], students: [], teacher: '', createdAt: nowIso() };
+            data.classes.push(cls);
+          }
+          const names = Array.from(new Set(list.map((x) => String(x.studentName || '')).filter(Boolean)));
+          cls.students = Array.from(new Set((cls.students || []).concat(names)));
+          const students = list.map((x) => ({ name: x.studentName, score: Number(x.score) || 0, no: x.studentCode }));
+          const ex = (data.exams || []).find((e) => e.classId === cls.id && e.name === seed.name);
+          if (ex) { ex.students = students; ex.full = Number(ex.full) || 150; ex.examGuid = seed.examGuid; }
+          else {
+            data.exams.push({
+              id: newId('e_'), classId: cls.id, className: cls.name, name: seed.name,
+              date: seed.date || '', full: 150, students, examGuid: seed.examGuid, createdAt: nowIso(),
+            });
+          }
+          n++;
+        }
+        save(data);
+        json(res, 200, { ok: true, classes: n, students: rowsInGrade.length, grade: gradeName, subject: km, examName: seed.name });
+      } catch (e) {
+        json(res, 200, { ok: false, reason: String((e && e.message) || e) });
+      }
+    });
+
+    /* 登录后预取：本班学生已批阅答题卡清单（供 Excel 嵌入） */
+    add('/my-workbench/api/qitian/prefetch-sheets', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const q = (data.settings && data.settings.qitian) || {};
+      if (!qitianState().loggedIn) {
+        if (!q.account || !q.password) { json(res, 200, { ok: false, reason: '还没登录' }); return; }
+        const lg = await loginQitian({ account: q.account, password: q.password });
+        if (!lg.ok) { json(res, 200, { ok: false, reason: lg.reason || '登录失败' }); return; }
+      }
+      try {
+        const list = await listQitianExams();
+        if (!list.ok) { json(res, 200, { ok: false, reason: list.reason || '取考试列表失败' }); return; }
+        const wantName = String(b.examName || '');
+        const scoreOf = (e) => {
+          const n = String(e.examName || '');
+          let sc = 0;
+          if (wantName && n === wantName) sc += 100;
+          if (wantName && n.indexOf(wantName) >= 0) sc += 60;
+          if (/折合/.test(n)) sc -= 50;   /* 折合成绩没有扫描图 */
+          if (/期中|月考|期末|模拟/.test(n)) sc += 5;
+          return sc;
+        };
+        const exam = (b.examGuid
+          ? list.exams.find((e) => e.examGuid === b.examGuid)
+          : list.exams.slice().sort((x, y) => scoreOf(y) - scoreOf(x))[0]) || list.exams[0];
+        const sc = await fetchQitianScores({ examGuid: exam.examGuid, km: String(b.subject || '数学') });
+        const cls = data.classes.find((c) => sameClass(c.name, String(b.className || '')))
+          || data.classes.find((c) => sc.classNameSet.some((n) => sameClass(c.name, n))) || null;
+        const rows = cls ? sc.rows.filter((r) => sameClass(cls.name, r.className)) : [];
+        const sheets = [];
+        for (const r of rows.slice(0, 200)) {
+          try {
+            const urls = await fetchPaperImages({ examGuid: exam.examGuid, km: String(b.subject || '数学'), studentCode: r.studentCode });
+            if (urls.length) sheets.push({ name: r.studentName, code: r.studentCode, url: urls[0] });
+          } catch { /* 单个失败跳过 */ }
+        }
+        data.settings.sheetsCache = {
+          at: nowIso(), exam: { guid: exam.examGuid, name: exam.examName },
+          className: cls ? cls.name : '', count: rows.length, sheets,
+        };
+        save(data);
+        json(res, 200, { ok: true, exam: exam.examName, className: cls ? cls.name : '', students: rows.length, sheets: sheets.length });
+      } catch (e) {
+        json(res, 200, { ok: false, reason: String((e && e.message) || e) });
+      }
+    });
+
+    /* 路线 B：OCR → 模型写页 → 出片（四步日志） */
+    add('/my-workbench/api/shuoti/ai', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const r = await shuotiAiGenerate(root(), String(b.path || ''), String(b.text || ''));
+        if (r && r.ok && r.path && r.name) {
+          try { recordDeliverable(root(), { name: r.name, path: r.path, kind: 'pptx', source: '中考说题' }); } catch { /* 忽略 */ }
+        }
+        json(res, 200, r);
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 200) }); }
+    });
+
+    /* 中考说题（路线 A）：收文件 → 排队 → 等待生成 → 完成可下载 */
+    add('/my-workbench/api/shuoti/submit', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const files = (Array.isArray(b.files) ? b.files : []).map((f) => ({ path: String(f.path || ''), name: String(f.name || '') })).filter((f) => f.path);
+      if (!files.length) { json(res, 200, { ok: false, reason: '没有收到文件' }); return; }
+      const { data } = readData(root());
+      const task = { id: 'st_' + Date.now(), files, status: 'pending', at: nowIso(), deck: '', note: '' };
+      data.shuotiTasks = (data.shuotiTasks || []).concat([task]).slice(-50);
+      save(data);
+      json(res, 200, { ok: true, task });
+    });
+
+    add('/my-workbench/api/shuoti/tasks', ['GET'], async (req, res) => {
+      const { data } = readData(root());
+      json(res, 200, { ok: true, tasks: (data.shuotiTasks || []).slice().reverse() });
+    });
+
+    add('/my-workbench/api/shuoti/attach', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const t = (data.shuotiTasks || []).find((x) => x.id === String(b.id || ''));
+      if (!t) { json(res, 200, { ok: false, reason: '任务不存在' }); return; }
+      t.deck = String(b.path || '');
+      t.note = String(b.note || '');
+      t.status = t.deck ? 'done' : 'pending';
+      t.finishedAt = nowIso();
+      save(data);
+      if (t.deck) recordDeliverable(root(), { name: basename(t.deck), path: t.deck, kind: 'pptx', source: '中考说题' });
+      json(res, 200, { ok: true, task: t });
+    });
+
+    /* 说题课件：base64 直出（最稳，前端转 Blob 下载） */
+    add('/my-workbench/api/shuoti/blob', ['GET'], (req, res) => {
+      try {
+        const u = new URL(String(req.url || '/'), 'http://127.0.0.1');
+        const j = shuotiJobs[String(u.searchParams.get('id') || '')];
+        if (!j || !j.path || !existsSync(j.path)) { json(res, 404, { ok: false, reason: '还没有生成好的文件' }); return; }
+        const buf = readFileSync(j.path);
+        json(res, 200, { ok: true, name: basename(j.path), size: buf.length, data: buf.toString('base64') });
+      } catch (e) { json(res, 500, { ok: false, reason: String((e && e.message) || e) }); }
+    });
+
+    add('/my-workbench/api/shuoti/file', ['GET'], (req, res) => {
+      try {
+        const u = new URL(String(req.url || '/'), 'http://127.0.0.1');
+        const j = shuotiJobs[String(u.searchParams.get('id') || '')];
+        const p = j && j.path;
+        if (!p || !existsSync(p)) { res.statusCode = 404; res.end('no file'); return; }
+        const buf = readFileSync(p);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+        res.setHeader('Content-Length', String(buf.length));
+        if (u.searchParams.get('download')) {
+          const nm = basename(p);
+          res.setHeader('Content-Disposition',
+            'attachment; filename="shuoti.pptx"; filename*=UTF-8\'\'' + encodeURIComponent(nm));
+        }
+        res.end(buf);
+      } catch (e) { res.statusCode = 500; res.end('err'); }
+    });
+
+    /* 说题任务进度 */
+    add('/my-workbench/api/shuoti/job', ['GET'], async (req, res) => {
+      const u = new URL(String(req.url || '/'), 'http://127.0.0.1');
+      const j = shuotiJobs[String(u.searchParams.get('id') || '')];
+      json(res, 200, j ? { ok: true, job: j } : { ok: false, reason: '任务不存在' });
+    });
+
+    /* 交付物：删除（可选连文件一起删） */
+    add('/my-workbench/api/deliverable/delete', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const item = (data.deliverables || []).find((x) => x.id === b.id);
+      data.deliverables = (data.deliverables || []).filter((x) => x.id !== b.id);
+      save(data);
+      if (item && b.withFile && item.path && existsSync(item.path)) {
+        try {
+          const dir0 = dirname(item.path);
+          rmSync(item.path, { force: true });
+          /* 顺带清掉 lessons/<时间戳> 这种临时目录，避免磁盘里留垃圾 */
+          if (dir0.includes('my-workbench') && dir0.includes('lessons') && basename(dir0) !== 'lessons') {
+            try { rmSync(dir0, { recursive: true, force: true }); } catch { /* 忽略 */ }
+          }
+        } catch { /* 忽略 */ }
+      }
+      json(res, 200, { ok: !!item, removed: item ? item.name : '' });
+    });
+
+    /* 中考说题：搭骨架 + 生成 28 页说题课件 */
+    add('/my-workbench/api/shuoti/build', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const text = String(b.text || '');
+      const uploads = Array.isArray(b.files) ? b.files : [];
+      const work = join(root(), 'teaching', 'my-workbench', 'shuoti', 'j-' + Date.now());
+      mkdirSync(work, { recursive: true });
+      const jobId = 'st_' + Date.now();
+      shuotiJobs[jobId] = { id: jobId, status: 'running', pct: 0, steps: [
+        { key: 'scaffold', label: '准备课件骨架', status: 'doing', detail: '' },
+        { key: 'material', label: '写入题目与附件', status: 'wait', detail: '' },
+        { key: 'build', label: '生成 28 页课件', status: 'wait', detail: '' },
+        { key: 'check', label: '自检与交付', status: 'wait', detail: '' },
+      ], path: '', name: '', reason: '' };
+      json(res, 200, { ok: true, jobId });
+      const mark = (k, st, detail) => {
+        const j = shuotiJobs[jobId]; if (!j) return;
+        const s = j.steps.find((x) => x.key === k); if (s) { s.status = st; s.detail = detail || ''; }
+        j.pct = Math.round((j.steps.filter((x) => x.status === 'done').length / j.steps.length) * 100);
+      };
+      const skill = join(root(), '.agents', 'skills', 'making-zhongkao-shuoti', 'scripts');
+      const sc = runPy([join(skill, 'scaffold.py'), work, '--sample'], work);
+      if (!sc.ok) { mark('scaffold', 'fail', String(sc.out || '搭骨架失败').slice(0, 160)); shuotiJobs[jobId].status = 'failed'; shuotiJobs[jobId].reason = '搭骨架失败'; return; }
+      mark('scaffold', 'done', '骨架就绪');
+      const absDir = join(work, '原件');
+      if (uploads.length) {
+        mkdirSync(absDir, { recursive: true });
+        for (const f of uploads) {
+          const p0 = String((f && f.path) || '');
+          if (p0 && existsSync(p0)) {
+            try { copyFileSync(p0, join(absDir, basename(p0))); } catch { /* 忽略 */ }
+          }
+        }
+      }
+      mark('material', 'done', uploads.length ? ('附件 ' + uploads.length + ' 个') : '文字素材');
+      const fileLines = uploads.map((f) => '附件：' + String((f && f.name) || ''));
+      if (text.trim() || fileLines.length) writeFileSync(join(work, '说题素材.txt'), text + (fileLines.length ? String.fromCharCode(10) + fileLines.join(String.fromCharCode(10)) : ''), 'utf8');
+      mark('build', 'doing', '正在排 28 页…');
+      const dk = runPy([join(work, 'deck.py')], work);
+      if (!dk.ok) { mark('build', 'fail', String(dk.out || '生成失败').slice(0, 160)); shuotiJobs[jobId].status = 'failed'; shuotiJobs[jobId].reason = '生成课件失败'; return; }
+      mark('build', 'done', '课件已生成');
+      let pptx = '';
+      try {
+        for (const n of readdirSync(work)) if (/\.pptx$/i.test(n)) pptx = join(work, n);
+      } catch { /* 忽略 */ }
+      if (!pptx) { mark('check', 'fail', '没找到 pptx'); shuotiJobs[jobId].status = 'failed'; return; }
+      /* 把用户放进去的题目图片作为「附：原题」页加进课件 */
+      try {
+        let img = '';
+        if (uploads.length) {
+          const p0 = String((uploads[0] && uploads[0].path) || '');
+          if (p0 && /\.(png|jpe?g|webp|bmp)$/i.test(p0) && existsSync(p0)) img = p0;
+        }
+        if (img) {
+          const pyI = join(work, 'add_img.py');
+          writeFileSync(pyI, SHUOTI_IMG_PY, 'utf8');
+          runPy([pyI, pptx, img], work);
+          /* 后端 OCR：读题并把转写文本加成「原题转写」页 */
+          try {
+            const o = ocrImage(img, work);
+            const oTxt = o ? String((o && (o.text || o.raw)) || (Array.isArray(o && o.lines) ? o.lines.join(String.fromCharCode(10)) : '')).trim() : '';
+            if (oTxt) {
+              const tf = join(work, '题干.txt');
+              writeFileSync(tf, oTxt, 'utf8');
+              const pyT = join(work, 'add_text.py');
+              writeFileSync(pyT, SHUOTI_TEXT_PY, 'utf8');
+              runPy([pyT, pptx, tf], work);
+            }
+          } catch { /* 忽略 */ }
+        }
+      } catch (e) { /* 忽略 */ }
+      /* 按原图/课题重命名，避免看起来还是范例模板 */
+      try {
+        const base = uploads.length ? basename(String(uploads[0].name || '题目')).replace(/\.(png|jpe?g|webp|bmp|pdf)$/i, '') : '题目';
+        const newName = ('说题-' + base + '.pptx').replace(/[\\/:*?"<>|]/g, '_');
+        const newPath = join(work, newName);
+        if (newPath !== pptx) {
+          copyFileSync(pptx, newPath);
+          pptx = newPath;
+        }
+      } catch { /* 忽略 */ }
+      /* 交付前校验：能否正常打开、页数是否大于 20 */
+      let okFile = false, slides = 0;
+      try {
+        const pyV = join(work, 'verify.py');
+        writeFileSync(pyV, 'import sys\nfrom pptx import Presentation\nprs=Presentation(sys.argv[1])\nprint(len(prs.slides.__iter__.__self__._sldIdLst))\n', 'utf8');
+        const v = runPy([pyV, pptx], work);
+        slides = parseInt(String(v.out || '0').trim(), 10) || 0;
+        okFile = v.ok && slides >= 20;
+      } catch { okFile = false; }
+      if (!okFile) {
+        mark('check', 'fail', '生成的课件打不开（页数 ' + slides + '）');
+        shuotiJobs[jobId].status = 'failed';
+        shuotiJobs[jobId].reason = '课件校验未通过';
+        return;
+      }
+      /* 复制到稳定的交付目录，保证通用 /file 接口能下载 */
+      let finalPath = pptx;
+      try {
+        const dDir = join(root(), 'teaching', 'my-workbench', 'deliverables');
+        mkdirSync(dDir, { recursive: true });
+        const target = join(dDir, basename(pptx));
+        copyFileSync(pptx, target);
+        finalPath = target;
+      } catch { /* 忽略 */ }
+      mark('check', 'done', '完成（' + slides + ' 页）');
+      shuotiJobs[jobId].status = 'done';
+      shuotiJobs[jobId].pct = 100;
+      shuotiJobs[jobId].path = finalPath;
+      shuotiJobs[jobId].name = basename(finalPath);
+      recordDeliverable(root(), { name: basename(finalPath), path: finalPath, kind: 'pptx', source: '中考说题' });
+    });
+
+    /* 模板 + 课件 → AI 写字段并回填（保留模板版式） */
+    add('/my-workbench/api/lesson/ai-fill', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const tplRaw = String(b.tpl || '');
+      const ppt = String(b.ppt || '');
+      const tpl = (tplRaw && existsSync(tplRaw))
+        ? tplRaw
+        : join(WB_PLUGIN_DIR, 'lesson-template.docx');
+      if (!tpl || !existsSync(tpl)) { json(res, 200, { ok: false, reason: '找不到教案模板（内置模板缺失）' }); return; }
+      if (!ppt || !existsSync(ppt)) { json(res, 200, { ok: false, reason: '还没上传课件 PPT' }); return; }
+      const { data } = readData(root());
+      const ai = (data.settings && data.settings.ai) || {};
+      if (!ai.key) { json(res, 200, { ok: false, reason: '还没配置 AI Key' }); return; }
+      const work = join(root(), 'teaching', 'my-workbench', 'lessons', String(Date.now()));
+      mkdirSync(work, { recursive: true });
+      const pyT = join(work, 'pptx_text.py');
+      writeFileSync(pyT, PPTX_TEXT_PY, 'utf8');
+      const outJ = join(work, 'slides.json');
+      const rt = runPy([pyT, ppt, outJ], work);
+      if (!rt.ok || !existsSync(outJ)) { json(res, 200, { ok: false, reason: String(rt.out || '读课件失败').slice(0, 160) }); return; }
+      let lines = [];
+      try { lines = JSON.parse(readFileSync(outJ, 'utf8')); } catch { lines = []; }
+      const src = lines.join(String.fromCharCode(10)).slice(0, 9000);
+      if (src.replace(/\s+/g, '').length < 80) { json(res, 200, { ok: false, reason: '课件里没读到文字' }); return; }
+      const sys = [
+        '你是初中数学备课组长。只能依据课件原文写教案字段，课件没写的写“课件未涉及”，不许编造。',
+        '只输出一个 JSON 对象：',
+        '{"course":"课题+课时","type":"新授课/复习课","hours":"1","goals":["目标1","目标2","目标3"],',
+        ' "key":"教学重点","hard":"教学难点","analysis":"学情分析","methods":"教学方法","aids":"教具准备","board":"板书设计","homework":"作业布置",',
+        ' "steps":[{"name":"情景导入","teacher":"师生互动的具体做法","intent":"设计意图","adjust":"内容调整及原因"}]}',
+        '要求：',
+        '1) goals 3 条，每条 ≤40 字，用“能说出/会/理解/经历”开头；key ≤50 字；hard ≤60 字（写出学生具体会错在哪）。',
+        '1b) analysis 2–3 句（学生已有的基础 + 本课会卡在哪）；methods 2–3 个方法名；aids 具体教具；board 一行板书设计；homework 1–2 句。',
+        '2) steps 必须正好用这些 name：情景导入、新知探究、典例精析、练习、当堂检测、课堂总结/板书、布置作业。',
+        '3) teacher 2–4 句、60–120 字，写清“教师做什么、学生做什么、用什么题”；intent 1–2 句、30–60 字，写为什么这样设计；',
+        '   adjust 1–2 句、30–60 字，写出课件里要改的地方（错字/缺数据/顺序）及原因；没问题的写“无需调整”。',
+        '4) 引用课件里的例题编号、数据、原句时要与原文一致。',
+      ].join(String.fromCharCode(10));
+      let obj = null;
+      try {
+        const r = await fetch((ai.baseUrl || 'https://api.deepseek.com') + '/chat/completions', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: 'Bearer ' + ai.key },
+          body: JSON.stringify({
+            model: ai.model || 'deepseek-chat',
+            temperature: 0.3,
+            max_tokens: 3000,
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: sys },
+              { role: 'user', content: '课件原文（逐页）：' + src },
+            ],
+          }),
+        });
+        const j = await r.json();
+        if (!r.ok) { json(res, 200, { ok: false, reason: '模型失败：' + JSON.stringify(j).slice(0, 120) }); return; }
+        let txt = String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '');
+        txt = txt.split(String.fromCharCode(96)).join('');
+        obj = JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1));
+      } catch (e) {
+        json(res, 200, { ok: false, reason: '模型返回解析失败：' + String((e && e.message) || e).slice(0, 100) }); return;
+      }
+      const reqJ = join(work, 'fields.json');
+      writeFileSync(reqJ, JSON.stringify(obj), 'utf8');
+      const pyF = join(work, 'fill.py');
+      writeFileSync(pyF, AI_LESSON_FILL_PY, 'utf8');
+      const outDocx = join(work, '教案.docx');
+      const rf = runPy([pyF, tpl, reqJ, outDocx], work);
+      if (!rf.ok || !existsSync(outDocx)) { json(res, 200, { ok: false, reason: String(rf.out || '回填失败').slice(0, 160) }); return; }
+      let info = {};
+      try { info = JSON.parse(String(rf.out || '').trim().split(String.fromCharCode(10)).pop() || '{}'); } catch { info = {}; }
+      const dDir = join(root(), 'teaching', 'my-workbench', 'deliverables');
+      mkdirSync(dDir, { recursive: true });
+      const title = String(obj.course || '教案').replace(/[\\/:*?"<>|]/g, '').slice(0, 40);
+      const target = join(dDir, title + '-教案.docx');
+      copyFileSync(outDocx, target);
+      recordDeliverable(root(), { name: basename(target), path: target, kind: 'docx', source: '教案工坊' });
+      json(res, 200, { ok: true, path: target, name: basename(target), filled: info.filled || [], course: obj.course || '' });
+    });
+
+    /* 用系统默认程序打开（Word 等） */
+    add('/my-workbench/api/open', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const p0 = String(b.path || '');
+      if (!p0 || !existsSync(p0)) { json(res, 200, { ok: false, reason: '文件不存在' }); return; }
+      const teaching = join(root(), 'teaching');
+      let canOpen = wbIsInside(teaching, p0);
+      if (!canOpen) { try { canOpen = isGradeReportPath(root(), p0); } catch { canOpen = false; } }
+      if (!canOpen) { json(res, 200, { ok: false, reason: '只能打开工作区内或质量分析报告目录的文件' }); return; }
+      try {
+        const via = openWithWps(p0);
+        json(res, 200, { ok: true, via });
+      } catch (e) {
+        try {
+          const { spawn: spawn0 } = await import('node:child_process');
+          const ch = spawn0('cmd.exe', ['/c', 'start', '', p0], { detached: true, stdio: 'ignore', windowsHide: true });
+          ch.unref();
+          json(res, 200, { ok: true, via: 'start' });
+        } catch (e2) {
+          json(res, 200, { ok: false, reason: '系统打开失败，请手动在文件夹中打开' });
+        }
+      }
+    });
+
+    /* 课件 → 草拟课题/目标/重难点 */
+    add('/my-workbench/api/lesson/pptx-draft', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const src = String(b.path || '');
+      if (!src || !existsSync(src)) { json(res, 200, { ok: false, reason: '没收到课件文件' }); return; }
+      const work = join(root(), 'teaching', 'my-workbench', 'lessons', 'draft-' + Date.now());
+      mkdirSync(work, { recursive: true });
+      const pyF = join(work, 'draft.py');
+      writeFileSync(pyF, PPTX_DRAFT_PY, 'utf8');
+      const rp = runPy([pyF, src], work);
+      if (!rp.ok) { json(res, 200, { ok: false, reason: String(rp.out || '读课件失败').slice(0, 200) }); return; }
+      let info = {};
+      try { info = JSON.parse(String(rp.out || '').trim().split(String.fromCharCode(10)).pop() || '{}'); } catch { info = {}; }
+      json(res, 200, { ok: true, ...info });
+    });
+
+    /* 读课件 PPTX 的文字（供教案工坊自动提炼内容） */
+    add('/my-workbench/api/lesson/pptx', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const src = String(b.path || '');
+      if (!src || !existsSync(src)) { json(res, 200, { ok: false, reason: '没收到课件文件' }); return; }
+      const work = join(root(), 'teaching', 'my-workbench', 'lessons', 'pptx-' + Date.now());
+      mkdirSync(work, { recursive: true });
+      const pyF = join(work, 'pptx_text.py');
+      writeFileSync(pyF, PPTX_TEXT_PY, 'utf8');
+      const out = join(work, 'slides.json');
+      const rp = runPy([pyF, src, out], work);
+      if (!rp.ok || !existsSync(out)) { json(res, 200, { ok: false, reason: String(rp.out || '读不了这个课件').slice(0, 200) }); return; }
+      let lines = [];
+      try { lines = JSON.parse(readFileSync(out, 'utf8')); } catch { lines = []; }
+      json(res, 200, { ok: true, lines, text: lines.join(String.fromCharCode(10)), slides: lines.filter((x) => /^第\d+页/.test(x)).length });
+    });
+
+    /* 按 Word 模板补空表（用 filling-lesson-plan-tables 的脚本，保证版式不变） */
+    add('/my-workbench/api/lesson/fill-template', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const tpl = String(b.path || '');
+      const text = String(b.text || '');
+      if (!tpl || !existsSync(tpl)) { json(res, 200, { ok: false, reason: '还没选 Word 模板' }); return; }
+      if (!text.trim()) { json(res, 200, { ok: false, reason: '还没粘贴教案内容' }); return; }
+      const work = join(root(), 'teaching', 'my-workbench', 'lessons', String(Date.now()));
+      mkdirSync(work, { recursive: true });
+      /* .doc 老格式先用 Word 转成 .docx */
+      let tplUse = tpl;
+      if (/\.doc$/i.test(tpl) && !/\.docx$/i.test(tpl)) {
+        const conv = join(work, '模板.docx');
+        try {
+          execFileSync('powershell.exe', ['-NoProfile', '-Command',
+            "$w=New-Object -ComObject Word.Application; $w.Visible=$false; $d=$w.Documents.Open('" + tpl.replace(/'/g, "''") + "'); $d.SaveAs2('" + conv.replace(/'/g, "''") + "',16); $d.Close(); $w.Quit()"], { stdio: 'ignore', timeout: 120000 });
+          if (existsSync(conv)) tplUse = conv;
+        } catch { /* 转换失败就用原文件 */ }
+      }
+      /* 从内容里提课题，用来给产出命名（如「12.1反比例函数」→ 12.1反比例函数共案.docx） */
+      let title = '';
+      const mTitle = /课题\s*[:：]\s*([^\n]{2,40})/.exec(text);
+      if (mTitle) title = mTitle[1].trim();
+      if (!title) {
+        const m2 = /^\s*(\d+(?:\.\d+)?\s*[^\n]{2,25})/.exec(text.trim());
+        if (m2) title = m2[1].trim();
+      }
+      title = title.replace(/[\\/:*?"<>|]/g, '').slice(0, 40);
+      const baseName = title ? (title + '共案') : '教案（已填写）';
+      const txt = join(work, 'content.txt');
+      writeFileSync(txt, text, 'utf8');
+      const scriptDir = join(root(), '.agents', 'skills', 'filling-lesson-plan-tables', 'scripts');
+      const pyF = join(work, 'lesson_auto.py');
+      writeFileSync(pyF, pySource(LESSON_AUTO_PY), 'utf8');
+      const spec = join(work, 'spec.json');
+      const out = join(work, baseName + '.docx');
+      const rp = runPy([pyF, tplUse, txt, out, spec, scriptDir], work);
+      if (!rp.ok) { json(res, 200, { ok: false, reason: String(rp.out || '执行失败').slice(0, 300) }); return; }
+      let info = {};
+      try { info = JSON.parse(String(rp.out || '').trim().split(String.fromCharCode(10)).pop() || '{}'); } catch { info = {}; }
+      if (!info.fills) { json(res, 200, { ok: false, reason: '模板里没匹配到可填的格子（检查字段名是否和模板栏目一致）', raw: String(rp.out).slice(0, 300) }); return; }
+      recordDeliverable(root(), { name: baseName + '.docx', path: out, kind: 'docx', source: '教案工坊' });
+      json(res, 200, { ok: true, path: out, name: baseName + '.docx', fills: info.fills, verify: info.verify || '', verifyRc: info.verify_rc });
+    });
+
+    /* 教案工坊：粘贴教案文本 → 结构化 docx（缺的字段标「待补充」） */
+    add('/my-workbench/api/lesson/build', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const text = String(b.text || '');
+      if (!text.trim()) { json(res, 200, { ok: false, reason: '还没粘贴教案内容' }); return; }
+      const work = join(root(), 'teaching', 'my-workbench', 'lessons', String(Date.now()));
+      mkdirSync(work, { recursive: true });
+      const txt = join(work, 'lesson.txt');
+      writeFileSync(txt, text, 'utf8');
+      const pyF = join(work, 'build_lesson.py');
+      writeFileSync(pyF, pySource(LESSON_PY), 'utf8');
+      const out = join(work, '教学设计.docx');
+      const rp = runPy([pyF, txt, out], work);
+      if (!rp.ok || !existsSync(out)) { json(res, 200, { ok: false, reason: String(rp.out || '生成失败').slice(0, 200) }); return; }
+      let meta = { missing: [], filled: [] };
+      try { meta = JSON.parse(readFileSync(out + '.json', 'utf8')); } catch { /* 忽略 */ }
+      recordDeliverable(root(), { name: '教学设计.docx', path: out, kind: 'docx', source: '教案工坊' });
+      json(res, 200, { ok: true, path: out, missing: meta.missing || [], filled: meta.filled || [] });
+    });
+
+    /* 立即扫描一次下载目录里的四率表 */
+    add('/my-workbench/api/compare/fourrate/auto', ['POST'], async (req, res) => {
+      await autoImportFourRate();
+      const { data } = readData(root());
+      const n = (data.classes || []).filter((c) => c.teacher).length;
+      json(res, 200, { ok: true, withTeacher: n, total: (data.classes || []).length });
+    });
+
+    /* 解析七天网络「一分四率表」xlsx，把任课教师写进班级 */
+    add('/my-workbench/api/compare/fourrate', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const src = String(b.path || '');
+      if (!src || !existsSync(src)) { json(res, 200, { ok: false, reason: '没收到文件' }); return; }
+      const work = join(root(), 'teaching', 'my-workbench', 'tmp');
+      mkdirSync(work, { recursive: true });
+      const isPdf = /\.pdf$/i.test(src);
+      const pyF = join(work, isPdf ? 'fourrate_pdf.py' : 'fourrate.py');
+      writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY : FOURRATE_PY, 'utf8');
+      const out = join(work, 'fourrate.json');
+      const rp = runPy([pyF, src, out], work);
+      if (!rp.ok || !existsSync(out)) { json(res, 200, { ok: false, reason: '解析失败：' + String(rp.out || '').slice(0, 160) }); return; }
+      const rows = JSON.parse(readFileSync(out, 'utf8'));
+      if (!rows.length) { json(res, 200, { ok: false, reason: '没找到「班级 + 任课教师」两列' }); return; }
+      const { data } = readData(root());
+      let n = 0;
+      for (const r0 of rows) {
+        const cls = (data.classes || []).find((c) => sameClass(c.name, r0.className));
+        if (!cls) continue;
+        cls.teacher = String(r0.teacher || '').trim();
+        n++;
+      }
+      save(data);
+      json(res, 200, { ok: true, matched: n, total: rows.length, rows });
+    });
+
+    /* 成绩单导出 Excel */
+    add('/my-workbench/api/scores/export', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cls = data.classes.find((c) => c.id === b.classId) || null;
+      const ex = data.exams.find((e) => e.id === b.examId)
+        || (data.exams || []).filter((e) => e.classId === (cls ? cls.id : '')).slice(-1)[0] || null;
+      if (!cls || !ex) { json(res, 200, { ok: false, reason: '还没有班级或考试' }); return; }
+      const list = (ex.students || []).slice().sort((a, b2) => b2.score - a.score);
+      if (!list.length) { json(res, 200, { ok: false, reason: '这场考试还没有学生成绩' }); return; }
+      const full = Number(ex.full) || 150;
+      const avg = list.reduce((s, x) => s + Number(x.score || 0), 0) / list.length;
+      const rows = list.map((s, i) => [
+        s.name, Number(s.score) || 0, i + 1,
+        Math.round((Number(s.score) - avg) * 10) / 10,
+        Number(s.score) >= full * 0.9 ? '优秀' : Number(s.score) >= full * 0.6 ? '及格' : '待提高',
+      ]);
+      const work = join(root(), 'teaching', 'my-workbench', 'exports');
+      mkdirSync(work, { recursive: true });
+      const jp = join(work, 'export.json');
+      writeFileSync(jp, JSON.stringify({ title: cls.name + '-' + ex.name, heads: ['姓名', '总分', '班名次', '与班均差', '等级'], rows }, null, 2), 'utf8');
+      const pyF = join(work, 'gen_export.py');
+      writeFileSync(pyF, EXPORT_PY, 'utf8');
+      const out = join(work, cls.name + '-' + ex.name + '.xlsx');
+      const rp = runPy([pyF, jp, out], work);
+      if (rp.ok && existsSync(out)) {
+        recordDeliverable(root(), { name: basename(out), path: out, kind: 'xlsx', source: '成绩单' });
+        json(res, 200, { ok: true, path: out, count: rows.length });
+      }
+      else json(res, 200, { ok: false, reason: String(rp.out || '导出失败').slice(0, 200) });
+    });
+
+    /* 待办：加 / 勾选 / 删 */
+    add('/my-workbench/api/todos/add', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const text = String(b.text || '').trim();
+      if (!text) { json(res, 400, { ok: false, reason: '内容不能为空' }); return; }
+      data.todos = (data.todos || []).concat([{ id: newId('t_'), text, done: false, at: nowIso() }]);
+      save(data);
+      json(res, 200, { ok: true });
+    });
+    add('/my-workbench/api/todos/toggle', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const t = (data.todos || []).find((x) => x.id === b.id);
+      if (t) { t.done = !t.done; save(data); }
+      json(res, 200, { ok: !!t });
+    });
+    add('/my-workbench/api/todos/delete', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      data.todos = (data.todos || []).filter((x) => x.id !== b.id);
+      save(data);
+      json(res, 200, { ok: true });
+    });
+
+    /* 鼓励语：每次打开工作台联网抓取一条正能量句子并归档（cheers.json）；断网/限流时回退到往期收录或前端内置句 */
+    add('/my-workbench/api/cheer', ['GET'], async (req, res) => {
+      let exclude = '';
+      try { const u0 = new URL(String(req.url || '/'), 'http://127.0.0.1'); exclude = String(u0.searchParams.get('exclude') || '').trim().slice(0, 80); } catch (e) { /* 忽略 */ }
+      const ARCHIVE = join(root(), 'teaching', 'my-workbench', 'cheers.json');
+      let archive = [];
+      try { const a0 = JSON.parse(readFileSync(ARCHIVE, 'utf8')); if (Array.isArray(a0)) archive = a0.filter((x) => x && typeof x.text === 'string'); } catch (e) { archive = []; }
+      const cleanT = (t) => String(t || '').replace(/\s+/g, ' ').replace(/^["'“”‘’「」『』\s]+|["'“”‘’「」『』\s]+$/g, '').trim();
+      const BAD = /(死|自杀|抑郁|绝望|痛苦|悲伤|难过|眼泪|孤独|凄凉|离别|诀别|遗憾|错过|失去|哀伤|哀愁|忧愁|哭|疾病|癌|墓|坟|奈何|醉|酒|相思|失恋|分手|恨|地狱|血|杀|鬼|魂|瘾|毒|散场|断肠|破碎|心碎|命苦|受苦|劳累|疲惫|放弃|失败|认输|败北|衰败|BUG|代码|编程|爱恋|恋爱|情人|恋人|亲吻|拥抱|嫁|娶|左肩|右肩|傻白甜)/;
+      const POS = /(希望|梦想|未来|努力|坚持|勇敢|勇气|相信|热爱|成长|光芒|阳光|温暖|力量|前行|远方|青春|奋斗|加油|进步|改变|开始|出发|值得|美好|温柔|认真|耐心|从容|底气|花开|星辰|山海|晨光|春风|拼搏|脚踏实地|不负|向前|向上|起飞|勤奋|积累|厚积薄发|追光|奔赴|种子|生根|发芽|开花|结果|耕耘|收获|播种|读书|学习|知识|课堂|学生|孩子|老师|教师|少年|信念|方向|目标|理想|坚强|坚韧|幸福|精彩|奇迹|时光|岁月|付出|回报|脚步|步伐|前进|沉淀|只争朝夕|披荆斩棘|乘风破浪|长风破浪|桃李|园丁|陪伴|守护|同行|自信|乐观|积极)/;
+      const goodT = (t, maxLen) => {
+        const x = cleanT(t);
+        if (x.length < 8 || x.length > (maxLen || 58)) return '';
+        if (!/[\u4e00-\u9fff]/.test(x) || /[<>]|https?:\/\//i.test(x)) return '';
+        if (BAD.test(x)) return '';
+        return x;
+      };
+      const fetchJ = async (url, ms) => {
+        const ac = new AbortController();
+        const tm = setTimeout(() => { try { ac.abort(); } catch (e) {} }, ms);
+        try {
+          const r = await fetch(url, { headers: { 'user-agent': 'DSH-MyWorkbench/1.0', accept: 'application/json' }, signal: ac.signal });
+          if (!r || !r.ok) return null;
+          return await r.json();
+        } catch (e) { return null; }
+        finally { clearTimeout(tm); }
+      };
+      const ts = Date.now();
+      const pad2d = (n) => String(n).padStart(2, '0');
+      const dayKey = (dt) => dt.getFullYear() + '-' + pad2d(dt.getMonth() + 1) + '-' + pad2d(dt.getDate());
+      const dayKeys = [];
+      for (let k = 0; k < 3; k++) { const dd = new Date(Date.now() - k * 86400000); dayKeys.push(dayKey(dd)); }
+      const jobs = [
+        fetchJ('https://uapis.cn/api/v1/saying/random?tag=' + encodeURIComponent('励志') + '&_=' + ts + 'a' + Math.floor(Math.random() * 999), 2600),
+        fetchJ('https://uapis.cn/api/v1/saying/random?tag=' + encodeURIComponent('成长') + '&_=' + ts + 'b' + Math.floor(Math.random() * 999), 2600),
+        fetchJ('https://v1.hitokoto.cn/?c=k&c=d&c=i&encode=json&_=' + ts + 'a' + Math.floor(Math.random() * 999), 2400),
+      ];
+      for (const dk of dayKeys) jobs.push(fetchJ('https://open.iciba.com/dsapi/?date=' + dk + '&_=' + ts, 2400));
+      const fetched = await Promise.all(jobs);
+      const [u1, u2, h1] = fetched;
+      const ics = fetched.slice(3);
+      const cands = [];
+      const addC = (text, source, from, maxLen, allowWarm) => {
+        const x = goodT(text, maxLen);
+        if (!x) return;
+        const warm = allowWarm && /(暖|温柔|陪伴|守护|亲手|微笑|幸福|清晨|阳光|花开|星|海|山|光|希望|善良|美好|热爱)/.test(x);
+        if (!(POS.test(x) || warm)) return;
+        if (!cands.some((c) => c.text === x)) cands.push({ text: x, source, from: from || '' });
+      };
+      if (u1 && u1.content) addC(u1.content, 'UAPI 一言 · 励志', cleanT(u1.author || u1.source || ''));
+      if (u2 && u2.content) addC(u2.content, 'UAPI 一言 · 成长', cleanT(u2.author || u2.source || ''));
+      if (h1 && h1.hitokoto) addC(h1.hitokoto, '一言 · ' + (h1.type === 'k' ? '哲思' : h1.type === 'i' ? '诗词' : '文学'), cleanT(h1.from_who || h1.from || ''));
+      for (const ic of ics) { if (ic && ic.note) addC(ic.note, '金山词霸 · 每日一句', '', 50, true); }
+      const archived = (x) => archive.some((a) => a.text === x);
+      let pick = null;
+      const freshNew = cands.filter((c) => c.text !== exclude && !archived(c.text));
+      if (freshNew.length) pick = freshNew[Math.floor(Math.random() * freshNew.length)];
+      if (!pick && archive.length >= 2) {
+        const freshOld = cands.filter((c) => c.text !== exclude && archived(c.text));
+        if (freshOld.length) pick = freshOld[Math.floor(Math.random() * freshOld.length)];
+      }
+      if (!pick && archive.length >= 2) {
+        const pool = archive.filter((a) => a.text !== exclude);
+        if (pool.length) { const a = pool[Math.floor(Math.random() * pool.length)]; json(res, 200, { ok: true, text: a.text, source: a.source || '往期收录', from: a.from || '', mode: 'archive', at: nowIso(), count: archive.length }); return; }
+      }
+      if (!pick) { json(res, 200, { ok: false, mode: 'offline', at: nowIso(), count: archive.length }); return; }
+      const wasArchived = archived(pick.text);
+      if (!wasArchived) {
+        archive.push({ text: pick.text, source: pick.source, from: pick.from || '', at: nowIso() });
+        archive = archive.slice(-400);
+        try { writeFileSync(ARCHIVE, JSON.stringify(archive, null, 1), 'utf8'); } catch (e) { /* 收录失败不影响返回 */ }
+      }
+      json(res, 200, { ok: true, text: pick.text, source: pick.source, from: pick.from || '', mode: wasArchived ? 'archive' : 'online', at: nowIso(), count: archive.length });
+    });
+
+    /* 天气：先用本机缓存，30 分钟过期；自动按 IP 定位 */
+    add('/my-workbench/api/weather', ['GET'], async (req, res) => {
+      const { data } = readData(root());
+      const cache = (data.settings && data.settings.weather) || {};
+      let force = false;
+      try {
+        const u0 = new URL(String(req.url || '/'), 'http://127.0.0.1');
+        force = u0.searchParams.get('refresh') === '1';
+      } catch { /* 忽略 */ }
+      const fresh = !force && cache.payload && cache.payload.v === 2 && (Date.now() - Number(cache.at || 0) < 10 * 60 * 1000);
+      if (fresh) { json(res, 200, { ok: true, cached: true, ...cache.payload }); return; }
+      try {
+        const place = (data.settings.weather && data.settings.weather.place) || null;
+        let lat = place && place.lat, lon = place && place.lon, city = place && place.name ? place.name : (cache.city || '');
+        if (!lat || !lon) {
+          const loc = await (await fetch('https://ipwho.is/', { headers: { 'user-agent': 'DSH-MyWorkbench' } })).json();
+          if (loc && loc.success !== false && loc.latitude) { lat = loc.latitude; lon = loc.longitude; city = loc.city || ''; }
+        }
+        if (!lat || !lon) { json(res, 200, { ok: false, reason: '定位失败' }); return; }
+        const u = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat + '&longitude=' + lon
+          + '&current=temperature_2m,weather_code,relative_humidity_2m,wind_speed_10m,wind_direction_10m,apparent_temperature,precipitation,cloud_cover,pressure_msl'
+          + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,sunrise,sunset'
+          + '&hourly=temperature_2m,weather_code,precipitation_probability,uv_index'
+          + '&timezone=auto&forecast_days=2';
+        const w = await (await fetch(u, { headers: { 'user-agent': 'DSH-MyWorkbench' } })).json();
+        if (!w || !w.current) { json(res, 200, { ok: false, reason: '取天气失败' }); return; }
+        const code = Number(w.current.weather_code);
+        const txt = wmoText(code);
+        const d0 = (w.daily || {});
+        const hh = (w.hourly || {});
+        const hTimes = Array.isArray(hh.time) ? hh.time : [];
+        let hi = 0;
+        try {
+          const nn = new Date();
+          const pad2w = (x) => String(x).padStart(2, '0');
+          const keyW = String((w.current && w.current.time) || '').slice(0, 13) || (nn.getFullYear() + '-' + pad2w(nn.getMonth() + 1) + '-' + pad2w(nn.getDate()) + 'T' + pad2w(nn.getHours()));
+          const kk = hTimes.findIndex((t) => String(t).slice(0, 13) >= keyW);
+          if (kk >= 0) hi = kk;
+        } catch (e) { /* 忽略 */ }
+        const hourly = [];
+        for (let k = hi; k < Math.min(hTimes.length, hi + 4); k++) {
+          hourly.push({
+            time: String(hTimes[k]).slice(11, 16),
+            temp: (hh.temperature_2m || [])[k],
+            text: wmoText(Number((hh.weather_code || [])[k])),
+            pop: (hh.precipitation_probability || [])[k],
+          });
+        }
+        const uvArr = Array.isArray(hh.uv_index) ? hh.uv_index : [];
+        const uvNow = uvArr.length ? uvArr[Math.min(hi, uvArr.length - 1)] : null;
+        const payload = {
+          v: 2,
+          hourly,
+          ok: true, lat, lon, city,
+          current: {
+            temp: w.current.temperature_2m, code, text: txt, humidity: w.current.relative_humidity_2m, wind: w.current.wind_speed_10m,
+            feelsLike: w.current.apparent_temperature, windDir: w.current.wind_direction_10m, precipitation: w.current.precipitation,
+            cloud: w.current.cloud_cover, pressure: w.current.pressure_msl, uv: uvNow,
+          },
+          today: {
+            max: (d0.temperature_2m_max || [])[0], min: (d0.temperature_2m_min || [])[0], pop: (d0.precipitation_probability_max || [])[0],
+            text: wmoText(Number((d0.weather_code || [])[0])), uvMax: (d0.uv_index_max || [])[0], sunrise: (d0.sunrise || [])[0], sunset: (d0.sunset || [])[0],
+          },
+          tomorrow: {
+            max: (d0.temperature_2m_max || [])[1], min: (d0.temperature_2m_min || [])[1], pop: (d0.precipitation_probability_max || [])[1],
+            text: wmoText(Number((d0.weather_code || [])[1])), uvMax: (d0.uv_index_max || [])[1],
+          },
+          advice: weatherAdvice(w.current.temperature_2m, code, Number((d0.precipitation_probability_max || [])[1]), Number((d0.temperature_2m_max || [])[1]), Number((d0.temperature_2m_min || [])[1])),
+          at: nowIso(),
+        };
+        data.settings.weather = { at: Date.now(), city, place: (data.settings.weather && data.settings.weather.place) || null, payload };
+        save(data);
+        json(res, 200, payload);
+      } catch (e) {
+        json(res, 200, { ok: false, reason: '连不上天气服务：' + String((e && e.message) || e) });
+      }
+    });
+
+    /* 手动设置城市（定位不准时用） */
+    add('/my-workbench/api/weather/place', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const name = String(b.name || '').trim();
+      const { data } = readData(root());
+      if (!name) {
+        data.settings.weather.place = null;
+        data.settings.weather.at = 0;
+        save(data);
+        json(res, 200, { ok: true, place: null });
+        return;
+      }
+      try {
+        const g = await (await fetch('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(name) + '&count=8&language=zh&format=json', {
+          headers: { 'user-agent': 'DSH-MyWorkbench' },
+        })).json();
+        const list = (g && g.results) || [];
+        /* 同名乡镇很多，取人口最多的那个（通常是地级市/县） */
+        const hit = list.slice().sort((a, b) => (Number(b.population) || 0) - (Number(a.population) || 0))[0];
+        if (!hit) { json(res, 200, { ok: false, reason: '找不到这个城市' }); return; }
+        data.settings.weather.place = {
+          name: String(hit.name || name),
+          lat: hit.latitude,
+          lon: hit.longitude,
+          admin1: String(hit.admin1 || ''),
+        };
+        data.settings.weather.at = 0;
+        save(data);
+        json(res, 200, { ok: true, place: data.settings.weather.place });
+      } catch (e) {
+        json(res, 200, { ok: false, reason: '查城市失败：' + String((e && e.message) || e) });
+      }
+    });
+
+    /* 课前提醒设置 / 测试 */
+    add('/my-workbench/api/reminder/save', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      /* 提醒到几号（YYYY-MM-DD，含当天）：没传/不合法则默认到本月最后一天 */
+      const nowD = new Date();
+      const pad2r = (x) => String(x).padStart(2, '0');
+      const monthEnd = nowD.getFullYear() + '-' + pad2r(nowD.getMonth() + 1) + '-' + pad2r(new Date(nowD.getFullYear(), nowD.getMonth() + 1, 0).getDate());
+      let until = String(b.remindUntil || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(until)) until = monthEnd;
+      const planAt = nowIso();
+      const memoTime0 = String(b.memoTime || '20:00').trim();
+      const memoTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(memoTime0) ? memoTime0 : '20:00';
+      const prevRem = data.settings.reminder || {};
+      const prevEmail = prevRem.email || {};
+      const allowedChannels = ['system', 'serverchan', 'pushplus', 'email', 'webhook'];
+      const nextChannel = allowedChannels.indexOf(String(b.channel || 'system')) >= 0 ? String(b.channel || 'system') : 'system';
+      /* 浏览器不回显已保存的密钥：留空 = 保留同一渠道下已加密保存的旧值；换渠道未填新值则清掉旧渠道凭据；切回系统通知等渠道会清除不适用凭据。 */
+      const inputToken = String(b.token || '').trim();
+      const nextToken = (nextChannel === 'serverchan' || nextChannel === 'pushplus') ? (inputToken || (prevRem.channel === nextChannel ? String(prevRem.token || '') : '')) : '';
+      const inputWebhook = String(b.webhook || '').trim();
+      const nextWebhook = nextChannel === 'webhook' ? (inputWebhook || (prevRem.channel === 'webhook' ? String(prevRem.webhook || '') : '')) : '';
+      const inputPass = String((b.email && b.email.pass) || '');
+      const nextPass = nextChannel === 'email' ? (inputPass || (prevRem.channel === 'email' ? String(prevEmail.pass || '') : '')) : '';
+      data.settings.reminder = {
+        enabled: !!b.enabled,
+        morningBrief: b.morningBrief !== false,
+        advance: Math.min(120, Math.max(0, Number(b.advance) || 0)),
+        channel: nextChannel,
+        webhook: nextWebhook,
+        token: nextToken,
+        email: {
+          host: String((b.email && b.email.host) || 'smtp.qq.com'),
+          port: Number((b.email && b.email.port) || 465),
+          user: String((b.email && b.email.user) || ''),
+          pass: nextPass,
+          to: String((b.email && b.email.to) || ''),
+        },
+        remindUntil: until,
+        planAt,
+        asked: true,
+        memoEnabled: !!b.memoEnabled,
+        memoTime,
+        lastMemoReminder: '',
+      };
+      /* 每次保存都以最新设置为准：清掉旧的发送记录与今早报标记，之前的提醒安排作废 */
+      data.settings.lastMorningBrief = '';
+      data.settings.reminderPlanAt = planAt;
+      save(data);
+      try { sentToday.clear(); } catch { /* 忽略 */ }
+      /* 双向对接：工作台提醒设置即课程表提醒设置 */
+      try {
+        const ctF = join(root(), 'teaching', 'course-table', 'data.json');
+        if (existsSync(ctF)) {
+          const ct = wbReadVaultJson(ctF, root(), 'course');
+          if (!ct) throw new Error('课程表数据不可读');
+          ct.reminder = {
+            ...(ct.reminder || {}),
+            desktop: !!data.settings.reminder.enabled,
+            /* 只有“课前提醒”真正开启才把微信通道记为开启；备忘提醒单独开启时不能反向把课前提醒打开 */
+            wechat: !!(data.settings.reminder.enabled && data.settings.reminder.channel === 'serverchan'),
+            defaultMinutes: data.settings.reminder.advance || 10,
+            /* 课程表侧只在工作台选中的渠道就是 Server酱时保留 SendKey，其他渠道不能沿用旧密钥把渠道改回去 */
+            sctKey: data.settings.reminder.channel === 'serverchan' ? String(data.settings.reminder.token || '') : '',
+          };
+          wbWriteVaultJson(ctF, ct, root(), 'course');
+        }
+      } catch { /* 忽略 */ }
+      json(res, 200, { ok: true, reminder: redactReminderForClient(data.settings.reminder) });
+    });
+
+    add('/my-workbench/api/reminder/test', ['POST'], async (req, res) => {
+      try {
+        const { data } = readData(root());
+        const r = data.settings.reminder || {};
+        const now = new Date();
+        const mins = now.getHours() * 60 + now.getMinutes();
+        /* 用“今日课程”卡片里的真实下一节课和“教学备忘”卡片里的真实未完成事项，生成与正式提醒同格式的测试预览 */
+        const info = reminderInfoFor(root(), data) || { todayList: [] };
+        const nextCourse = (info.todayList || []).map((c) => {
+          const mm = /^(\d{1,2}):(\d{2})$/.exec(String(c.start || ''));
+          return { ...c, startMin: mm ? Number(mm[1]) * 60 + Number(mm[2]) : -1 };
+        }).filter((c) => c.startMin > mins).sort((a, b) => a.startMin - b.startMin)[0] || null;
+        const memoLine = memoReminderLine(data);
+        const lead = Math.max(0, Number(r.advance || 10));
+        const lines = [];
+        if (r.enabled && nextCourse) {
+          lines.push('【测试预览】' + courseReminderText(nextCourse, lead, !!r.memoEnabled, data));
+        } else if (r.enabled) {
+          lines.push('【测试】今天没有待上的课程。');
+          if (r.memoEnabled && memoLine) lines.push(memoLine);
+        } else if (r.memoEnabled) {
+          lines.push('【教学备忘提醒】（测试）');
+          lines.push(memoLine || '备忘录：暂无未完成事项');
+        } else {
+          lines.push('这是一条提醒通道测试。当前没有开启课前提醒或教学备忘提醒。');
+        }
+        const sent = await sendReminder(lines.join(String.fromCharCode(10)), '提醒测试');
+        json(res, 200, sent);
+      } catch (e) { json(res, 200, { ok: false, err: String((e && e.message) || e).slice(0, 180) }); }
+    });
+
+    /* 错题重组：按本班错题库生成一份重做卷 */
+    add('/my-workbench/api/analysis/retest', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const scope = String(b.scope || 'grade') === 'class' ? 'class' : 'grade';
+        const all = data.errorBank || [];
+        let cls = null;
+        if (scope === 'class') {
+          cls = (data.classes || []).find((c) => c.id === b.classId || c.name === b.classId) || null;
+          if (!cls) { json(res, 200, { ok: false, reason: '请选择班级' }); return; }
+        }
+        const pool = all.filter((x) => scope === 'grade' || x.classId === cls.id || x.className === cls.name);
+        const avail = Array.from(new Set(pool.map((x) => String(x.examName || '')).filter(Boolean)));
+        const want = Array.isArray(b.examNames) ? b.examNames.map(String).filter(Boolean) : [];
+        const picked = want.filter((n) => avail.indexOf(n) >= 0);
+        if (!picked.length) { json(res, 200, { ok: false, reason: '请至少勾选一场考试' }); return; }
+        /* 每场考试：同班同题号只保留最新一份 */
+        const shortName = (nm) => {
+          let s0 = String(nm || '').trim();
+          s0 = s0.replace(/^20\d{2}[.\-]?\d{1,2}[.\-]?\d{1,2}/, '').replace(/^20\d{6,8}/, '');
+          s0 = s0.replace(/[七八九]年级/, '').replace(/原始分报告/g, '').replace(/考试$/, '').trim();
+          return s0 || '考试';
+        };
+        const exams = picked.map((examName, ei) => {
+          const byNo = new Map();
+          for (const x of pool.filter((y) => String(y.examName || '') === examName)) {
+            if (scope === 'grade' && cls) { /* grade: 跨班都保留（理论上同 exam 同名） */ }
+            const k = String(x.classId || x.className || '') + '|' + String(x.no);
+            const prev = byNo.get(k);
+            if (!prev || String(x.createdAt || '') >= String(prev.createdAt || '')) byNo.set(k, x);
+          }
+          const items = Array.from(byNo.values()).map((x) => ({
+            no: String(x.no || ''), type: String(x.type || ''), score: Number(x.score) || 0,
+            topic: String(x.topic || ''), image: String(x.image || ''), dir: String(x.dir || ''), examName,
+          }));
+          return { examName, short: shortName(examName), items };
+        });
+        const label = scope === 'grade' ? '年级' : (cls.name || '班级');
+        const now = new Date();
+        const pad2 = (n) => String(n).padStart(2, '0');
+        const stamp = now.getFullYear() + pad2(now.getMonth() + 1) + pad2(now.getDate()) + '-' + pad2(now.getHours()) + pad2(now.getMinutes());
+        const shortList = exams.map((e) => e.short);
+        const totalScore0 = exams.reduce((sum, e) => sum + e.items.reduce((s1, it) => s1 + (Number(it.score) || 0), 0), 0);
+        const timeMinutes = totalScore0 > 170 ? 120 : 90;
+        const baseName = ('错题重组卷-' + label + '-' + shortList.join('+')).replace(/[\\/:*?"<>|\s]/g, '');
+        const baseDir = join(root(), 'teaching', 'my-workbench', 'retest');
+        const work = join(baseDir, baseName + '-' + stamp);
+        mkdirSync(work, { recursive: true });
+        const outDocx = join(work, baseName + '-' + stamp + '.docx');
+        const outPdf = join(work, baseName + '-' + stamp + '.pdf');
+        const specPath = join(work, 'spec.json');
+        const spec = {
+          title: '九年级数学错题重组卷',
+          subtitle: '（' + shortList.join(' · ') + ' 错题重组）',
+          timeMinutes,
+          scopeLabel: label,
+          out: outDocx,
+          exams,
+        };
+        writeFileSync(specPath, JSON.stringify(spec), 'utf8');
+        const rp = runPy([join(WB_PLUGIN_DIR, 'build_retest_paper.py'), specPath], work);
+        if (!rp.ok || !existsSync(outDocx)) {
+          json(res, 200, { ok: false, reason: '生成失败：' + String((rp && rp.out) || '').slice(-160) });
+          return;
+        }
+        let info = {};
+        try { info = JSON.parse(readFileSync(join(work, 'paper_info.json'), 'utf8')); } catch { info = {}; }
+        /* 同时导出 PDF（WPS Writer COM；失败也不影响 Word 交付） */
+        try {
+          execFileSync('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(WB_PLUGIN_DIR, 'docx_to_pdf.ps1'), outDocx, outPdf], { stdio: 'ignore', timeout: 120000 });
+        } catch { /* 忽略 */ }
+        const paper = {
+          id: 'rt_' + Date.now(),
+          name: basename(outDocx),
+          path: outDocx,
+          pdfPath: existsSync(outPdf) ? outPdf : '',
+          pdfName: existsSync(outPdf) ? basename(outPdf) : '',
+          scope, classId: cls ? cls.id : '', className: cls ? cls.name : '',
+          examNames: picked, count: info.count || 0, totalScore: info.totalScore || 0, pages: info.pages || 0,
+          at: nowIso(),
+        };
+        data.retestPapers = [paper, ...(data.retestPapers || [])].slice(0, 30);
+        save(data);
+        try { recordDeliverable(root(), { name: paper.name, path: paper.path, kind: 'docx', source: '错题重组' }); } catch { /* 忽略 */ }
+        json(res, 200, { ok: true, paper });
+      } catch (e) {
+        json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 200) });
+      }
+    });
+
+    /* 删除一份错题重组卷（连同 Word/PDF 文件） */
+    add('/my-workbench/api/retest/delete', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const id = String(b.id || '');
+        const { data } = readData(root());
+        const it = (data.retestPapers || []).find((x) => x.id === id) || null;
+        if (!it) { json(res, 200, { ok: false, reason: '记录不存在' }); return; }
+        data.retestPapers = (data.retestPapers || []).filter((x) => x.id !== id);
+        data.deliverables = (data.deliverables || []).filter((x) => x.path !== it.path);
+        save(data);
+        try {
+          const root0 = root();
+          const teaching = join(root0, 'teaching');
+          for (const p0 of [it.path, it.pdfPath]) {
+            if (!p0) continue;
+            const fp = resolve(String(p0));
+            if (wbIsInside(teaching, fp) && existsSync(fp)) rmSync(fp, { force: true });
+          }
+          const d0 = it.path ? dirname(resolve(String(it.path))) : '';
+          if (d0 && wbIsInside(join(teaching, 'my-workbench', 'retest'), d0) && existsSync(d0)) { try { rmSync(d0, { recursive: true, force: true }); } catch { /* 忽略 */ } }
+        } catch { /* 忽略 */ }
+        json(res, 200, { ok: true });
+      } catch (e) {
+        json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) });
+      }
+    });
+
+    /* 内置教师头像（用户提供的 zip → 320px WebP）。只读白名单，不读取任意文件。 */
+    add('/my-workbench/api/avatar/builtin', ['GET'], (req, res) => {
+      try {
+        const u = new URL(String(req.url || '/'), 'http://127.0.0.1');
+        const id = String(u.searchParams.get('id') || '');
+        const meta = TEACHER_AVATAR_BY_ID[id];
+        if (!meta) { json(res, 404, { ok: false, reason: '头像不存在' }); return; }
+        const fp = join(WB_AVATAR_DIR, meta.file);
+        if (!existsSync(fp)) { json(res, 404, { ok: false, reason: '头像素材缺失' }); return; }
+        const buf = readFileSync(fp);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'image/webp');
+        res.setHeader('Content-Length', String(buf.length));
+        res.setHeader('Cache-Control', 'private, max-age=86400');
+        res.end(buf);
+      } catch (e) { json(res, 500, { ok: false, reason: String((e && e.message) || e).slice(0, 120) }); }
+    });
+
+    /* 用户资料 */
+    add('/my-workbench/api/profile/save', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const p = data.settings.profile || {};
+      const nextSubject = String(b.subject || p.subject || '').trim();
+      data.settings.profile = {
+        name: String(b.name || p.name || '').trim(),
+        grade: String(b.grade || p.grade || '').trim(),
+        subject: nextSubject,
+        textbook: String(b.textbook || p.textbook || '').trim(),
+        avatar: normalizeAvatar(b.avatar || p.avatar || '', nextSubject),
+        school: String(b.school != null ? b.school : (p.school || '')).trim(),
+        classes: Array.isArray(b.classes) ? b.classes.map((x) => String(x)).filter(Boolean) : (p.classes || []),
+        done: b.done === false ? false : true,
+        updatedAt: nowIso(),
+      };
+      save(data);
+      json(res, 200, { ok: true, profile: data.settings.profile });
+    });
+
+    /* 教材版本：先试教育部官网用书目录，取不到就列常用版本 */
+    add('/my-workbench/api/textbooks', ['GET', 'POST'], async (req, res) => {
+      const url = new URL(String(req.url || '/'), 'http://127.0.0.1');
+      let subject = String(url.searchParams.get('subject') || '数学');
+      let grade = String(url.searchParams.get('grade') || '九年级');
+      if (String(req.method || 'GET').toUpperCase() === 'POST') {
+        const body = await readJson(req).catch(() => ({}));
+        subject = String(body.subject || subject);
+        grade = String(body.grade || grade);
+      }
+      if (textbookCache.payload && Date.now() - textbookCache.at < 10 * 60 * 1000) {
+        json(res, 200, { ok: true, ...textbookCache.payload });
+        return;
+      }
+      const builtin = [
+        '人教版', '北师大版', '沪科版', '华东师大版', '苏科版', '浙教版',
+        '湘教版', '冀教版', '青岛版', '北京版', '鲁教版', '沪教版',
+      ];
+      const map = [
+        ['人民教育出版社', '人教版'], ['北京师范大学出版社', '北师大版'],
+        ['上海科学技术出版社', '沪科版'], ['华东师范大学出版社', '华东师大版'],
+        ['江苏凤凰科学技术出版社', '苏科版'], ['浙江教育出版社', '浙教版'],
+        ['湖南教育出版社', '湘教版'], ['河北教育出版社', '冀教版'],
+        ['青岛出版社', '青岛版'], ['北京出版社', '北京版'],
+        ['山东教育出版社', '鲁教版'], ['上海教育出版社', '沪教版'],
+      ];
+      let versions = [];
+      let source = 'builtin';
+      let note = '教育部官网目录页没取到（多为 PDF / 需要翻页），先按常用版本列出。';
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 2500);
+        const r = await fetch('http://www.moe.gov.cn/jyb_sjzl/sjzl_zcfg/zcfg_jyxzfg/', { signal: ctrl.signal, headers: { 'user-agent': 'Mozilla/5.0 DSH-MyWorkbench' } });
+        clearTimeout(t);
+        const html = r.ok ? await r.text() : '';
+        const hit = [];
+        for (const [pub, ver] of map) if (html.indexOf(pub) >= 0) hit.push(ver);
+        if (hit.length) { versions = Array.from(new Set(hit)); source = 'moe'; note = '来自教育部官网公开目录页。'; }
+      } catch { /* 取不到就退化 */ }
+      if (!versions.length) versions = builtin;
+      const payload = { subject, grade, versions, source, note, checkedAt: nowIso() };
+      textbookCache = { at: Date.now(), payload };
+      json(res, 200, { ok: true, ...payload });
+    });
+
+    /* 课程表（每周模板） */
+    
+
+    /* 解析 Excel / CSV 课表：当场出结果，不经过 AI */
+
+    /* 导入课程表：收图 → 交 AI 识别 → AI 调 wb_save_timetable */
+
+    /* 名单识别：图片 / Excel / CSV → 学生姓名数组 */
+    add('/my-workbench/api/classes/roster/parse', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const files = Array.isArray(b.files) ? b.files : [];
+      const workDir = join(root(), 'teaching', 'my-workbench', 'roster', 'p-' + Date.now());
+      mkdirSync(workDir, { recursive: true });
+      const names = [];
+      const warnings = [];
+      for (const f of files) {
+        const p = String((f && f.path) || '');
+        const nm = String((f && f.name) || (p ? basename(p) : '文件'));
+        if (!p || !existsSync(p)) { warnings.push(nm + '：文件不在了'); continue; }
+        const ext = extname(p).toLowerCase();
+        try {
+          if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp' || ext === '.bmp') {
+            const o = ocrImage(p, workDir);
+            if (!o) { warnings.push(nm + '：图上看不清文字'); continue; }
+            names.push(...namesFromOcr(o));
+          } else if (ext === '.csv' || ext === '.tsv' || ext === '.txt') {
+            const buf = readFileSync(p);
+            let txt = buf.toString('utf8');
+            if (txt.indexOf(String.fromCharCode(0xFFFD)) >= 0) { try { txt = new TextDecoder('gbk').decode(buf); } catch { /* 保持 */ } }
+            names.push(...namesFromText(txt));
+          } else if (ext === '.xlsx' || ext === '.xls' || ext === '.xlsm') {
+            const j = workbookToJson(p, workDir);
+            if (!j) {
+              const buf = readFileSync(p);
+              let txt = buf.toString('utf8');
+              if (txt.indexOf(String.fromCharCode(0xFFFD)) >= 0) { try { txt = new TextDecoder('gbk').decode(buf); } catch { /* 保持 */ } }
+              names.push(...namesFromText(txt));
+            } else {
+              const flat = [];
+              for (const s of j.sheets || []) for (const r2 of s.rows || []) flat.push((r2 || []).join(' '));
+              names.push(...namesFromText(flat.join(String.fromCharCode(10))));
+            }
+          } else {
+            warnings.push(nm + '：这种格式读不了名单');
+          }
+        } catch (e) { warnings.push(nm + '：' + String((e && e.message) || e)); }
+      }
+      const uniq = Array.from(new Set(names));
+      json(res, 200, { ok: uniq.length > 0, names: uniq, count: uniq.length, warnings });
+    });
+
+    /* 课程 */
+    add('/my-workbench/api/courses/save', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cls = data.classes.find((c) => c.id === b.classId);
+      const rec = {
+        id: String(b.id || newId('l_')),
+        date: todayStr(b.date),
+        start: String(b.start || ''),
+        end: String(b.end || ''),
+        classId: cls ? cls.id : String(b.classId || ''),
+        className: cls ? cls.name : String(b.className || ''),
+        subject: String(b.subject || '数学'),
+        note: String(b.note || ''),
+      };
+      const i = data.courses.findIndex((c) => c.id === rec.id);
+      if (i >= 0) data.courses[i] = rec; else data.courses.push(rec);
+      save(data);
+      json(res, 200, { ok: true, course: rec });
+    });
+
+    add('/my-workbench/api/courses/delete', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const n = data.courses.length;
+      data.courses = data.courses.filter((c) => c.id !== b.id);
+      save(data);
+      json(res, 200, { ok: data.courses.length < n });
+    });
+
+    /* 考试 */
+    add('/my-workbench/api/exams/save', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cls = data.classes.find((c) => c.id === b.classId) || data.classes.find((c) => c.name === b.className);
+      const ex = {
+        id: String(b.id || newId('e_')),
+        classId: cls ? cls.id : '',
+        className: cls ? cls.name : String(b.className || ''),
+        name: String(b.name || '未命名考试'),
+        date: todayStr(b.date),
+        subject: String(b.subject || '数学'),
+        full: Number(b.full) || 150,
+        source: String(b.source || 'manual'),
+        students: (Array.isArray(b.students) ? b.students : []).map((s) => ({
+          name: String((s && s.name) || '').trim(),
+          no: String((s && s.no) || ''),
+          score: Number((s && s.score) || 0),
+        })).filter((s) => s.name),
+        createdAt: nowIso(),
+      };
+      const i = data.exams.findIndex((e) => e.id === ex.id);
+      if (i >= 0) data.exams[i] = ex; else data.exams.push(ex);
+      /* 导入成绩时自动补齐班级名单 */
+      if (cls && ex.students.length) {
+        const have = new Set(cls.students.map((s) => String(s).trim()));
+        for (const s of ex.students) if (!have.has(s.name)) { cls.students.push(s.name); have.add(s.name); }
+      }
+      save(data);
+      json(res, 200, { ok: true, exam: { ...ex, stats: examStats(ex) } });
+    });
+
+    add('/my-workbench/api/exams/delete', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      data.exams = data.exams.filter((e) => e.id !== b.id);
+      data.errorBank = data.errorBank.filter((x) => x.examId !== b.id);
+      save(data);
+      json(res, 200, { ok: true });
+    });
+
+    /* 错题库 */
+    add('/my-workbench/api/bank/save', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cls = data.classes.find((c) => c.id === b.classId) || data.classes.find((c) => c.name === b.className);
+      const items = Array.isArray(b.items) ? b.items : [];
+      let added = 0;
+      for (const it of items) {
+        const rec = {
+          id: newId('b_'),
+          classId: cls ? cls.id : '',
+          examId: String(b.examId || ''),
+          examName: String(b.examName || ''),
+          no: String(it.no || ''),
+          type: String(it.type || ''),
+          topic: String(it.topic || ''),
+          score: Number(it.score) || 0,
+          rate: Number(it.rate) || 0,
+          avg: Number(it.avg) || 0,
+          zeroCount: Number(it.zeroCount) || 0,
+          file: String(it.file || ''),
+          createdAt: nowIso(),
+        };
+        const dup = data.errorBank.findIndex((x) => x.classId === rec.classId && x.examName === rec.examName && x.no === rec.no);
+        if (dup >= 0) data.errorBank[dup] = rec; else data.errorBank.push(rec);
+        added++;
+      }
+      save(data);
+      json(res, 200, { ok: true, added, total: data.errorBank.length });
+    });
+
+    /* 错题库裁图：按错题记录 id 返回该题原卷裁图（小卡片/大图展示）。
+       优先“单题裁图”（crops/q<题号>.png 或 题目/第X题.png），其次才用合并裁图；旧记录缺 image/dir 时从卡片位置反推。 */
+    add('/my-workbench/api/bank/image', ['GET'], async (req, res) => {
+      try {
+        const u = new URL(req.url, 'http://local');
+        const id = u.searchParams.get('id') || '';
+        const { data } = readData(root());
+        const b0 = (data.errorBank || []).find((x) => String(x.id || '') === id) || null;
+        if (!b0) { res.statusCode = 404; res.end('no record'); return; }
+        const noS = String(b0.no || '');
+        const dirsToTry = [];
+        if (b0.dir) dirsToTry.push(String(b0.dir));
+        let cardDir = '';
+        const cardPngs = [];
+        const cropSingles = [];
+        const mergedCands = [];
+        if (b0.file) {
+          cardDir = dirname(String(b0.file));
+          dirsToTry.push(dirname(dirname(dirname(cardDir))));
+          cardPngs.push(join(cardDir, '第' + noS + '题.png'));
+          try {
+            const cj = JSON.parse(readFileSync(String(b0.file), 'utf8'));
+            const rel = String(cj.image || cj.png || '');
+            if (rel && rel.indexOf('-') < 0) cardPngs.push(join(cardDir, rel));
+          } catch { /* 忽略 */ }
+        }
+        for (const d0 of dirsToTry) {
+          const cdir = join(d0, 'crops');
+          cropSingles.push(join(cdir, 'q' + noS + '.png'));
+          try {
+            for (const f of readdirSync(cdir)) {
+              if (!/^q.*\.png$/i.test(f)) continue;
+              const k0 = f.replace(/^q/, '').replace(/\.png$/i, '');
+              if (k0.indexOf('-') > 0) { const ab = k0.split('-'); if (Number(noS) >= Number(ab[0]) && Number(noS) <= Number(ab[1])) { mergedCands.push(join(cdir, f)); break; } }
+            }
+          } catch { /* 忽略 */ }
+        }
+        const cands = [];
+        /* 顺序：合并裁图（11-14 用 q11-14.png）→ 记录里保存的裁图（成绩分析出的 crop）→ 单题 crop → 题目目录图 */
+        for (const x of mergedCands) cands.push(x);
+        if (b0.image) cands.push(String(b0.image));
+        for (const x of cropSingles) cands.push(x);
+        for (const x of cardPngs) cands.push(x);
+        const img = cands.find((x) => x && existsSync(x)) || '';
+        if (!img) { res.statusCode = 404; res.end('no image'); return; }
+        const ext = (img.split('.').pop() || 'png').toLowerCase();
+        const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' }[ext] || 'application/octet-stream';
+        res.statusCode = 200;
+        res.setHeader('Content-Type', mime);
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(readFileSync(img));
+      } catch (e) { res.statusCode = 500; res.end(String((e && e.message) || e)); }
+    });
+
+    add('/my-workbench/api/bank/delete', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      data.errorBank = data.errorBank.filter((x) => x.id !== b.id);
+      save(data);
+      json(res, 200, { ok: true });
+    });
+
+    /* 上传：base64 存盘 */
+    add('/my-workbench/api/upload', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const kind0 = String(b.kind || 'other');
+      const kind = /^[a-zA-Z0-9_-]{1,24}$/.test(kind0) ? kind0 : 'other';
+      const aid0 = String(b.analysisId || todayStr());
+      /* analysisId 只能是单段目录名，不能带 ../、盘符或分隔符 */
+      const aid = /^[a-zA-Z0-9_-]{1,64}$/.test(aid0) ? aid0 : todayStr();
+      const fname = String(b.name || 'file').replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '_').slice(0, 120);
+      const b64 = String(b.data || '');
+      if (!b64) { json(res, 400, { ok: false, reason: '没有文件内容' }); return; }
+      if (b64.length > 90 * 1024 * 1024) { json(res, 413, { ok: false, reason: '单个文件太大' }); return; }
+      const buf = Buffer.from(b64.replace(/^data:[^;]+;base64,/, ''), 'base64');
+      const dir = join(uploadsDir(root()), aid);
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, kind + '-' + fname);
+      writeFileSync(file, buf);
+      if (/\.zip$/i.test(fname)) {
+        const outDir = join(dir, kind + '-' + fname.replace(/\.zip$/i, ''));
+        try {
+          execFileSync('powershell.exe', ['-NoProfile', '-Command',
+            "Expand-Archive -LiteralPath '" + file.replace(/'/g, "''") + "' -DestinationPath '" + outDir.replace(/'/g, "''") + "' -Force"], { stdio: 'ignore', timeout: 120000 });
+          const files = [];
+          const walk = (d0, depth) => {
+            if (depth > 8) return;
+            let ns = [];
+            try { ns = readdirSync(d0); } catch { return; }
+            for (const n of ns) {
+              const full = join(d0, n);
+              let st = null;
+              try { st = statSync(full); } catch { continue; }
+              if (st && st.isDirectory()) walk(full, depth + 1);
+              else if (/\.(xlsx|xls|pdf|csv)$/i.test(n)) files.push(full);
+            }
+          };
+          walk(outDir, 0);
+          /* 顺手从压缩包里的四率表 / 成绩表读取任课教师 */
+          let teachers = 0;
+          try {
+            const { data } = readData(root());
+            for (const f2 of files) {
+              if (!/.(xlsx|xls|pdf)$/i.test(f2)) continue;
+              const isPdf = /.pdf$/i.test(f2);
+              const pyF = join(dir, isPdf ? 'fr_pdf.py' : 'fr.py');
+              writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY : FOURRATE_PY, 'utf8');
+              const outJ = join(dir, 'fr.json');
+              const rp = runPy([pyF, f2, outJ], dir);
+              if (!rp.ok || !existsSync(outJ)) continue;
+              let rows2 = [];
+              try { rows2 = JSON.parse(readFileSync(outJ, 'utf8')); } catch { continue; }
+              for (const r0 of rows2) {
+                const cls = (data.classes || []).find((c) => sameClass(c.name, r0.className));
+                if (cls && r0.teacher) { cls.teacher = String(r0.teacher).trim(); teachers++; }
+              }
+              if (teachers) break;
+            }
+            if (teachers) save(data);
+          } catch { /* 忽略 */ }
+          json(res, 200, { ok: true, path: file, kind, name: fname, size: buf.length, zipDir: outDir, files, count: files.length, teachers });
+          return;
+        } catch (e) {
+          json(res, 200, { ok: true, path: file, kind, name: fname, size: buf.length, zipError: String((e && e.message) || e) });
+          return;
+        }
+      }
+      json(res, 200, { ok: true, path: file, kind, name: fname, size: buf.length });
+    });
+
+    /* 清除进度：停掉与这次分析相关的进程，删目录与记录 */
+    add('/my-workbench/api/analysis/cancel', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const dir = String(b.dir || '');
+      const base = join(root(), 'teaching', 'my-workbench', 'analysis');
+      if (!dir || !wbIsInside(base, dir)) {
+        json(res, 200, { ok: false, reason: '目录不合法' }); return;
+      }
+      let killed = 0;
+      try {
+        const set0 = ANA_PROCS.get(dir);
+        if (set0) {
+          for (const pid of Array.from(set0)) { try { process.kill(pid); killed += 1; } catch { /* 已退出 */ } }
+          ANA_PROCS.delete(dir);
+        }
+      } catch { /* 忽略 */ }
+      try {
+        const ps = execFileSync('powershell', ['-NoProfile', '-Command',
+          "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -like '*" + dir.replace(/'/g, "''") + "*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }",
+        ], { encoding: 'utf8', timeout: 15000 });
+        killed = String(ps || '').split(/\s+/).filter(Boolean).length;
+      } catch { /* 没进程 */ }
+      try {
+        const { data } = readData(root());
+        const before = (data.analyses || []).length;
+        data.analyses = (data.analyses || []).filter((x) => x.dir !== dir);
+        save(data);
+        if (before === data.analyses.length) { /* 记录已不在 */ }
+      } catch { /* 忽略 */ }
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* 占用 */ }
+      json(res, 200, { ok: true, killed, removed: existsSync(dir) ? false : true });
+    });
+
+    /* 知识点映射：每场考试一份，题号 -> 考点 */
+    add('/my-workbench/api/analysis/topics', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const examName = String(b.examName || '').trim();
+      if (!examName) { json(res, 200, { ok: false, reason: '缺少考试名' }); return; }
+      const tp = join(root(), 'teaching', 'my-workbench', 'topics');
+      mkdirSync(tp, { recursive: true });
+      const file = join(tp, examName.replace(/[\\/:*?"<>|]/g, '_') + '.json');
+      if (b.text != null) {
+        const map = {};
+        for (const line of String(b.text).split(/\r?\n/)) {
+          const m = /^\s*([0-9]{1,2}(?:-[0-9]{1,2})?)\s*[:：]\s*(.+?)\s*$/.exec(line);
+          if (m) map[m[1]] = m[2];
+        }
+        writeFileSync(file, JSON.stringify(map, null, 1), 'utf8');
+        json(res, 200, { ok: true, count: Object.keys(map).length, file });
+        return;
+      }
+      let map = {};
+      try { map = JSON.parse(readFileSync(file, 'utf8')); } catch { map = {}; }
+      json(res, 200, { ok: true, map });
+    });
+
+    /* 分析目录实时进度：看技能跑到哪了（按产物文件判断） */
+    add('/my-workbench/api/analysis/progress', ['GET'], async (req, res) => {
+      try {
+        const u = new URL(String(req.url || '/'), 'http://127.0.0.1');
+        const dir = String(u.searchParams.get('dir') || '');
+        const base = join(root(), 'teaching', 'my-workbench', 'analysis');
+        if (!dir || !wbIsInside(base, dir)) {
+          json(res, 200, { ok: false, reason: '目录不合法' }); return;
+        }
+        if (!existsSync(dir)) { json(res, 200, { ok: true, exists: false, files: [] }); return; }
+        const files = [];
+        const walk = (d0, depth) => {
+          if (depth > 3 || files.length > 400) return;
+          let ns = [];
+          try { ns = readdirSync(d0); } catch { return; }
+          for (const n of ns) {
+            const full = join(d0, n);
+            let st = null;
+            try { st = statSync(full); } catch { continue; }
+            if (st.isDirectory()) walk(full, depth + 1);
+            else files.push({ name: n, size: st.size, mtime: st.mtimeMs, rel: full.slice(dir.length + 1) });
+          }
+        };
+        walk(dir, 0);
+        files.sort((a, b) => b.mtime - a.mtime);
+        const names = files.map((f) => f.name);
+        const { data: dd } = readData(root());
+        const rec = (dd.analyses || []).find((x) => x.dir === dir) || null;
+        if (rec && rec.status === 'running' && !rec.chainStarted
+          && (!rec.steps || !rec.steps.length || rec.steps.every((x) => x.status === 'wait'))) {
+          rec.chainStarted = nowIso();
+          save(dd);
+          const chainLog = join(base, 'job-errors.log');
+          setTimeout(() => Promise.resolve()
+            .then(() => runSkillChain(rec.id, rec.dir, String(rec.sourceZip || ''), rec.className, rec.examName))
+            .catch((e) => {
+              const msg = String((e && e.message) || e);
+              try { appendFileSync(chainLog, nowIso() + ' chain: ' + String((e && e.stack) || e) + '\n'); } catch { /* 忽略 */ }
+              try {
+                const { data } = readData(root());
+                const r1 = (data.analyses || []).find((x) => x.id === rec.id);
+                if (r1) {
+                  r1.status = 'failed';
+                  r1.steps = (r1.steps && r1.steps.length ? r1.steps : [{ key: 'reports', label: '找 8 张报表' }]);
+                  r1.steps[0] = { key: 'reports', label: '找 8 张报表', status: 'fail', detail: '启动失败：' + msg.slice(0, 120), at: nowIso() };
+                  save(data);
+                }
+              } catch { /* 忽略 */ }
+            }), 0);
+        }
+        /* 记录里没有步骤时，用磁盘产物反推，避免“已完成但四步全等待” */
+        let stepsOut = rec ? (rec.steps || []) : [];
+        if (rec && (!stepsOut.length || stepsOut.every((x) => x.status === 'wait'))) {
+          const hasScores = names.includes('scores.json');
+          const hasDiag = names.includes('diagnosis.json');
+          const hasDocx = names.some((n) => /诊断报告.*\.docx$/.test(n));
+          const hasXls = names.some((n) => /\.xlsx$/i.test(n));
+          const repFiles = names.filter((n) => /报表|得分表|一分四率|分段表|综合成绩/.test(n)).length;
+          stepsOut = [
+            { key: 'reports', label: '找 8 张报表', status: repFiles || hasScores ? 'done' : (files.length ? 'doing' : 'wait'), detail: repFiles ? ('目录里有 ' + repFiles + ' 张报表') : '' },
+            { key: 'scores', label: '解析小题得分表', status: hasScores ? 'done' : (repFiles ? 'doing' : 'wait'), detail: '' },
+            { key: 'diagnose', label: '逐人逐题诊断', status: hasDiag ? 'done' : (hasScores ? 'doing' : 'wait'), detail: '' },
+            { key: 'report', label: '生成 Word / Excel', status: (hasDocx && hasXls) ? 'done' : (hasDiag ? 'doing' : 'wait'), detail: (hasDocx && hasXls) ? '报告与 Excel 已生成' : '' },
+          ];
+        }
+        const docxFile = files.find((f) => /诊断报告.*\.docx$/.test(f.name));
+        const xlsxFile = files.find((f) => /\.xlsx$/i.test(f.name));
+        json(res, 200, {
+          ok: true, exists: true, dir,
+          docxPath: docxFile ? join(dir, docxFile.rel) : '',
+          xlsxPath: xlsxFile ? join(dir, xlsxFile.rel) : '',
+          steps: stepsOut,
+          status: rec ? rec.status : '',
+          count: files.length,
+          hasReport: names.some((n) => /诊断报告.*\.docx$/.test(n)),
+          hasXlsx: names.some((n) => /\.xlsx$/i.test(n)),
+          hasPractice: files.some((f) => /练习/.test(f.rel)),
+          recent: files.slice(0, 6).map((f) => ({ name: f.name, rel: f.rel, size: f.size })),
+        });
+      } catch (e) {
+        json(res, 200, { ok: false, reason: String((e && e.message) || e) });
+      }
+    });
+
+    /* 从七天网络取「小题分析」（每题×每班得分率），补原始分报告里缺的小题得分 */
+    add('/my-workbench/api/analysis/items', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const q = data.settings.qitian || {};
+        if (!qitianState().loggedIn) {
+          if (!q.account || !q.password) { json(res, 200, { ok: false, needLogin: true, reason: '还没登录七天网络' }); return; }
+          const lg = await loginQitian({ account: q.account, password: q.password });
+          if (!lg.ok) { json(res, 200, { ok: false, needLogin: true, reason: lg.reason || '登录失败' }); return; }
+        }
+        const cls = data.classes.find((c) => c.id === b.classId) || null;
+        const cn = cls ? cls.name : '';
+        const m = /([七八九]).*?(\d{1,2})/.exec(cn) || [];
+        const grade = m[1] ? m[1] + '年级' : '九年级';
+        const platName = m[1] ? (m[1] + '年级' + m[2] + '班') : cn;
+        const examName = String(b.examName || '').replace(/^20\d{2}[.\-]?\d{1,2}[.\-]?\d{1,2}/, '').replace(/[（(].*?[)）]/g, '') || '期中';
+        const r = await fetchItemStats({ km: '数学', examName, examGuid: String(b.examGuid || ''), noConverted: true });
+        if (!r.ok) { json(res, 200, { ok: false, reason: r.reason || '平台上没有小题分析' }); return; }
+        const st = (r.stats && (r.stats[platName] || r.stats['全校'])) || {};
+        const rows = r.items.map((it) => ({ no: it.no, full: it.full, type: it.type, rate: Math.round(((st[it.no] || {}).rate || 0) * 1000) / 10, avg: (st[it.no] || {}).avg || 0 }));
+        json(res, 200, { ok: true, exam: r.exam, className: platName, items: rows, weak: rows.filter((x) => x.rate > 0 && x.rate <= 70), students: (r.students || []).length });
+      } catch (e) {
+        json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) });
+      }
+    });
+
+    /* 把上面取到的薄弱题写进错题库 */
+    add('/my-workbench/api/analysis/items-bank', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cls = data.classes.find((c) => c.id === b.classId) || null;
+      const examName = String(b.examName || '');
+      const weak = Array.isArray(b.items) ? b.items : [];
+      if (!cls || !weak.length) { json(res, 200, { ok: false, reason: '没有可入库的题' }); return; }
+      const keep = (data.errorBank || []).filter((x) => !(x.classId === cls.id && x.examName === examName));
+      for (const it of weak) {
+        keep.push({
+          id: newId('b_'), scope: 'class', classId: cls.id, examId: '', examName,
+          no: String(it.no || ''), type: String(it.type || ''), topic: String(it.type || '') + '题',
+          score: Number(it.full) || 0, rate: Number(it.rate) / 100, avg: Number(it.avg) || 0,
+          zeroCount: 0, file: '', createdAt: nowIso(),
+        });
+      }
+      data.errorBank = keep;
+      save(data);
+      json(res, 200, { ok: true, added: weak.length });
+    });
+
+    /* 兜底：把 uploads 里已经解压好的报告文件列出来（前端上传回调拿不到列表时用） */
+    add('/my-workbench/api/upload/scan', ['POST'], async (req, res) => {
+      try {
+        const upDir = join(root(), 'teaching', 'my-workbench', 'uploads');
+        const days = readdirSync(upDir).sort().slice(-2);
+        const found = [];
+        const walk = (d0, depth) => {
+          if (depth > 8 || found.length > 3000) return;
+          let ns = [];
+          try { ns = readdirSync(d0); } catch { return; }
+          for (const n of ns) {
+            const full = join(d0, n);
+            let st = null;
+            try { st = statSync(full); } catch { continue; }
+            if (st && st.isDirectory()) walk(full, depth + 1);
+            else if (/\.(xlsx|xls|pdf|csv)$/i.test(n) && !/^~\$/.test(n)) found.push({ path: full, name: n });
+          }
+        };
+        const b = await readJson(req).catch(() => ({}));
+        const want = String(b.examName || '');
+        const hits = [];
+        for (const day of days) {
+          let list = [];
+          try { list = readdirSync(join(upDir, day)); } catch { continue; }
+          for (const n of list) if (n.startsWith('report-')) hits.push(join(upDir, day, n));
+        }
+        const digits = (want.match(/\d{8}/) || [])[0]
+          || (want.match(/20\d{2}\D{1,2}\D{1,2}/) || [''])[0].replace(/\D/g, '');
+        const picked = want ? hits.filter((d0) => {
+          const nm = basename(d0);
+          return digits ? nm.indexOf(digits) >= 0 : nm.indexOf(want.slice(0, 8)) >= 0;
+        }) : [];
+        const useDirs = (picked.length ? picked : hits).slice().sort((x, y) => {
+          try { return statSync(y).mtimeMs - statSync(x).mtimeMs; } catch { return 0; }
+        }).slice(0, 1);
+        for (const d0 of useDirs) walk(d0, 0);
+        json(res, 200, { ok: true, files: found, days, dirs: useDirs.map((x) => basename(x)) });
+      } catch (e) {
+        json(res, 200, { ok: false, reason: String((e && e.message) || e) });
+      }
+    });
+
+    /* 开始分析：建目录 + 记录 + 交给 AI */
+    add('/my-workbench/api/analysis/start', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cls = data.classes.find((c) => c.id === b.classId) || data.classes.find((c) => c.name === b.className);
+      const exam = data.exams.find((e) => e.id === b.examId);
+      void String(b.scope || '');
+      const stamp = new Date();
+      const dirName = stamp.getFullYear() + pad(stamp.getMonth() + 1) + pad(stamp.getDate()) + '-' + pad(stamp.getHours()) + pad(stamp.getMinutes()) + '-' + (cls ? cls.name : '未选班级');
+      const a = {
+        id: newId('a_'),
+        classId: cls ? cls.id : '',
+        className: cls ? cls.name : '',
+        examId: exam ? exam.id : '',
+        examName: exam ? exam.name : '',
+        dir: join(root(), 'teaching', 'my-workbench', 'analysis', dirName),
+        files: Array.isArray(b.files) ? b.files : [],
+        status: 'handoff',
+        sessionId: '',
+        createdAt: nowIso(),
+      };
+      mkdirSync(a.dir, { recursive: true });
+      a.steps = [
+        { key: 'reports', label: '找 8 张报表', status: 'wait', detail: '' },
+        { key: 'scores', label: '解析小题得分表', status: 'wait', detail: '' },
+        { key: 'diagnose', label: '逐人逐题诊断', status: 'wait', detail: '' },
+        { key: 'report', label: '生成 Word / Excel', status: 'wait', detail: '' },
+      ];
+      const allP = (Array.isArray(b.files) ? b.files : []).map((f) => String((f && f.path) || f));
+      let zipPath = allP.find((x) => /\.zip$/i.test(x)) || '';
+      if (!zipPath && allP.length) {
+        /* 上传的是解压后的 xlsx：往上找 report-* 目录当数据源 */
+        let d0 = dirname(allP[0]);
+        for (let i = 0; i < 6; i += 1) {
+          if (/report-/.test(basename(d0))) { zipPath = d0; break; }
+          const up = dirname(d0);
+          if (!up || up === d0) break;
+          d0 = up;
+        }
+      }
+      a.sourceZip = zipPath;
+      a.status = 'running';
+      /* 同一场考试只留最新一次分析：先移出同班同考的旧记录 */
+      data.analyses = (data.analyses || []).filter((x) => !(x.classId === a.classId
+        && (String(x.examId || '') === String(a.examId || '') || String(x.examName || '') === String(a.examName || ''))));
+      a.chainStarted = nowIso();
+      data.analyses.push(a);
+      save(data);
+      try { await runSkillChain(a.id, a.dir, zipPath, a.className, a.examName); } catch (e) { log('分析链异常：' + String((e && e.message) || e)); }
+      const { data: d2 } = readData(root());
+      const a2 = (d2.analyses || []).find((x) => x.id === a.id) || a;
+      json(res, 200, { ok: true, analysis: a2, handoff: { ok: stepOk(a2) } });
+    });
+
+        /* 从七天网络自动下载本班已批改答题卡，作为本次分析的答题卡 */
+    add('/my-workbench/api/analysis/sheets-status', ['GET'], async (req, res) => {
+      const u = new URL(String(req.url || '/'), 'http://127.0.0.1');
+      const j = SHEET_JOBS.get(String(u.searchParams.get('id') || ''));
+      json(res, 200, j || { ok: false, reason: '任务不存在' });
+    });
+
+    /* 答题卡下载：后台任务 + 进度轮询（先并发取每人图片地址，再并发下载图片；切页面/刷新不影响） */
+    add('/my-workbench/api/analysis/qitian-sheets', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const q = data.settings.qitian || {};
+        const wantG = String(b.examGuid || '');
+        const wantC = String(b.classId || '');
+        /* 已有下载在跑：不重复启动 */
+        if (SHEETS_JOB.running && (Date.now() - SHEETS_JOB.startedAt < 6 * 60 * 1000)) {
+          json(res, 200, { ok: true, started: true, already: true, total: SHEETS_JOB.total, done: SHEETS_JOB.done, exam: SHEETS_JOB.examName });
+          return;
+        }
+        /* 同一考试同一班级 10 分钟内下过且文件都在：直接复用，不再重复下载 */
+        try {
+          if (wantG && SHEETS_JOB.examGuid === wantG && SHEETS_JOB.classId === wantC && SHEETS_JOB.finishedAt && (Date.now() - SHEETS_JOB.finishedAt < 10 * 60 * 1000) && SHEETS_JOB.files.length && SHEETS_JOB.files.every((f) => existsSync(f.path))) {
+            json(res, 200, { ok: true, done: true, cached: true, exam: SHEETS_JOB.examName, got: SHEETS_JOB.files.length, total: SHEETS_JOB.total, files: SHEETS_JOB.files, failed: SHEETS_JOB.failed || [], reason: '' });
+            return;
+          }
+        } catch { /* 忽略 */ }
+        if (!qitianState().loggedIn) {
+          if (!q.account || !q.password) { json(res, 200, { ok: false, needLogin: true, reason: '还没登录七天网络' }); return; }
+          const lg = await loginQitian({ account: q.account, password: q.password });
+          if (!lg.ok) { json(res, 200, { ok: false, needLogin: true, reason: lg.reason || '登录失败' }); return; }
+        }
+        const cls = data.classes.find((c) => c.id === b.classId) || null;
+        const cn = cls ? cls.name : '';
+        const m = /([七八九]).*?(\d{1,2})/.exec(cn) || [];
+        const platName = m[1] ? (m[1] + '年级' + m[2] + '班') : cn;
+        let examWant = String(b.examName || '').trim();
+        examWant = examWant.replace(/^20\d{2}[.\-]?\d{1,2}[.\-]?\d{1,2}/, '')
+          .replace(/[（(]\d+[)）]/, '').replace(/[（(].*?原始分报告.*?[)）]/, '').replace(/原始分报告|九年级|\.[a-z]+$/gi, '').trim() || '';
+        const all = await listQitianExams();
+        const exs = ((all && all.exams) || []).filter((e) => !/折合/.test(String(e.examName || '')));
+        let hit = b.examGuid ? exs.find((e) => e.examGuid === b.examGuid) : null;
+        if (!hit && examWant) hit = exs.find((e) => String(e.examName || '').includes(examWant));
+        if (!hit && examWant) {
+          const nums = (examWant.match(/[\u4e00-\u9fa5]+(?=(第|期中|期末|月考|检测|模拟))/g) || []);
+          hit = exs.find((e) => nums.some((k) => k.length >= 3 && String(e.examName || '').includes(k)));
+        }
+        if (!hit) hit = b.examGuid ? exs.find((e) => e.examGuid === b.examGuid) : null;
+        if (!hit) hit = exs[0];
+        if (!hit) { json(res, 200, { ok: false, reason: '平台上没找到考试' }); return; }
+        const sc = await fetchQitianScores({ examGuid: hit.examGuid, km: '数学' });
+        const rows = (sc && Array.isArray(sc.rows) ? sc.rows : []).filter((r) => !platName || r.className === platName);
+        if (!rows.length) {
+          const have = [...new Set(((sc && sc.rows) || []).map((r) => r.className))].slice(0, 6).join('、');
+          json(res, 200, { ok: false, reason: '这场考试里没有 ' + platName + ' 的成绩（平台里是：' + (have || '空') + '）' });
+          return;
+        }
+        const outDir = uploadsDir(root()) + '\\' + todayStr();
+        mkdirSync(outDir, { recursive: true });
+        const logQ = join(root(), 'teaching', 'my-workbench', 'analysis', 'qitian-sheets.log');
+        const safeName = (s0) => String(s0 || '').replace(/[\\/:*?"<>|]/g, '_');
+        const targets = rows.map((r) => {
+          const nm = String(r.studentName || r.studentCode);
+          return { r, name: nm, fp: outDir + '\\sheet-' + safeName(nm) + '.jpg' };
+        });
+        const job = SHEETS_JOB;
+        job.running = true; job.startedAt = Date.now(); job.finishedAt = 0;
+        job.examGuid = String(hit.examGuid || ''); job.examName = String(hit.examName || '');
+        job.classId = cls ? cls.id : ''; job.className = cn;
+        job.total = targets.length; job.done = 0; job.files = []; job.failed = []; job.error = '';
+        json(res, 200, { ok: true, started: true, total: targets.length, exam: hit.examName });
+        /* 后台下载：阶段一并发取每人的图片地址（10 路），阶段二并发下载图片（14 路），边下边更新进度 */
+        (async () => {
+          try {
+            const urls = new Array(targets.length).fill('');
+            let idx = 0;
+            await Promise.all(Array.from({ length: Math.min(10, targets.length) }, async () => {
+              while (true) {
+                const i = idx; idx += 1;
+                if (i >= targets.length) break;
+                const tg = targets[i];
+                try {
+                  const us = await fetchPaperImages({ examGuid: hit.examGuid, km: '数学', studentCode: tg.r.studentCode });
+                  urls[i] = (us && us[0]) || '';
+                } catch (e) {
+                  urls[i] = '';
+                  try { appendFileSync(logQ, nowIso() + ' ' + tg.name + ' 取图地址失败: ' + String((e && e.message) || e).slice(0, 100) + '\n'); } catch { /* 忽略 */ }
+                }
+              }
+            }));
+            const filesIdx = new Array(targets.length).fill(null);
+            let doneN = 0; idx = 0;
+            await Promise.all(Array.from({ length: Math.min(14, targets.length) }, async () => {
+              while (true) {
+                const i = idx; idx += 1;
+                if (i >= targets.length) break;
+                const tg = targets[i];
+                try {
+                  if (!urls[i]) throw new Error('没有图片地址');
+                  const resp = await fetch(urls[i], { redirect: 'follow', signal: AbortSignal.timeout(45000) });
+                  if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                  const buf = Buffer.from(await resp.arrayBuffer());
+                  if (buf.length < 2000) throw new Error('图片太小 ' + buf.length);
+                  writeFileSync(tg.fp, buf);
+                  filesIdx[i] = { path: tg.fp, name: tg.name + '.jpg', kind: 'sheet' };
+                } catch (e) {
+                  job.failed.push(tg.name);
+                  try { appendFileSync(logQ, nowIso() + ' ' + tg.name + ': ' + String((e && e.message) || e).slice(0, 120) + '\n'); } catch { /* 忽略 */ }
+                } finally {
+                  doneN += 1; job.done = doneN;
+                }
+              }
+            }));
+            job.files = filesIdx.filter(Boolean);
+            job.error = job.files.length ? '' : '平台没有这场考试的答题卡图片（可能未扫描或需管理员账号）';
+          } catch (e) {
+            job.error = String((e && e.message) || e).slice(0, 160);
+          } finally {
+            job.running = false; job.finishedAt = Date.now();
+          }
+        })();
+      } catch (e) {
+        json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) });
+      }
+    });
+
+    add('/my-workbench/api/analysis/qitian-sheets/status', ['GET'], async (req, res) => {
+      try {
+        json(res, 200, { ok: true, running: SHEETS_JOB.running, startedAt: SHEETS_JOB.startedAt, finishedAt: SHEETS_JOB.finishedAt, examGuid: SHEETS_JOB.examGuid, examName: SHEETS_JOB.examName, classId: SHEETS_JOB.classId, className: SHEETS_JOB.className, total: SHEETS_JOB.total, done: SHEETS_JOB.done, files: SHEETS_JOB.running ? [] : SHEETS_JOB.files, failed: SHEETS_JOB.failed || [], error: SHEETS_JOB.error || '' });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
+    });
+
+    add('/my-workbench/api/analysis/variants-status', ['GET'], async (req, res) => {
+      try {
+        const u = new URL(String(req.url || '/'), 'http://127.0.0.1');
+        const dir = String(u.searchParams.get('dir') || '');
+        const base = join(root(), 'teaching', 'my-workbench', 'analysis');
+        if (!dir || !wbIsInside(base, dir)) { json(res, 200, { ok: false, reason: '目录不合法' }); return; }
+        const vf = join(dir, 'variants.json');
+        if (!existsSync(vf)) { json(res, 200, { ok: true, done: false }); return; }
+        /* 变式已就绪：重建补弱练习 */
+        const weakDir = join(dir, 'practice', '个人练习');
+        const wr = await Promise.resolve(runPy([join(WB_PLUGIN_DIR, 'make_weakness_practice.py'), join(dir, 'diagnosis.json'), dir, weakDir, u.searchParams.get('plat') || '', u.searchParams.get('exam') || ''], dir));
+        json(res, 200, { ok: true, done: true, practiceOk: wr.ok && existsSync(join(weakDir, 'manifest.json')) });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
+    });
+
+    /* 成绩分析改为“后台任务”：POST 立即返回，分析在服务端继续跑（切换页面/刷新/请求断开都不影响）；
+       客户端轮询 /analysis/latest 获取进度、步骤与结果。 */
+    add('/my-workbench/api/analysis/rebuild-run', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const { data: d0 } = readData(root());
+        const cls0 = (d0.classes || []).find((c) => c.id === b.classId) || null;
+        const className0 = cls0 ? cls0.name : String(b.className || '');
+        if (ANALYSIS_JOB_ACTIVE) {
+          /* 已有分析在跑：不重复启动，让客户端轮询现有任务 */
+          json(res, 200, { ok: true, started: true, already: true, startedAt: Number((d0.analysisRunning || {}).startedAt) || Date.now() });
+          return;
+        }
+        ANALYSIS_JOB_ACTIVE = true;
+        const startedAt = Date.now();
+        try {
+          const cur0 = readData(root()).data;
+          cur0.analysisRunning = { classId: cls0 ? cls0.id : '', className: className0, examName: '', startedAt, dirName: '', status: 'running', steps: [] };
+          delete cur0.lastAnalysisError;
+          save(cur0);
+        } catch { /* 忽略 */ }
+        json(res, 200, { ok: true, started: true, startedAt });
+        /* 不 await：后台继续执行（先把响应发出去） */
+        setTimeout(() => {
+          const fakeRes = { statusCode: 200, setHeader() {}, end(s0) { try { fakeRes._last = JSON.parse(String(s0)); } catch { fakeRes._last = { ok: false, reason: String(s0 || '').slice(0, 200) }; } } };
+          runRebuildInner(b, fakeRes).then(() => {
+            ANALYSIS_JOB_ACTIVE = false;
+            try {
+              const fr = readData(root()).data;
+              if (fr.analysisRunning) {
+                fr.lastAnalysisError = { at: Date.now(), classId: cls0 ? cls0.id : '', className: className0, reason: (fakeRes._last && fakeRes._last.reason) || '分析没有产生结果', steps: (fakeRes._last && fakeRes._last.steps) || [] };
+                delete fr.analysisRunning;
+                save(fr);
+              }
+            } catch { /* 忽略 */ }
+          }).catch((e0) => {
+            ANALYSIS_JOB_ACTIVE = false;
+            try {
+              const fr = readData(root()).data;
+              fr.lastAnalysisError = { at: Date.now(), classId: cls0 ? cls0.id : '', className: className0, reason: '服务端出错：' + String((e0 && e0.message) || e0).slice(0, 160), steps: [] };
+              delete fr.analysisRunning;
+              save(fr);
+            } catch { /* 忽略 */ }
+          });
+        }, 20);
+      } catch (e) {
+        json(res, 200, { ok: false, started: false, reason: String((e && e.message) || e).slice(0, 140) });
+      }
+    });
+
+    /* 原同步分析逻辑：现在由上面的后台任务调用；res 用假对象接住最后返回（结果以记录为准，客户端轮询 /analysis/latest） */
+    async function runRebuildInner(b, res) {
+      const t0 = Date.now();
+      const steps = [];
+      let runDirName = '';
+      let runExamName = '';
+      const mark = (key, label, status, detail) => {
+        const old = steps.find((x) => x.key === key);
+        if (old) { old.status = status; old.detail = String(detail || '').slice(0, 200); old.at = nowIso(); }
+        else steps.push({ key, label, status, detail: String(detail || '').slice(0, 200), at: nowIso() });
+        try {
+          if (runDirName) {
+            const fr = readData(root()).data;
+            if (fr.analysisRunning && fr.analysisRunning.dirName === runDirName) {
+              fr.analysisRunning.steps = steps;
+              if (runExamName) fr.analysisRunning.examName = runExamName;
+              save(fr);
+            }
+          }
+        } catch { /* 忽略 */ }
+      };
+      let a = null;
+      try {
+        const { data } = readData(root());
+        let cls = data.classes.find((c) => c.id === b.classId) || (data.classes || []).find((c) => c.name === b.className) || null;
+        let className = cls ? cls.name : String(b.className || '');
+        const allP = (Array.isArray(b.files) ? b.files : []).map((f) => String((f && f.path) || f)).filter(Boolean);
+        /* 数据源：zip 或解压后的 report-* 目录 */
+        let src = allP.find((x) => /\.zip$/i.test(x)) || '';
+        if (!src) {
+          /* 不限第一个文件：任意一个成绩包文件往上找到 report-* 目录 */
+          for (const cand of allP) {
+            if (/^sheet-|\\sheet-|paper-|answer-/.test(cand)) continue;
+            let d0 = dirname(cand);
+            for (let i = 0; i < 6; i += 1) {
+              if (/report-/.test(basename(d0))) { src = d0; break; }
+              const up = dirname(d0);
+              if (!up || up === d0) break;
+              d0 = up;
+            }
+            if (src) break;
+          }
+        }
+        if (!src) { json(res, 200, { ok: false, reason: '没有找到成绩包或解压目录', steps }); return; }
+        const st = new Date();
+        let dirName = st.getFullYear() + pad(st.getMonth() + 1) + pad(st.getDate()) + '-' + pad(st.getHours()) + pad(st.getMinutes()) + '-' + className;
+        runDirName = dirName;
+        let dir = join(root(), 'teaching', 'my-workbench', 'analysis', dirName);
+        mkdirSync(dir, { recursive: true });
+        let examName = String(b.examName || '').trim();
+        try {
+          const cur0 = readData(root()).data;
+          cur0.analysisRunning = { classId: cls ? cls.id : '', className, examName, startedAt: Date.now(), dirName, steps: [] };
+          save(cur0);
+        } catch { /* 忽略 */ }
+        const sk = join(root(), 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts');
+        let exec = (args) => runPy(args, dir);
+
+        const m = /([七八九]).*?(\d{1,2})/.exec(className) || [];
+        let plat = m[1] ? (m[1] + '年级' + m[2] + '班') : className;
+        /* 变式按考试复用：本目录没有时从全局变式库取 */
+        try {
+          if (String(examName || '').trim() && !existsSync(join(dir, 'variants.json'))) {
+            const vg = findGlobalVariant(examName);
+            if (vg && existsSync(vg)) copyFileSync(vg, join(dir, 'variants.json'));
+          }
+        } catch { /* 忽略 */ }
+        mark('reports', '找 8 张报表', 'doing', '');
+        let r = exec([join(sk, 'find_class_reports.py'), '--src', src, '--class', plat, '--subject', '数学', '--copy-to', join(dir, 'raw'), '--json']);
+        let hasRep = /"小题得分表"/.test(r.out);
+        /* 成绩包里的报表带了班级名：如果按当前班没找到，就按报表文件名自动识别是哪个班（页面不再让用户选班级） */
+        if (!hasRep) {
+          try {
+            const anaBase = join(root(), 'teaching', 'my-workbench', 'analysis');
+            for (const c2 of (data.classes || [])) {
+              if (cls && c2.id === cls.id) continue;
+              const m2 = /([七八九]).*?(\d{1,2})/.exec(c2.name) || [];
+              const plat2 = m2[1] ? (m2[1] + '年级' + m2[2] + '班') : c2.name;
+              try { for (const f2 of (existsSync(join(dir, 'raw')) ? readdirSync(join(dir, 'raw')) : [])) rmSync(join(dir, 'raw', f2), { force: true }); } catch { /* 忽略 */ }
+              let r2 = null;
+              try { r2 = exec([join(sk, 'find_class_reports.py'), '--src', src, '--class', plat2, '--subject', '数学', '--copy-to', join(dir, 'raw'), '--json']); } catch { r2 = null; }
+              if (r2 && /"小题得分表"/.test(r2.out)) {
+                cls = c2; className = c2.name; plat = plat2; r = r2; hasRep = true;
+                try {
+                  const dn2 = dirName.replace(/-[^-]+$/, '-' + className);
+                  if (dn2 !== dirName && !existsSync(join(anaBase, dn2))) { renameSync(dir, join(anaBase, dn2)); dir = join(anaBase, dn2); dirName = dn2; runDirName = dirName; }
+                } catch { /* 忽略 */ }
+                try { const f3 = readData(root()).data; if (f3.analysisRunning) { f3.analysisRunning.classId = cls.id; f3.analysisRunning.className = className; f3.analysisRunning.dirName = dirName; save(f3); } } catch { /* 忽略 */ }
+                break;
+              }
+            }
+          } catch { /* 忽略 */ }
+        }
+        mark('reports', '找 8 张报表', hasRep ? 'done' : 'fail', hasRep ? ('已找到报表（' + plat + '）') : ('没找到 ' + plat + ' 的报表：' + r.out.slice(0, 120)));
+        /* 前端没传考试名时，从 raw 报表文件名里解析（如 …-2026109九年级第一次月考-原始分报告.xlsx） */
+        if (!String(examName || '').trim()) {
+          try {
+            for (const n0 of readdirSync(join(dir, 'raw'))) {
+              const mm = /-数学-[^-]+-(.+?)-原始分报告/.exec(n0);
+              if (mm && mm[1]) { examName = mm[1].trim(); runExamName = examName; break; }
+            }
+          } catch { /* 忽略 */ }
+        }
+        /* 只有考试名非空才复用按考试的校准坐标（examName 此时已从报表文件名解析出来） */
+        try {
+          if (String(examName || '').trim()) {
+            const cdir0 = join(root(), 'teaching', 'my-workbench', 'crops-lib');
+            const ck0 = join(cdir0, String(examName).replace(/[\\/:*?"<>|]/g, '_') + '.json');
+            if (existsSync(ck0)) copyFileSync(ck0, join(dir, 'crops.json'));
+          }
+        } catch { /* 忽略 */ }
+        /* 变式按考试复用（examName 此时已解析） */
+        try {
+          const vg = findGlobalVariant(examName);
+          if (String(examName || '').trim() && !existsSync(join(dir, 'variants.json')) && vg && existsSync(vg)) copyFileSync(vg, join(dir, 'variants.json'));
+        } catch { /* 忽略 */ }
+        if (!hasRep) { a = saveRec(data, cls, examName, dir, dirName, allP, steps, 'failed'); try { const f1 = readData(root()).data; delete f1.analysisRunning; save(f1); } catch { /* 忽略 */ } json(res, 200, { ok: false, reportOk: false, practiceOk: false, analysis: a, steps, reason: steps.find((x) => x.status === 'fail').detail }); return; }
+
+        mark('scores', '解析小题得分表', 'doing', '');
+        let sheet = '';
+        const walk = (d0, depth) => {
+          if (depth > 4 || sheet) return;
+          for (const n of readdirSync(d0)) {
+            const f = join(d0, n);
+            let stt = null; try { stt = statSync(f); } catch { continue; }
+            if (stt.isDirectory()) walk(f, depth + 1);
+            else if (/小题得分表.*\.xlsx$/i.test(n)) sheet = f;
+          }
+        };
+        walk(join(dir, 'raw'), 0);
+        if (!sheet) { mark('scores', '解析小题得分表', 'fail', '包内没有「小题得分表」'); a = saveRec(data, cls, examName, dir, dirName, allP, steps, 'failed'); try { const f2 = readData(root()).data; delete f2.analysisRunning; save(f2); } catch { /* 忽略 */ } json(res, 200, { ok: false, reportOk: false, practiceOk: false, analysis: a, steps, reason: '包内没有小题得分表' }); return; }
+        r = exec([join(sk, 'load_qitian.py'), '--input', sheet, '--out', join(dir, 'scores.json'), '--exam', examName || '本次考试']);
+        if (!r.ok) r = exec([join(sk, 'load_scores.py'), '--input', sheet, '--out', join(dir, 'scores.json'), '--exam', examName || '本次考试']);
+        const hasScores = existsSync(join(dir, 'scores.json')) && r.ok;
+        mark('scores', '解析小题得分表', hasScores ? 'done' : 'fail', hasScores ? (r.out.split(/\r?\n/).find((x) => x.trim()) || '已解析').replace(/^.*已写出\s*/, '') : r.out.slice(0, 120));
+        if (!hasScores) { a = saveRec(data, cls, examName, dir, dirName, allP, steps, 'failed'); json(res, 200, { ok: false, analysis: a, steps, reason: '小题得分解析失败' }); return; }
+
+        mark('diagnose', '逐人逐题诊断', 'doing', '');
+        const dArgs = [join(sk, 'diagnose.py'), '--scores', join(dir, 'scores.json'), '--out', join(dir, 'diagnosis.json')];
+        const topicsFile = join(root(), 'teaching', 'my-workbench', 'topics', String(examName || '').replace(/[\\/:*?"<>|]/g, '_') + '.json');
+        if (existsSync(topicsFile)) dArgs.push('--paper', topicsFile);
+        let prevPkg = null;
+        try {
+          prevPkg = findPrevAnalysis(data, cls, dir, examName);
+          if (prevPkg) {
+            const ps0 = ['scores.json', 'diagnosis.json'].map((f) => join(prevPkg.dir, f)).find((p0) => existsSync(p0));
+            if (ps0) dArgs.push('--history', ps0);
+          }
+        } catch { /* 忽略 */ }
+        r = exec(dArgs);
+        const hasDiag = r.ok && existsSync(join(dir, 'diagnosis.json'));
+        mark('diagnose', '逐人逐题诊断', hasDiag ? 'done' : 'fail', hasDiag ? '诊断完成' : r.out.slice(0, 120));
+        if (!hasDiag) { a = saveRec(data, cls, examName, dir, dirName, allP, steps, 'failed'); json(res, 200, { ok: false, analysis: a, steps, reason: '诊断失败' }); return; }
+
+        /* 错题库 → 每人练习：必须有原卷，同步执行 */
+        mark('practice', '建错题库 + 每人练习', 'doing', '');
+        const allF = (Array.isArray(b.files) ? b.files : []);
+        /* 兜底：今天上传过的原卷/答题卡/答案若没随请求带上，也从 uploads 目录捡回来 */
+        try {
+          const upToday = join(root(), 'teaching', 'my-workbench', 'uploads', todayStr());
+          if (existsSync(upToday)) {
+            for (const n of readdirSync(upToday)) {
+              const mm = /^(paper|sheet|answer)-(.+)$/.exec(n);
+              if (!mm) continue;
+              const fp = join(upToday, n);
+              let st3 = null; try { st3 = statSync(fp); } catch { continue; }
+              if (!st3 || st3.isDirectory()) continue;
+              const kind = mm[1];
+              if (allF.some((x) => String(x.path) === fp)) continue;
+              if (allF.some((x) => x && x.kind === kind)) continue;
+              allF.push({ path: fp, name: mm[2], kind });
+              if (allP.indexOf(fp) < 0) allP.push(fp);
+            }
+          }
+          for (const x of allF) if (x && x.path && allP.indexOf(String(x.path)) < 0 && x.kind === 'report') allP.push(String(x.path));
+        } catch { /* 忽略 */ }
+        const paperFiles = allF.filter((f) => f && f.kind === 'paper').map((f) => String(f.path || '')).filter(Boolean);
+        if (!paperFiles.length) {
+          for (const x of allP) if (/\.(pdf|docx)$/i.test(x) && paperFiles.indexOf(x) < 0) paperFiles.push(x);
+        }
+        const bankDir = join(dir, '错题库');
+        const practiceDir = join(dir, 'practice');
+        let banksN = 0;
+        let bankOut = '';
+        if (paperFiles.length) {
+          /* build_error_bank 的 --paper 要的是「试卷结构 JSON」（items: no/full/type/topic），不是 PDF；
+             这里用诊断结果里的题目清单生成那份结构，原卷文件留作附件与整页图来源 */
+          try {
+            const dg = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
+            const itemsP = (dg.item_stats || []).map((it) => ({ no: String(it.no), full: Number(it.full) || 0, type: it.type || '', topic: it.topic || '' }));
+            if (itemsP.length) writeFileSync(join(dir, 'paper.json'), JSON.stringify({ items: itemsP }, null, 1), 'utf8');
+          } catch (e2) { bankOut += '生成 paper.json 失败：' + String((e2 && e2.message) || e2) + ' '; }
+          const paperJson = join(dir, 'paper.json');
+          /* 原卷 PDF → 整页图 + 题位坐标 */
+          let cropsPath = '';
+          let cropsAutoRan = false;
+          /* 原卷优先取 paper-*.pdf；排除 answer/答案（答案卷里常附答题卡，会裁错） */
+          const pdfPaper = paperFiles.find((x) => /\.pdf$/i.test(x) && /(^|[\\/])paper-/i.test(String(x))) || paperFiles.find((x) => /\.pdf$/i.test(x) && !/answer|答案/i.test(String(x)));
+          let pagesDir = join(dir, 'pages');
+          if (pdfPaper) {
+            try {
+              if (!existsSync(join(dir, 'crops.json'))) {
+                /* 没有校准坐标：先用 PDF 文字层找题位（统一按 220dpi 渲染，坐标与页面像素一致） */
+                let cr = await Promise.resolve(runPy([join(WB_PLUGIN_DIR, 'pdf_split.py'), pdfPaper, pagesDir, '220', join(dir, 'crops.json')], dir));
+                let nCrops = 0;
+                try { nCrops = Object.keys(JSON.parse(readFileSync(join(dir, 'crops.json'), 'utf8'))).length; } catch { nCrops = 0; }
+                /* 扫描件没有文字层 → 用 OCR 找题号位置 */
+                if (nCrops < 8) {
+                  cr = await Promise.resolve(runPy([join(WB_PLUGIN_DIR, 'pdf_ocr_split.py'), pdfPaper, pagesDir, '220', join(dir, 'crops.json')], dir));
+                  try { nCrops = Object.keys(JSON.parse(readFileSync(join(dir, 'crops.json'), 'utf8'))).length; } catch { nCrops = 0; }
+                  bankOut += ' OCR 题位 ' + nCrops + ' 个；';
+                }
+                bankOut += String(cr && cr.out || '').slice(0, 80);
+              } else {
+                /* 已有校准坐标：只把原卷 PDF 拆成 220dpi 整页图（供裁图用），绝不动 crops.json */
+                if (!existsSync(pagesDir) || !readdirSync(pagesDir).some((n) => /\.(png|jpg)$/i.test(n))) {
+                  await Promise.resolve(runPy([join(WB_PLUGIN_DIR, 'pdf_split.py'), pdfPaper, pagesDir, '220', ''], dir));
+                }
+              }
+              if (existsSync(join(dir, 'crops.json'))) cropsPath = join(dir, 'crops.json');
+          if (cropsPath) {
+                const qdir = join(dir, 'crops');
+                /* 没有该场考试的校准坐标时：用 OCR 自动裁切（分栏、按题号起止、不跨栏），再裁图 */
+          try {
+            const cdir1 = join(root(), 'teaching', 'my-workbench', 'crops-lib');
+            const ck1 = join(cdir1, String(examName || '').replace(/[\\/:*?"<>|]/g, '_') + '.json');
+            if (!existsSync(ck1) && existsSync(join(dir, 'crops.json'))) {
+              const mergeList = (function () {
+                const fromScores = (function () { try { return (JSON.parse(readFileSync(join(dir, 'scores.json'), 'utf8')).items || []).map((x) => String(x.no)).filter((x) => x.indexOf('-') > 0); } catch { return []; } })();
+                const fromCrops = Object.keys(JSON.parse(readFileSync(join(dir, 'crops.json'), 'utf8'))).filter((k) => k.indexOf('-') > 0);
+                return Array.from(new Set(fromScores.concat(fromCrops)));
+              })();
+              const ac = runPy([join(WB_PLUGIN_DIR, 'auto_crops.py'), join(dir, 'pages'), join(dir, 'crops.json'), ...(mergeList.length ? ['--merge', mergeList.join(',')] : [])], dir);
+              if (ac.ok) { cropsAutoRan = true; mkdirSync(cdir1, { recursive: true }); copyFileSync(join(dir, 'crops.json'), ck1); }
+            }
+          } catch { /* 忽略 */ }
+          const rq = await Promise.resolve(runPy([join(WB_PLUGIN_DIR, 'crop_questions.py'), pagesDir, cropsPath, qdir], dir));
+          try {
+            /* 裁剪自检 + 如图题扩图（先做：扩图后的坐标/图片再进遮罩；同时把页面 OCR 结果缓存给 crop_mask 复用） */
+            const qaR = runPy([join(WB_PLUGIN_DIR, 'crop_qa.py'), pagesDir, cropsPath, join(dir, 'crops-qa.json'), join(dir, 'crops')], dir);
+            let qaNote = '';
+            try { const qj = JSON.parse(readFileSync(join(dir, 'crops-qa.json'), 'utf8')); qaNote = qj && qj.ok ? '裁剪自检通过' : ('裁剪自检发现 ' + ((qj && qj.issues || []).length) + ' 处待核对：' + (qj.issues || []).slice(0, 3).map((x) => '第' + x.no + '题 ' + x.type).join('；')); } catch { qaNote = '裁剪自检未产出'; }
+            try { rq.out = String(rq.out || '') + ' | ' + qaNote; } catch { /* 忽略 */ }
+          } catch { /* 忽略 */ }
+          try {
+            /* 遮罩式（不规则）裁剪：框内混入的别题文字/页眉页脚涂白，保留本题图形（此时扩图已完成，不会被覆盖） */
+            runPy([join(WB_PLUGIN_DIR, 'crop_mask.py'), pagesDir, cropsPath, join(dir, 'crops')], dir);
+          } catch { /* 忽略 */ }
+                bankOut += ' 裁图=' + String(rq && rq.out || '').trim().slice(0, 40);
+              }
+            } catch { /* 忽略 */ }
+          }
+          /* 没有原卷 PDF（原卷是图片）时：把原卷图片当整页图；已有 crops.json 也照常裁图 */
+          if (!cropsPath && existsSync(join(dir, 'crops.json'))) {
+            try {
+              if (!existsSync(pagesDir) || !readdirSync(pagesDir).some((n) => /\.(png|jpg)$/i.test(n))) {
+                const pImgs = paperFiles.filter((x) => /\.(jpg|jpeg|png|webp)$/i.test(String(x)));
+                if (pImgs.length) { mkdirSync(pagesDir, { recursive: true }); pImgs.forEach((f2, i2) => { try { copyFileSync(f2, join(pagesDir, 'p' + String(i2 + 1).padStart(2, '0') + '.png')); } catch { /* 忽略 */ } }); }
+              }
+              cropsPath = join(dir, 'crops.json');
+            } catch { /* 忽略 */ }
+          }
+          /* 没有考点表时：按裁图 OCR 自动标考点，并重跑诊断，使报告/Excel/练习都带上考点 */
+          try {
+            const tpKey = String(examName || '').replace(/[\\/:*?"<>|]/g, '_');
+            const tpFile = join(root(), 'teaching', 'my-workbench', 'topics', tpKey + '.json');
+            if (tpKey && !existsSync(tpFile) && existsSync(join(dir, 'crops'))) {
+              const tp = runPy([join(WB_PLUGIN_DIR, 'auto_topics.py'), join(dir, 'crops'), join(dir, 'scores.json'), join(dir, 'topics.json')], dir);
+              if (tp.ok && existsSync(join(dir, 'topics.json'))) {
+                mkdirSync(dirname(tpFile), { recursive: true });
+                copyFileSync(join(dir, 'topics.json'), tpFile);
+                exec([join(sk, 'diagnose.py'), '--scores', join(dir, 'scores.json'), '--paper', join(dir, 'topics.json'), '--out', join(dir, 'diagnosis.json')]);
+                try {
+                  const dgT = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
+                  writeFileSync(join(dir, 'paper.json'), JSON.stringify({ items: (dgT.item_stats || []).map((it) => ({ no: it.no, full: it.full, type: it.type, topic: it.topic })) }, null, 1), 'utf8');
+                } catch { /* 忽略 */ }
+              }
+            }
+          } catch { /* 忽略 */ }
+          /* 变式：尽早开 AI 会话（与错题库/报告并行跑），后面只需等它写完 */
+          try { await launchVariants(ctx, dir, examName, className, mark); } catch { /* 忽略 */ }
+          if (existsSync(paperJson)) {
+            const bArgs = [join(sk, 'build_error_bank.py'), '--diag', join(dir, 'diagnosis.json'), '--paper', paperJson, '--exam', examName || '本次考试', '--out', bankDir, '--max-rate', '0.7'];
+            if (existsSync(join(dir, 'pages'))) bArgs.push('--pages-dir', join(dir, 'pages'));
+            if (cropsPath) bArgs.push('--crops', cropsPath);
+            const br = await Promise.resolve(exec(bArgs));
+            bankOut += String(br && br.out || '').slice(0, 240);
+          }
+        }
+        const bankSpecs = [];
+        const walkB = (d0, depth) => {
+          if (depth > 4 || !existsSync(d0)) return;
+          for (const n of readdirSync(d0)) {
+            const f = join(d0, n);
+            let st2 = null; try { st2 = statSync(f); } catch { continue; }
+            if (st2.isDirectory()) walkB(f, depth + 1);
+            else if (/\.json$/i.test(n) && /题目/.test(f)) bankSpecs.push(f);
+          }
+        };
+        walkB(bankDir, 0);
+        banksN = bankSpecs.length;
+        let practiceOk = false;
+        let practiceNote = '';
+        if (banksN) {
+          exec([join(sk, 'bank_index.py'), '--root', bankDir]);
+          /* 把错题库题卡转成 build_student_practice 需要的「题库 spec」：按知识点分组 + sections(A/B/C) */
+          const specFiles = [];
+          try {
+            const byTopicP = {};
+            for (const cf of bankSpecs) {
+              let cd = null; try { cd = JSON.parse(readFileSync(cf, 'utf8')); } catch { continue; }
+              if (!cd || !cd.no) continue;
+              const t0 = String(cd.topic || '未标注知识点');
+              (byTopicP[t0] = byTopicP[t0] || []).push(cd);
+            }
+            let ni = 0;
+            for (const t0 of Object.keys(byTopicP)) {
+              const items0 = byTopicP[t0].map((c2) => {
+                const noS = String(c2.no || '');
+                let stem = String(c2.stem || '');
+                if (!stem) stem = String((globalThis.__wbOcrText || {})[noS] || '').trim();
+                if (!stem) {
+                  try {
+                    const ocrFile = join(dir, 'ocr-text.json');
+                    if (existsSync(ocrFile)) {
+                      globalThis.__wbOcrText = JSON.parse(readFileSync(ocrFile, 'utf8'));
+                      stem = String((globalThis.__wbOcrText || {})[noS] || '').trim();
+                    }
+                  } catch { /* 忽略 */ }
+                }
+                const opts = [];
+                const optRe = /(?:^|\n)\s*([A-D])\s*[.、．]\s*([^\n]+)/g;
+                let mm2 = null;
+                while ((mm2 = optRe.exec(stem)) !== null) opts.push({ key: mm2[1], text: mm2[2].trim() });
+                return {
+                  no: noS, full: Number(c2.full) || 0, type: c2.type || '',
+                  stem, options: opts.length ? opts : (c2.options || []), answer: String(c2.answer || ''),
+                  analysis: String(c2.analysis || ''), image: (function () { const cq = join(dir, 'crops', 'q' + noS + '.png'); return existsSync(cq) ? cq : String(c2.png || c2.image || ''); })(), rate: c2.class_rate,
+                };
+              });
+              const secs = [
+                { name: 'A 基础', items: items0.filter((_, i) => i % 3 === 0) },
+                { name: 'B 中档', items: items0.filter((_, i) => i % 3 === 1) },
+                { name: 'C 提升', items: items0.filter((_, i) => i % 3 === 2) },
+              ].filter((x2) => x2.items.length);
+              const sf = join(dir, 'bank-spec-' + (ni++) + '.json');
+              writeFileSync(sf, JSON.stringify({ topic: t0, sections: secs }, null, 1), 'utf8');
+              specFiles.push(sf);
+            }
+          } catch (e3) { practiceNote = '题库 spec 生成失败：' + String((e3 && e3.message) || e3); }
+          /* 统一走技能包：必须带 originals（题号→原卷裁图）+ variants + cards-root，才是原题+变式，不再退同类拓展 */
+          try {
+            const dg0 = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
+            const ocr0 = existsSync(join(dir, 'ocr-text.json')) ? JSON.parse(readFileSync(join(dir, 'ocr-text.json'), 'utf8')) : {};
+            const org0 = {};
+            for (const it0 of (dg0.item_stats || [])) {
+              const no0 = String(it0.no); const cp0 = join(dir, 'crops', 'q' + no0 + '.png');
+              org0[no0] = { type: it0.type || '', full: it0.full || 0, stem: '第 ' + no0 + ' 题（原卷原题）', answer: '', analysis: '', figure: existsSync(cp0) ? cp0 : '', ocr: String(ocr0[no0] || '').slice(0, 300) };
+            }
+            writeFileSync(join(dir, 'originals.json'), JSON.stringify({ exam: examName || '', items: org0 }, null, 1), 'utf8');
+          } catch { /* 忽略 */ }
+          /* variants-lib-copy：全局变式库按考试名复制进任务目录 */
+          try {
+            const vf = join(dir, 'variants.json');
+            if (!existsSync(vf)) {
+              const ve = (examName || '').replace(/[\\/:*?"<>|]/g, '_');
+              const vg = join(root(), 'teaching', 'my-workbench', 'variants', ve + '.json');
+              if (existsSync(vg)) copyFileSync(vg, vf);
+            }
+          } catch { /* 忽略 */ }
+          const pArgs = [join(sk, 'build_student_practice.py'), '--diag', join(dir, 'diagnosis.json'), '--banks', ...(specFiles.length ? specFiles : [join(dir, 'diagnosis.json')]), '--originals', join(dir, 'originals.json'), '--out-dir', practiceDir, '--manifest', join(practiceDir, 'manifest.json'), '--specs-out', join(dir, 'practice', 'specs.json'), '--a3', '--class-name', plat, '--exam-name', examName || '本次考试'];
+          if (existsSync(join(dir, 'variants.json'))) pArgs.push('--variants', join(dir, 'variants.json'));
+          if (existsSync(join(dir, '错题库'))) pArgs.push('--cards-root', join(dir, '错题库'));
+          /* 个人练习统一由后面的「原题+变式」环节生成（等变式补齐后只生成一次），这里不重复跑 */
+          practiceOk = true;
+          practiceNote = '等变式就绪后统一生成个人练习';
+        } else if (!paperFiles.length) {
+          practiceNote = '缺原卷：无法切出错题图，每人练习未生成（请在上传时附上原卷 PDF/图片）';
+        } else {
+          practiceNote = '原卷已收到（' + basename(paperFiles[0]) + '），但错题库未产出题卡：' + (bankOut.replace(/\s+/g, ' ').slice(0, 120) || '无输出');
+        }
+        mark('practice', '建错题库 + 每人练习', practiceOk ? 'done' : 'fail', practiceNote);
+
+        mark('report', '生成 Word / Excel', 'doing', '');
+        const docx = join(dir, '数学成绩诊断报告.docx');
+        const xlsx = join(dir, '数学成绩诊断数据.xlsx');
+        const man = join(dir, 'practice', 'manifest.json');
+    /* 答题卡：整理成「每生一个子目录 + p01.jpg」的结构，传给报告做缩略图/查看原图 */
+        const sheetFiles = allF.filter((f) => f && f.kind === 'sheet').map((f) => String(f.path || '')).filter(Boolean);
+        const sheetsDir = join(dir, 'sheets');
+        try {
+          for (const sf of sheetFiles) {
+            if (/\.zip$/i.test(sf)) {
+              try { mkdirSync(sheetsDir, { recursive: true }); execFileSync('powershell', ['-NoProfile', '-Command', "Expand-Archive -LiteralPath '" + sf.replace(/'/g, "''") + "' -DestinationPath '" + sheetsDir.replace(/'/g, "''") + "' -Force"], { windowsHide: true, timeout: 120000 }); } catch { /* 忽略 */ }
+            } else if (/\.(jpg|jpeg|png|webp|bmp)$/i.test(sf)) {
+              const nm = basename(sf).replace(/\.[^.]+$/, '').replace(/^(sheet|paper|answer)-/i, '');
+              let stu = nm.replace(/[_-]?(p|P)?0?\d{1,2}$/, '') || nm;
+              /* build_report 要求目录名形如「学号_姓名」 */
+              try {
+                if (!/^\d+_/.test(stu) && !globalThis.__wbStuMap) {
+                  const dgs = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
+                  const m0 = {};
+                  for (const st0 of (dgs.students || [])) m0[st0.name] = String(st0.id || '');
+                  globalThis.__wbStuMap = m0;
+                }
+                const id0 = globalThis.__wbStuMap && globalThis.__wbStuMap[stu];
+                if (id0) stu = id0 + '_' + stu;
+              } catch { /* 忽略 */ }
+              const sd = join(sheetsDir, stu);
+              mkdirSync(sd, { recursive: true });
+              copyFileSync(sf, join(sd, /p\d+\./i.test(nm) ? basename(sf) : 'p01.jpg'));
+            } else if (/\.pdf$/i.test(sf)) {
+              mkdirSync(sheetsDir, { recursive: true });
+              copyFileSync(sf, join(sheetsDir, basename(sf)));
+            }
+          }
+        } catch { /* 忽略 */ }
+        const hasAnswerDir = existsSync(sheetsDir) && readdirSync(sheetsDir).some((n) => { try { return statSync(join(sheetsDir, n)).isDirectory(); } catch { return false; } });
+
+        const rArgs = [join(sk, 'build_report.py'), '--diag', join(dir, 'diagnosis.json'), '--out-docx', docx, '--out-xlsx', xlsx];
+        for (const n of (existsSync(join(dir, 'raw')) ? readdirSync(join(dir, 'raw')) : [])) {
+          if (/综合成绩表.*\.xlsx$/i.test(n)) { rArgs.push('--school-rank', join(dir, 'raw', n)); break; }
+        }
+        if (existsSync(man)) rArgs.push('--practice-manifest', man);
+        if (hasAnswerDir) rArgs.push('--answer-dir', sheetsDir);
+        else {
+          const pdf = sheetFiles.find((x) => /\.pdf$/i.test(x));
+          if (pdf) rArgs.push('--answer-pdf', pdf);
+        }
+        try {
+          for (const x0 of prevCompareArgs(prevPkg)) rArgs.push(x0);
+        } catch { /* 忽略 */ }
+        r = exec(rArgs);
+        let okRep = r.ok && existsSync(docx) && existsSync(xlsx);
+        mark('report', '生成 Word / Excel', okRep ? 'done' : 'fail', okRep ? '报告与 Excel 已生成' : r.out.slice(0, 150));
+                /* 变式：缺哪个单元就自动开 AI 会话补齐（已有部分变式也会补齐），最多等 10 分钟 */
+        try {
+          const mv0 = missingVariantUnits(dir);
+          if (mv0.miss.length && paperFiles.length) {
+            const ev0 = await ensureVariants(ctx, dir, examName, className, mark);
+            mark('variants', '生成同构变式', ev0.ok ? 'done' : 'fail', ev0.ok ? '变式已补齐' : ('自动补齐变式失败：' + (ev0.reason || ('仍缺 ' + (ev0.miss || []).map((u) => '第' + u.no + '题').join('、')))));
+          }
+        } catch { /* 忽略 */ }
+        /* 变式是否齐全（按失分单元核对，不只看文件存在） */
+        try {
+          const mv1 = missingVariantUnits(dir);
+          let nVarKeys = 0;
+          try { const v1 = JSON.parse(readFileSync(join(dir, 'variants.json'), 'utf8')); nVarKeys = v1 && v1.items ? Object.keys(v1.items).length : 0; } catch { nVarKeys = 0; }
+          if (!mv1.miss.length && nVarKeys > 0) mark('variants', '生成同构变式', 'done', '变式已就绪（' + nVarKeys + ' 个题号，覆盖全部失分单元）');
+          else {
+            const evNote = VAR_LAST_ERR.get(dir) || '';
+            mark('variants', '生成同构变式', 'fail', '缺变式：' + mv1.miss.map((u) => '第' + u.no + '题').join('、') + '（' + (evNote ? '自动补齐失败：' + evNote : '补弱练习未生成；补齐后可点「重新生成补弱练习」') + '）');
+          }
+        } catch { /* 忽略 */ }
+        /* 考点兜底：若 topics.json 缺失或仍是自动标注的泛化词（选择题/填空/解答…），用变式自带的考点补齐 */
+        try {
+          const vf = join(dir, 'variants.json');
+          if (existsSync(vf)) {
+            const vj = JSON.parse(readFileSync(vf, 'utf8'));
+            const vitems = (vj && vj.items) || {};
+            const sj = JSON.parse(readFileSync(join(dir, 'scores.json'), 'utf8'));
+            let curT = {};
+            try { const tj0 = JSON.parse(readFileSync(join(dir, 'topics.json'), 'utf8')); for (const x0 of (tj0.items || [])) curT[String(x0.no)] = String(x0.topic || ''); } catch { curT = {}; }
+            const badRe = /^(选择题?|填空题?|解答题?|计算题?|判断题?|综合题?|其他|未标注知识点)$/;
+            const sItems = (sj.items || []);
+            const needFix = sItems.some((it) => { const tp = String(curT[String(it.no)] || '').trim(); return !tp || badRe.test(tp); });
+            if (needFix) {
+              const tItems = sItems.map((it) => {
+                const no = String(it.no);
+                let tp = String(curT[no] || '').trim();
+                if (!tp || badRe.test(tp)) {
+                  const arr = vitems[no];
+                  if (Array.isArray(arr) && arr[0] && arr[0].topic) tp = String(arr[0].topic);
+                  else if (no.indexOf('-') > 0) {
+                    const ab = no.split('-'); const ts = [];
+                    for (let q = Number(ab[0]); q <= Number(ab[1]); q += 1) { const a2 = vitems[String(q)]; if (Array.isArray(a2) && a2[0] && a2[0].topic) ts.push(String(a2[0].topic)); }
+                    if (ts.length) tp = '填空综合（' + Array.from(new Set(ts)).slice(0, 2).join('、') + '）';
+                  }
+                }
+                if (!tp) tp = '未标注知识点';
+                return { no, full: it.full, type: it.type || '', topic: tp };
+              });
+              const outT2 = { exam: { name: examName || (sj.exam || {}).name || '', subject: '数学' }, items: tItems };
+              writeFileSync(join(dir, 'topics.json'), JSON.stringify(outT2, null, 1), 'utf8');
+              try {
+                const tpKey2 = String(examName || '').replace(/[\\/:*?"<>|]/g, '_');
+                if (tpKey2) { const tpDir = join(root(), 'teaching', 'my-workbench', 'topics'); mkdirSync(tpDir, { recursive: true }); writeFileSync(join(tpDir, tpKey2 + '.json'), JSON.stringify(outT2, null, 1), 'utf8'); }
+              } catch { /* 忽略 */ }
+            }
+          }
+        } catch { /* 忽略 */ }
+        /* AI 写的考点表：统一成标准格式；若考点有变化则重跑诊断 + 题库 + 报告 */
+        try {
+          const tfile = join(dir, 'topics.json');
+          if (existsSync(tfile)) {
+            const tj = JSON.parse(readFileSync(tfile, 'utf8'));
+            const scores0 = JSON.parse(readFileSync(join(dir, 'scores.json'), 'utf8'));
+            let items0 = [];
+            if (tj && Array.isArray(tj.items)) items0 = tj.items.map((x) => ({ no: String(x.no), topic: String(x.topic || ''), full: x.full, type: x.type }));
+            else if (tj && typeof tj === 'object') items0 = Object.keys(tj).filter((k) => /^\d+(-\d+)?$/.test(k)).map((k) => ({ no: k, topic: String(tj[k] && tj[k].topic ? tj[k].topic : tj[k]) }));
+            if (items0.length) {
+              const baseMap = {};
+              for (const it0 of (scores0.items || [])) baseMap[String(it0.no)] = it0;
+              const normItems = items0.filter((x) => baseMap[x.no]).map((x) => ({ no: x.no, full: baseMap[x.no].full, type: baseMap[x.no].type || x.type || '', topic: x.topic || '未标注知识点' }));
+              if (normItems.length) {
+                const outT = { exam: { name: examName || (scores0.exam || {}).name || '', subject: '数学' }, items: normItems };
+                writeFileSync(tfile, JSON.stringify(outT, null, 1), 'utf8');
+                const dgNow = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
+                const nowMap = {};
+                for (const it1 of (dgNow.item_stats || [])) nowMap[String(it1.no)] = it1.topic;
+                const changed = normItems.some((x) => nowMap[x.no] && nowMap[x.no] !== x.topic);
+                if (changed) {
+                  exec([join(sk, 'diagnose.py'), '--scores', join(dir, 'scores.json'), '--paper', tfile, '--out', join(dir, 'diagnosis.json')]);
+                  const dgNew = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
+                  writeFileSync(join(dir, 'paper.json'), JSON.stringify({ items: (dgNew.item_stats || []).map((it1) => ({ no: it1.no, full: it1.full, type: it1.type, topic: it1.topic })) }, null, 1), 'utf8');
+                  try {
+                    exec([join(sk, 'build_error_bank.py'), '--diag', join(dir, 'diagnosis.json'), '--paper', join(dir, 'paper.json'), '--exam', examName || '本次考试', '--out', join(dir, '错题库'), '--pages-dir', join(dir, 'pages'), '--crops', join(dir, 'crops.json')]);
+                  } catch { /* 忽略 */ }
+                  try {
+                    const org1 = {};
+                    for (const it1 of (dgNew.item_stats || [])) { const no1 = String(it1.no); const cp1 = join(dir, 'crops', 'q' + no1 + '.png'); org1[no1] = { type: it1.type || '', full: it1.full || 0, stem: '第 ' + no1 + ' 题（原卷原题）', answer: '', analysis: '', figure: existsSync(cp1) ? cp1 : '', ocr: '' }; }
+                    writeFileSync(join(dir, 'originals.json'), JSON.stringify({ exam: examName || '', items: org1 }, null, 1), 'utf8');
+                  } catch { /* 忽略 */ }
+                  try { exec([join(WB_PLUGIN_DIR, 'make_bank_specs.py'), dir]); } catch { /* 忽略 */ }
+                  try { r = exec(rArgs); okRep = r.ok && existsSync(docx) && existsSync(xlsx); mark('report', '生成 Word / Excel', okRep ? 'done' : 'fail', okRep ? '报告与 Excel 已生成（按新考点）' : String(r.out || '').slice(0, 150)); } catch { /* 忽略 */ }
+                }
+              }
+            }
+          }
+        } catch { /* 忽略 */ }
+        /* 变式同步到全局库（供以后同场考试复用） */
+        try {
+          if (existsSync(join(dir, 'variants.json'))) {
+            const vdir = join(root(), 'teaching', 'my-workbench', 'variants');
+            mkdirSync(vdir, { recursive: true });
+            copyFileSync(join(dir, 'variants.json'), join(vdir, String(examName || '').replace(/[\\/:*?"<>|]/g, '_') + '.json'));
+          }
+        } catch { /* 忽略 */ }
+
+/* 本任务产出的 topics.json 同步到全局，供下次诊断（--paper）使用 */
+        try {
+          if (existsSync(join(dir, 'topics.json'))) {
+            const tp2 = join(root(), 'teaching', 'my-workbench', 'topics');
+            mkdirSync(tp2, { recursive: true });
+            copyFileSync(join(dir, 'topics.json'), join(tp2, String(examName || '').replace(/[\\/:*?"<>|]/g, '_') + '.json'));
+          }
+        } catch { /* 忽略 */ }
+        /* 旧的「错题重做」逐人卷已由后面的 A3 补弱练习替代，不再重复生成（省时） */
+        /* 按《补弱练习生成提示词》生成 A3 双栏两页个人补弱练习 */
+        let weakOk = false;
+        try {
+          const weakDir = join(dir, 'practice', '个人练习');
+          /* 答案 PDF → 页图，附在每份练习结尾 */
+          try {
+            if (!existsSync(join(dir, 'answer-pages'))) {
+              const upDay = join(root(), 'teaching', 'my-workbench', 'uploads', todayStr());
+              let ansPdf = '';
+              if (existsSync(upDay)) { const n0 = readdirSync(upDay).find((n) => /^answer-.*\.pdf$/i.test(n)); if (n0) ansPdf = join(upDay, n0); }
+              if (!ansPdf) ansPdf = allP.find((x) => /answer-.*\.pdf$/i.test(x)) || '';
+              if (ansPdf && existsSync(ansPdf)) {
+                const pr3 = await Promise.resolve(runPy([join(WB_PLUGIN_DIR, 'pdf_split.py'), ansPdf, join(dir, 'answer-pages'), '110'], dir));
+              }
+            }
+          } catch { /* 忽略 */ }
+          /* 用技能包的 build_student_practice.py + build_practice.py 生成（与模板一致的 A3 双栏） */
+          try {
+            const dg0 = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
+            const ocr0 = existsSync(join(dir, 'ocr-text.json')) ? JSON.parse(readFileSync(join(dir, 'ocr-text.json'), 'utf8')) : {};
+            const org0 = {};
+            for (const it0 of (dg0.item_stats || [])) {
+              const no0 = String(it0.no); const cp0 = join(dir, 'crops', 'q' + no0 + '.png');
+              org0[no0] = { type: it0.type || '', full: it0.full || 0, stem: '第 ' + no0 + ' 题（原卷原题）', answer: '', analysis: '', figure: existsSync(cp0) ? cp0 : '', ocr: String(ocr0[no0] || '').slice(0, 300) };
+            }
+            writeFileSync(join(dir, 'originals.json'), JSON.stringify({ exam: examName || '', items: org0 }, null, 1), 'utf8');
+          } catch { /* 忽略 */ }
+          const bankArgs = (function () { try { return readdirSync(dir).filter((n0) => /^bank-spec-\d+\.json$/.test(n0)).map((n0) => join(dir, n0)); } catch { return []; } })();
+          const pkgArgs = [join(root(), 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts', 'build_student_practice.py'), '--diag', join(dir, 'diagnosis.json'), '--banks', ...(bankArgs.length ? bankArgs : [join(dir, 'diagnosis.json')]), '--originals', join(dir, 'originals.json'), '--variants', join(dir, 'variants.json'), '--a3', '--class-name', plat, '--exam-name', examName || '本次考试', '--out-dir', weakDir, '--manifest', join(dir, 'practice', 'manifest.json'), '--specs-out', join(dir, 'practice', 'specs.json')];
+          if (existsSync(join(dir, '错题库'))) pkgArgs.push('--cards-root', join(dir, '错题库'));
+          const wr = await Promise.resolve(runPy(pkgArgs, dir));
+          /* 成功判定：脚本正常退出 + 个人练习目录里确有文档 + 清单存在（清单可能写在 practice/manifest.json 或 个人练习/manifest.json） */
+          const weakDocs = (function () { try { return readdirSync(weakDir).filter((f) => /^补弱练习-.*\.docx$/.test(f)).length; } catch { return 0; } })();
+          const weakMan = [join(weakDir, 'manifest.json'), join(dir, 'practice', 'manifest.json')].find((p0) => existsSync(p0)) || '';
+          weakOk = !!(wr.ok && weakDocs > 0 && weakMan);
+          if (!weakOk) {
+            practiceNote = summarizePracticeOut(wr && wr.out) || '补弱练习未生成';
+            mark('practice', '建错题库 + 每人练习', 'fail', '补弱练习未生成：' + practiceNote + (VAR_LAST_ERR.get(dir) ? '（' + VAR_LAST_ERR.get(dir) + '）' : ''));
+          } else {
+            mark('practice', '建错题库 + 每人练习', 'done', '每人补弱练习已生成（' + weakDocs + ' 份，A3 双栏；原题=原卷裁图）');
+          }
+          let nw = weakDocs;
+          if (weakOk) {
+            try {
+              for (const fn0 of readdirSync(join(dir, 'practice'))) {
+                if (/^补弱练习-.*\.docx$/.test(fn0)) {
+                  const full0 = join(dir, 'practice', fn0);
+                  if (/个人练习/.test(full0)) continue;
+                  try { rmSync(full0, { force: true }); } catch { /* 忽略 */ }
+                }
+              }
+            } catch { /* 忽略 */ }
+            try {
+              for (const fn1 of readdirSync(weakDir)) {
+                if (/^补弱练习-.*\.docx$/.test(fn1)) {
+                  try { copyFileSync(join(weakDir, fn1), join(dir, 'practice', fn1)); } catch { /* 忽略 */ }
+                }
+              }
+              /* 清单保持 build_student_practice 的原格式（报告按它生成练习清单），确保它在 practice 根（不能被清理步骤删掉） */
+              try { if (weakMan && !existsSync(join(dir, 'practice', 'manifest.json'))) copyFileSync(weakMan, join(dir, 'practice', 'manifest.json')); } catch { /* 忽略 */ }
+            } catch { /* 忽略 */ }
+                        mark('practice', '建错题库 + 每人练习', 'done', '每人补弱练习已生成（' + nw + ' 份，A3 双栏；原题=原卷裁图）');
+          }
+        } catch { /* 忽略 */ }
+                const variantsReady = existsSync(join(dir, 'variants.json'));
+        /* 练习生成成功后，重建一次报告/Excel，让「练习清单」与链接生效 */
+        if (weakOk) { try { r = exec(rArgs); okRep = r.ok && existsSync(docx) && existsSync(xlsx); } catch { /* 忽略 */ } }
+        const allOk = okRep && weakOk;   /* 报告 + 补弱练习都成功才算全部完成；缺变式时如实报错，不再假装完成 */
+        a = saveRec(data, cls, examName, dir, dirName, allP, steps, allOk ? 'done' : 'failed');
+        /* 结束即自动同步：整体学情（最新分析）、班级名单、错题库、诊断趋势——页面无需刷新即可看到 */
+        let synced = { ok: false };
+        try {
+          mark('sync', '同步整体学情 / 名单 / 错题库', 'doing', '');
+          synced = syncAnalysisDeliverables(root(), a, cls);
+          const syncMsg = synced.ok
+            ? ('已自动同步：整体学情/个人学情、班级名单 ' + synced.students + ' 人、错题库 ' + synced.bank + ' 题')
+            : ('同步提示：' + (synced.reason || '部分未同步'));
+          mark('sync', '同步整体学情 / 名单 / 错题库', 'done', syncMsg);
+          a.steps = steps;
+          a.syncedAt = a.createdAt;
+          a.at = a.at || a.createdAt;
+          a.name = a.name || ((cls ? cls.name + ' · ' : '') + (examName || '成绩分析'));
+        } catch { /* 忽略 */ }
+        try {
+          /* 以磁盘最新数据为准再合并一次记录（保留同步写入的名单/错题库/同步标记），避免长任务期间其它写入被覆盖 */
+          const fresh = readData(root()).data;
+          fresh.analyses = (fresh.analyses || []).filter((x) => x.id !== a.id && !(x.classId === a.classId && x.examName === a.examName));
+          fresh.analyses.push(a);
+          delete fresh.analysisRunning;
+          save(fresh);
+        } catch { /* 忽略 */ }
+        const failDetail = ((steps.find((x) => x.status === 'fail') || {}).detail || '');
+        json(res, 200, { ok: allOk, reportOk: okRep, practiceOk: weakOk, waiting: false, variantsReady, analysis: a, steps, reason: allOk ? '' : (failDetail || (okRep ? '部分步骤未完成' : '报告未生成')), elapsed: Math.round((Date.now() - t0) / 1000) });
+      } catch (e) {
+        const msg = String((e && e.message) || e);
+        try { appendFileSync(join(root(), 'teaching', 'my-workbench', 'analysis', 'job-errors.log'), nowIso() + ' rebuild-run: ' + String((e && e.stack) || e) + '\n'); } catch { /* 忽略 */ }
+        try { const fr0 = readData(root()).data; delete fr0.analysisRunning; save(fr0); } catch { /* 忽略 */ }
+        json(res, 200, { ok: false, reportOk: false, practiceOk: false, reason: '服务端出错：' + msg.slice(0, 160), steps });
+      }
+    }
+
+    /* 一键分析：分步流水线（前端能看到每一步） */
+    add('/my-workbench/api/analysis/run', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cls = data.classes.find((c) => c.id === b.classId) || null;
+      const exam = data.exams.find((e) => e.id === b.examId) || null;
+      const job = {
+        id: newId('j_'),
+        classId: cls ? cls.id : '',
+        examId: exam ? exam.id : '',
+        scope: String(b.scope || '') === 'grade' ? 'grade' : 'class',
+        wantBank: b.wantBank !== false,
+        status: 'running',
+        startedAt: nowIso(),
+        finishedAt: '',
+        reportFiles: (Array.isArray(b.reportFiles) ? b.reportFiles : []).map((f) => ({ path: String(f.path || ''), name: String(f.name || '') })),
+        steps: [
+          { key: 'login', label: '登录七天网络', status: 'wait', detail: '' },
+          { key: 'scores', label: '拉取学生成绩', status: 'wait', detail: '' },
+          { key: 'materials', label: '下载试卷 / 答题卡', status: 'wait', detail: '' },
+          { key: 'stats', label: '统计分数段与名次', status: 'wait', detail: '' },
+          { key: 'summary', label: '生成班级考试简介', status: 'wait', detail: '' },
+          { key: 'prepare', label: '取数据（上传报告 / 七天网络）', status: 'wait', detail: '' },
+          { key: 'diagnose', label: '逐人逐题诊断', status: 'wait', detail: '' },
+          { key: 'report', label: '生成 Word / Excel 诊断', status: 'wait', detail: '' },
+        ],
+      };
+      /* 新一次分析开始前，清掉这个班旧的分析记录 + 旧目录（只删 analysis 下的，别的地方不碰） */
+      const anaBase = join(root(), 'teaching', 'my-workbench', 'analysis');
+      const inAna = (p0) => {
+        try { return wbIsInside(anaBase, p0); } catch { return false; }
+      };
+      const oldOnes = (data.analyses || []).filter((a) => a.classId === job.classId);
+      for (const a of oldOnes) {
+        try { if (a.dir && inAna(a.dir) && existsSync(a.dir)) rmSync(a.dir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+      }
+      if (data.analysisJob && data.analysisJob.id && data.analysisJob.id !== job.id) {
+        const oldWork = join(anaBase, 'skill-' + data.analysisJob.id);
+        try { if (existsSync(oldWork)) rmSync(oldWork, { recursive: true, force: true }); } catch { /* 忽略 */ }
+      }
+      data.analyses = (data.analyses || []).filter((a) => a.classId !== job.classId);
+      try {
+        data.analysisJob = job;
+        save(data);
+        json(res, 200, { ok: true, job });
+        runAnalysisJob(job.id);
+      } catch (e) {
+        json(res, 200, { ok: false, reason: '启动分析失败：' + String((e && e.message) || e).slice(0, 120) });
+      }
+    });
+
+    /* 七天网络 */
+    add('/my-workbench/api/qitian/login', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const account = String(b.account || '').trim();
+      let password = String(b.password || '');
+      if (!password) {
+        const { data: d0 } = readData(root());
+        const q = d0.settings.qitian || {};
+        if (q.account === account && q.password) password = q.password;
+      }
+      if (!account || !password) { json(res, 400, { ok: false, reason: '账号和密码都要填' }); return; }
+      const r = await loginQitian({ account, password, role: String(b.role || 'teacher') });
+      if (r.ok) {
+        const { data } = readData(root());
+        const keep = b.remember !== false ? password : '';
+        data.settings.qitian = {
+          account,
+          password: keep,
+          role: String(b.role || 'teacher'),
+          lastLoginAt: nowIso(),
+        };
+        save(data);
+      }
+      json(res, 200, r);
+    });
+
+    add('/my-workbench/api/qitian/status', ['GET'], async (req, res) => {
+      const { data } = readData(root());
+      const q = data.settings.qitian || {};
+      json(res, 200, {
+        ok: true,
+        loggedIn: qitianState().loggedIn,
+        account: q.account || '',
+        hasPassword: !!q.password,
+        role: q.role || 'teacher',
+        lastLoginAt: q.lastLoginAt || '',
+      });
+    });
+
+    add('/my-workbench/api/qitian/exams', ['GET'], async (req, res) => {
+      if (!qitianState().loggedIn) {
+        const { data } = readData(root());
+        const q = data.settings.qitian || {};
+        if (q.account && q.password) await loginQitian({ account: q.account, password: q.password });
+      }
+      const r = await listQitianExams();
+      json(res, 200, r);
+    });
+
+    /* 选了一场考试 → 直接从七天网络拉成绩，匹配到本班后入库 */
+    add('/my-workbench/api/qitian/importScores', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cls = data.classes.find((c) => c.id === b.classId) || data.classes.find((c) => c.name === b.className);
+      const km = String(b.km || '数学');
+      /* 没登录但记住了密码 → 自动登录 */
+      if (!qitianState().loggedIn) {
+        const q = data.settings.qitian || {};
+        if (q.account && q.password) {
+          const lg = await loginQitian({ account: q.account, password: q.password });
+          if (!lg.ok) {
+            json(res, 200, { ok: false, code: lg.code || 'LOGIN', reason: '自动登录失败：' + (lg.reason || '') });
+            return;
+          }
+        }
+      }
+      let fetched;
+      try {
+        fetched = await fetchQitianScores({ examGuid: String(b.examGuid || ''), km });
+      } catch (e) {
+        json(res, 200, { ok: false, code: (e && e.code) || 'ERROR', reason: String((e && e.message) || e) });
+        return;
+      }
+      const plat = String(b.platformClassName || '').trim();
+      let matched = fetched.rows;
+      if (plat) matched = fetched.rows.filter((r) => String(r.className) === plat);
+      else if (cls) matched = fetched.rows.filter((r) => sameClass(r.className, cls.name));
+      if (!matched.length) {
+        json(res, 200, {
+          ok: false,
+          code: 'NO_CLASS_MATCH',
+          reason: '没有匹配到班级「' + (cls ? cls.name : '') + '」的成绩。平台上的班级名：' + fetched.classNameSet.join('、'),
+          classes: fetched.classNameSet,
+        });
+        return;
+      }
+      const students = matched.map((r) => ({ name: r.studentName, score: r.score, no: r.studentCode }));
+      const exam = {
+        id: newId('e_'),
+        classId: cls ? cls.id : '',
+        className: cls ? cls.name : '',
+        name: String(b.examName || '七天网络考试'),
+        date: todayStr(b.date),
+        subject: km,
+        full: Number(b.full) || 150,
+        source: 'qitian',
+        examGuid: String(b.examGuid || ''),
+        students,
+        createdAt: nowIso(),
+      };
+      const dup = data.exams.findIndex((x) => x.classId === exam.classId && x.name === exam.name);
+      if (dup >= 0) data.exams[dup] = exam; else data.exams.push(exam);
+      save(data);
+      json(res, 200, { ok: true, imported: students.length, exam: { ...exam, stats: examStats(exam) }, classes: fetched.classNameSet });
+    });
+
+    /* 选了一场考试 → 开新会话，让 AI 用七天网络技能把成绩拉回来 */
+    add('/my-workbench/api/qitian/import', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cls = data.classes.find((c) => c.id === b.classId) || data.classes.find((c) => c.name === b.className);
+      const examName = String(b.examName || '');
+      const prompt = [
+        '请从七天网络（7net）导入考试成绩。',
+        '',
+        '【班级】' + (cls ? cls.name : '（未选班级）'),
+        '【考试】' + (examName || '（未指定）') + (b.examGuid ? '｜examGuid=' + b.examGuid : ''),
+        '',
+        '执行要求：',
+        '1. 按 qitian-paper-export-zzp1024 技能里的接口说明登录（www.7net.cc 表单登录，Cookie 7netticket；fx.7net.cc 取成绩）。',
+        '2. 取到「学生姓名 + 分数」后，调用 wb_exam_save 工具存成本次考试（className、name、date、full、students）。',
+        '3. 若缺账号密码或平台要求验证码，先向我要，不要编造数据。',
+        '4. 完成后回报：导入人数、均分、最高分、最低分。',
+      ].join('\n');
+      const h = await handoff(ctx, prompt);
+      json(res, 200, { ok: true, handoff: h });
+    });
+
+    try { ctx.effect?.(() => disposers, 'my-workbench: routes'); } catch { /* 忽略 */ }
+    done.routes = disposers.length;
+  };
+
+  /* ---------- 分析任务执行器 ---------- */
+  const patchJob = (jobId, fn) => {
+    try {
+      const r0 = workspaceRoot(ctx);
+      const { data } = readData(r0);
+      const job = data.analysisJob;
+      if (!job || job.id !== jobId) return null;
+      fn(job, data);
+      writeData(r0, data);
+      return { job, data };
+    } catch (e) {
+      try { console.warn('[my-workbench] patchJob 失败：' + String((e && e.message) || e)); } catch { /* 忽略 */ }
+      return null;
+    }
+  };
+
+  async function runAnalysisJob(jobId) {
+    const r0 = workspaceRoot(ctx);
+    const mark = (key, status, detail) => patchJob(jobId, (job) => {
+      const s = job.steps.find((x) => x.key === key);
+      if (s) { s.status = status; if (detail != null) s.detail = detail; }
+    });
+    try {
+      const { data } = readData(r0);
+      const job = data.analysisJob;
+
+      /* 1. 登录 */
+      mark('login', 'doing', '');
+      let loggedIn = qitianState().loggedIn;
+      if (!loggedIn) {
+        const q = data.settings.qitian || {};
+        if (q.account && q.password) {
+          const lg = await loginQitian({ account: q.account, password: q.password });
+          loggedIn = !!lg.ok;
+          mark('login', lg.ok ? 'done' : 'fail', lg.ok ? '已自动登录 ' + q.account : (lg.reason || '登录失败'));
+        } else {
+          mark('login', 'skip', '没保存账号密码，可先到「成绩单 → 从七天网络导入」登录一次');
+        }
+      } else mark('login', 'done', '已登录');
+
+      /* 2. 成绩 */
+      mark('scores', 'doing', '');
+      patchJob(jobId, (j, d) => {
+        const ex = d.exams.find((e) => e.id === job.examId);
+        if (!ex) return;
+        if (ex.students && ex.students.length) {
+          const st = analyzeExam(d.classes.find((c) => c.id === job.classId), ex);
+          const s = j.steps.find((x) => x.key === 'scores');
+          if (s) { s.status = 'done'; s.detail = '已有 ' + ex.students.length + ' 人成绩'; }
+        }
+      });
+      let cur = readData(r0).data;
+      let exam = cur.exams.find((e) => e.id === job.examId);
+      if (exam && (!exam.students || !exam.students.length) && loggedIn && exam.examGuid) {
+        try {
+          const f = await fetchQitianScores({ examGuid: exam.examGuid, km: exam.subject || '数学' });
+          const cls = cur.classes.find((c) => c.id === job.classId);
+          const rows = cls ? f.rows.filter((r) => sameClass(r.className, cls.name)) : f.rows;
+          if (rows.length) {
+            patchJob(jobId, (j, d) => {
+              const ex = d.exams.find((e) => e.id === job.examId);
+              ex.students = rows.map((r) => ({ name: r.studentName, score: r.score, no: r.studentCode }));
+              const s = j.steps.find((x) => x.key === 'scores');
+              if (s) { s.status = 'done'; s.detail = '拉取 ' + rows.length + ' 人'; }
+            });
+          } else {
+            mark('scores', 'fail', '平台上没匹配到这个班的成绩');
+          }
+        } catch (e) {
+          mark('scores', 'fail', String((e && e.message) || e));
+        }
+      } else if (!exam || !exam.students || !exam.students.length) {
+        mark('scores', 'skip', '这场考试没有成绩，也没有可用的平台考试号');
+      }
+
+      /* 3. 材料：教师端没有「整卷下载」权限，改走「查看答卷」逐人取图 */
+      mark('materials', 'doing', '正在从七天网络取答题卡（教师端逐人）…');
+      try {
+        const qm = (readData(r0).data.settings.qitian || {});
+        if (qm.account && qm.password) {
+          if (!qitianState().loggedIn) await loginQitian({ account: qm.account, password: qm.password });
+          const list = await listQitianExams();
+          const want = String((exam && exam.name) || '');
+          /* 按名字相似度挑平台考试；「折合后」那种是合成成绩，没有扫描图，要排在后面 */
+          const score = (e) => {
+            const n = String(e.examName || '');
+            let sc = 0;
+            if (n === want) sc += 100;
+            if (want && n.indexOf(want) >= 0) sc += 60;
+            if (want && want.length >= 12 && n.indexOf(want.slice(0, 12)) >= 0) sc += 30;
+            if (/折合/.test(n)) sc -= 50;
+            return sc;
+          };
+          const targets = (list && list.ok ? list.exams : []).filter((e) => score(e) > 0)
+            .sort((a, b) => score(b) - score(a)).slice(0, 2);
+          let got = 0;
+          let total = 0;
+          const dirS = join(r0, 'teaching', 'my-workbench', 'analysis', 'skill-' + jobId, 'sheets');
+          mkdirSync(dirS, { recursive: true });
+          const clsName = (function () {
+            const c0 = (readData(r0).data.classes || []).find((x) => x.id === job.classId);
+            return c0 ? c0.name : '';
+          })();
+          for (const target of targets) {
+            /* 直接按平台成绩表拿「姓名 + 考号」，不依赖本地 students 是否带考号 */
+            let rows = [];
+            try {
+              const f = await fetchQitianScores({ examGuid: target.examGuid, km: (exam && exam.subject) || '数学' });
+              rows = ((f && f.ok ? f.rows : []) || []).filter((r) => !clsName || sameClass(r.className, clsName));
+            } catch { rows = []; }
+            if (!rows.length) continue;
+            total = rows.length;
+            for (const r of rows) {
+              try {
+                const urls = await fetchPaperImages({ examGuid: target.examGuid, km: (exam && exam.subject) || '数学', studentCode: r.studentCode });
+                if (!urls || !urls.length) continue;
+                const buf = Buffer.from(await (await fetch(urls[0])).arrayBuffer());
+                writeFileSync(join(dirS, String(r.studentName || r.studentCode) + '.jpg'), buf);
+                got += 1;
+                if (got % 5 === 0) mark('materials', 'doing', '答题卡 ' + got + '/' + total + ' 人…');
+              } catch { /* 单人失败跳过 */ }
+            }
+            if (got) break;
+          }
+          mark('materials', got ? 'done' : 'skip',
+            got ? ('已取到 ' + got + '/' + (total || got) + ' 人答题卡')
+              : '平台没给到答卷图：可能这场还没扫描，或需要学校管理员账号（ks.7net.cc）才有整卷');
+        } else {
+          mark('materials', 'skip', '没保存七天网络账号，跳过答题卡；可手动上传试卷/答案/答题卡');
+        }
+      } catch (e) {
+        mark('materials', 'skip', '取答题卡失败：' + String((e && e.message) || e).slice(0, 80));
+      }
+
+      /* 4. 统计 */
+      mark('stats', 'doing', '');
+      cur = readData(r0).data;
+      exam = cur.exams.find((e) => e.id === job.examId);
+      const clsNow = cur.classes.find((c) => c.id === job.classId);
+      if (!exam || !exam.students || !exam.students.length) {
+        mark('stats', 'fail', '没有学生成绩，算不了');
+        mark('summary', 'skip', '');
+        patchJob(jobId, (j) => { j.status = 'failed'; j.finishedAt = nowIso(); });
+        return;
+      }
+      const a = analyzeExam(clsNow, exam);
+      mark('stats', 'done', '均分 ' + a.avg + '｜' + a.personal.length + ' 人');
+
+      /* 5. 简介 */
+      mark('summary', 'doing', '');
+      patchJob(jobId, (j, d) => {
+        const ex = d.exams.find((e) => e.id === job.examId);
+        if (ex) { ex.summary = a.summary; ex.analysisAt = nowIso(); }
+        const s = j.steps.find((x) => x.key === 'summary');
+        if (s) { s.status = 'done'; s.detail = '已生成'; }
+      });
+
+      /* 6-8. 技能包：清洗 → 诊断 → 出 Word/Excel */
+      const jobNow = readData(r0).data.analysisJob || {};
+      const clsJob = (readData(r0).data.classes || []).find((c) => c.id === jobNow.classId) || null;
+      let reportFiles = (jobNow.reportFiles || []).filter((f) => f.path && existsSync(f.path));
+      /* 兜底：前端没把文件传过来，但 uploads 里已经有解压好的报告，就自动捡起来用 */
+      if (!reportFiles.length) {
+        try {
+          const upDir = join(r0, 'teaching', 'my-workbench', 'uploads');
+          const days = readdirSync(upDir).sort().slice(-2);
+          const found = [];
+          const walk = (d0, depth) => {
+            if (depth > 8) return;
+            let ns = [];
+            try { ns = readdirSync(d0); } catch { return; }
+            for (const n of ns) {
+              const full = join(d0, n);
+              let st = null;
+              try { st = statSync(full); } catch { continue; }
+              if (st && st.isDirectory()) walk(full, depth + 1);
+              else if (/\.(xlsx|xls|pdf|csv)$/i.test(n)) found.push(full);
+            }
+          };
+          const exName = String((jobNow.examName) || (exam && exam.name) || '');
+          const digits = (exName.match(/\d{8}/) || [])[0]
+            || (exName.match(/20\d{2}\D{1,2}\D{1,2}/) || [''])[0].replace(/\D/g, '');
+          const repDirs = [];
+          for (const day of days) {
+            let list = [];
+            try { list = readdirSync(join(upDir, day)); } catch { continue; }
+            for (const n of list) if (n.startsWith('report-')) repDirs.push(join(upDir, day, n));
+          }
+          const pickedDirs = digits ? repDirs.filter((d0) => basename(d0).indexOf(digits) >= 0) : [];
+          const useDirs = (pickedDirs.length ? pickedDirs : repDirs).slice().sort((x, y) => {
+            try { return statSync(y).mtimeMs - statSync(x).mtimeMs; } catch { return 0; }
+          }).slice(0, 1);
+          for (const d0 of useDirs) walk(d0, 0);
+          reportFiles = found.slice(0, 3000).map((f) => ({ path: f, name: basename(f) }));
+        } catch { /* 忽略 */ }
+      }
+      const work = join(r0, 'teaching', 'my-workbench', 'analysis', 'skill-' + jobId);
+      mkdirSync(join(work, 'raw'), { recursive: true });
+      const dataDir = join(work, 'data');
+      const scoresList = [];
+
+      /* 6. 取数据：优先用上传的原始分报告；没有就自己去七天网络取 */
+      mark('prepare', 'doing', '');
+      let copied = 0;
+      for (const f of reportFiles) {
+        try { copyFileSync(f.path, join(work, 'raw', basename(f.path))); copied++; } catch { /* 单个失败忽略 */ }
+      }
+      if (copied) {
+        const rp = runPy([join(SKILL_SCRIPTS, 'prepare_grades.py'), '--src', join(work, 'raw'), '--subject', (exam && exam.subject) || '数学', '--out', dataDir], work);
+        if (rp.ok && existsSync(dataDir)) {
+          for (const n of readdirSync(dataDir)) if (/^scores-.*\.json$/.test(n)) scoresList.push(join(dataDir, n));
+        }
+        mark('prepare', scoresList.length ? 'done' : 'fail', scoresList.length ? ('已解析 ' + copied + ' 份报告') : String(rp.out || '').slice(0, 180));
+      } else {
+        const q = (readData(r0).data.settings.qitian || {});
+        if (q.account && q.password) {
+          const tk = classToken(clsJob && clsJob.name);
+          const gradeName = tk.grade === '8' ? '八年级' : tk.grade === '7' ? '七年级' : '九年级';
+          const nm = String((exam && exam.name) || '');
+          let keyword = '期中';
+          for (const k of ['期中', '期末', '月考', '模拟', '联考']) if (nm.includes(k)) { keyword = k; break; }
+          mark('prepare', 'doing', '正在从七天网络取「' + gradeName + keyword + '」的数据…');
+          const rf = runPy([join(SKILL_SCRIPTS, 'fetch_qitian_items.py'),
+            '--grade', gradeName, '--subject', (exam && exam.subject) || '数学',
+            '--exam-name', keyword, '--no-converted', '--out', dataDir], work, { QITIAN_PHONE: q.account, QITIAN_PWD: q.password });
+          if (rf.ok && existsSync(dataDir)) {
+            for (const n of readdirSync(dataDir)) if (/^scores-.*\.json$/.test(n)) scoresList.push(join(dataDir, n));
+          }
+          const rfOut = String(rf.out || '');
+          if (!scoresList.length && /No module named 'requests'/.test(rfOut)) {
+            mark('prepare', 'skip', '本机 Python 缺 requests 库，七天网络自动取数不可用；请把「原始分报告」压缩包拖进来（这一步就能解析）。');
+          } else {
+            mark('prepare', scoresList.length ? 'done' : 'fail',
+              scoresList.length ? ('已从七天网络取到 ' + gradeName + ' 数据') : rfOut.slice(-180));
+          }
+        } else {
+          mark('prepare', 'skip', '没保存七天网络账号，也没有上传原始分报告');
+        }
+      }
+
+      if (scoresList.length) {
+        /* 7. 诊断：只留「当前班级」，绝不把整年级算进来 */
+        let scoresUse = scoresList[0];
+        try {
+          const raw = JSON.parse(readFileSync(scoresUse, 'utf8'));
+          const keep = (raw.students || []).filter((s) => sameClass(s.class, (clsJob && clsJob.name) || ''));
+          if (keep.length && keep.length < (raw.students || []).length) {
+            const ck = keep[0].class;
+            const stats = (raw.item_stats || {})[ck] || (raw.item_stats || {})['全校'] || {};
+            raw.students = keep;
+            raw.item_stats = { 全校: stats };
+            raw.exam = Object.assign({}, raw.exam || {}, { name: ((raw.exam && raw.exam.name) || '') + ' · ' + ck });
+            const fp = join(work, 'data', 'scores-class.json');
+            writeFileSync(fp, JSON.stringify(raw), 'utf8');
+            scoresUse = fp;
+          }
+        } catch { /* 过滤失败就用原文件 */ }
+        mark('diagnose', 'doing', '');
+        const diag = runPy([join(SKILL_SCRIPTS, 'diagnose.py'), '--scores', scoresUse, '--out', join(work, 'diagnosis.json')], work);
+        mark('diagnose', diag.ok ? 'done' : 'fail', diag.ok ? '诊断完成' : String(diag.out || '').slice(0, 180));
+
+        if (diag.ok && (readData(r0).data.analysisJob || {}).wantBank !== false) {
+          try {
+            const dj = JSON.parse(readFileSync(join(work, 'diagnosis.json'), 'utf8'));
+            const diagNames = (dj.students || []).map((s) => String(s.name || s.student || '').trim()).filter(Boolean);
+            if (diagNames.length) {
+              patchJob(jobId, (j, d) => {
+                const cc = d.classes.find((c) => c.id === j.classId);
+                if (!cc) return;
+                const have = new Set(cc.students.map((x) => String(x).trim()));
+                for (const n of diagNames) have.add(n);
+                cc.students = Array.from(have);
+              });
+            }
+            const lowItems = (dj.items || []).filter((it) => Number(it.rate) <= 0.7 && Number(it.rate) >= 0);
+            if (lowItems.length) {
+              patchJob(jobId, (j, d) => {
+                const ex = d.exams.find((e) => e.id === j.examId);
+                const cc = d.classes.find((c) => c.id === j.classId);
+                const keep = (d.errorBank || []).filter((b) => !(b.classId === (cc ? cc.id : '') && b.examName === (ex ? ex.name : '')));
+                const jobScope = (j.scope === 'grade') ? 'grade' : 'class';
+                for (const it of lowItems) {
+                  keep.push({
+                    id: newId('b_'), scope: jobScope, classId: cc ? cc.id : '', examId: ex ? ex.id : '', examName: ex ? ex.name : '',
+                    no: String(it.no || ''), type: String(it.type || ''), topic: String(it.topic || ''),
+                    score: Number(it.full) || 0, rate: Number(it.rate) || 0, avg: Number(it.avg) || 0,
+                    zeroCount: Number(it.zero) || 0, file: '', createdAt: nowIso(),
+                  });
+                }
+                d.errorBank = keep;
+              });
+            }
+          } catch { /* 忽略 */ }
+        }
+
+        /* 8. 出 Word / Excel */
+        mark('report', 'doing', '');
+        try {
+        if (diag.ok) {
+          const outXlsx = join(work, '数学成绩诊断数据.xlsx');
+          const outDocx = join(work, '数学成绩诊断报告.docx');
+          const rr2 = runPy([join(SKILL_SCRIPTS, 'build_report.py'), '--diag', join(work, 'diagnosis.json'),
+            '--out-docx', outDocx, '--out-xlsx', outXlsx], work);
+          if (rr2.ok && existsSync(outXlsx)) {
+            const table = readDiagnosisTable(outXlsx, work);
+            let practice = null;
+            try {
+              const genPy = join(work, 'gen_practice.py');
+              writeFileSync(genPy, GEN_PRACTICE_PY, 'utf8');
+              const gp = runPy([genPy, join(work, 'diagnosis.json'), join(work, 'practice', 'individual')], work);
+              const mf = join(work, 'practice', 'individual', 'manifest.json');
+              if (gp.ok && existsSync(mf)) practice = { dir: join(work, 'practice', 'individual'), manifest: JSON.parse(readFileSync(mf, 'utf8')) };
+            } catch { /* 练习失败不影响报告 */ }
+            patchJob(jobId, (j, d) => {
+              const ex = d.exams.find((e) => e.id === j.examId);
+              if (ex) {
+                let runCount = 0, runAvg = 0, runPass = 0;
+                try {
+                  const rr0 = (table && table.rows) || [];
+                  const hi = rr0[0] ? rr0[0].findIndex((h) => String(h).indexOf('总分') >= 0) : -1;
+                  const vals = hi >= 0 ? rr0.slice(1).map((r) => Number(String(r[hi]).replace(/[^\d.-]/g, ''))).filter((n) => Number.isFinite(n)) : [];
+                  runCount = vals.length;
+                  if (runCount) {
+                    runAvg = Math.round((vals.reduce((a, b) => a + b, 0) / runCount) * 10) / 10;
+                    runPass = Math.round((vals.filter((v) => v >= 90).length / runCount) * 1000) / 10;
+                  }
+                } catch { /* 忽略 */ }
+                const runRec = {
+                  at: nowIso(), dir: work, docx: existsSync(outDocx) ? outDocx : '', xlsx: outXlsx,
+                  table, practice,
+                  count: runCount, avg: runAvg, passRate: runPass,
+                  practiceList: (table && table.extra && table.extra.practiceList) ? table.extra.practiceList : null,
+                };
+                ex.skillRuns = (ex.skillRuns || []).concat([runRec]).slice(-12);
+                ex.skill = {
+                  dir: work, docx: existsSync(outDocx) ? outDocx : '', xlsx: outXlsx, at: nowIso(), table, practice,
+                  practiceList: (table && table.extra && table.extra.practiceList) ? table.extra.practiceList : null,
+                };
+              }
+              const s = j.steps.find((x) => x.key === 'report');
+              if (s) { s.status = 'done'; s.detail = 'Word + Excel 已生成'; }
+            });
+          } else {
+            mark('report', 'fail', String(rr2.out || '').slice(0, 180));
+          }
+        } else {
+          mark('report', 'skip', '诊断没成功，跳过出报告');
+        }
+        } catch (eR) {
+          mark('report', 'fail', '出报告出错：' + String((eR && eR.message) || eR).slice(0, 140));
+        }
+      } else {
+        mark('diagnose', 'skip', '没有可诊断的数据');
+        mark('report', 'skip', '');
+      }
+      patchJob(jobId, (j) => { j.status = 'done'; j.finishedAt = nowIso(); });
+
+    } catch (e) {
+      try {
+        const lg = join(r0, 'teaching', 'my-workbench', 'analysis', 'job-errors.log');
+        writeFileSync(lg, '[' + nowIso() + '] ' + String((e && e.stack) || e) + String.fromCharCode(10), { flag: 'a', encoding: 'utf8' });
+      } catch { /* 忽略 */ }
+      patchJob(jobId, (j) => {
+        j.status = 'failed';
+        j.finishedAt = nowIso();
+        j.error = String((e && e.message) || e || '未知错误').slice(0, 200);
+        const st = j.steps.find((x) => x.status === 'doing');
+        if (st) { st.status = 'fail'; st.detail = j.error.slice(0, 120); }
+      });
+    }
+  }
+
+  /* ---------- 课前提醒 ---------- */
+  const sentToday = new Map();   /* key: date|courseId */
+  
+  async function sendReminder(text, title0) {
+    const title = String(title0 || '上课提醒');
+    const { data } = readData(workspaceRoot(ctx));
+    const r = (data.settings && data.settings.reminder) || {};
+    if (r.channel === 'serverchan' && r.token) {
+      try {
+        const res = await fetch('https://sctapi.ftqq.com/' + encodeURIComponent(r.token) + '.send', {
+          method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ title, desp: text }).toString(),
+        });
+        const j = await res.json().catch(() => ({}));
+        if (res.ok && (j.code === 0 || j.code === undefined)) return { ok: true, via: 'serverchan' };
+        return { ok: false, via: 'serverchan', err: 'Server酱返回：' + JSON.stringify(j).slice(0, 160) };
+      } catch (e) {
+        return { ok: false, via: 'serverchan', err: '连不上 Server酱：' + String((e && e.message) || e) };
+      }
+    }
+    if (r.channel === 'pushplus' && r.token) {
+      try {
+        const res = await fetch('https://www.pushplus.plus/send', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ token: r.token, title, content: text, template: 'txt' }),
+        });
+        const j = await res.json().catch(() => ({}));
+        if (res.ok && (j.code === 200 || j.code === undefined)) return { ok: true, via: 'pushplus' };
+        return { ok: false, via: 'pushplus', err: 'PushPlus返回：' + JSON.stringify(j).slice(0, 160) };
+      } catch (e) {
+        return { ok: false, via: 'pushplus', err: '连不上 PushPlus：' + String((e && e.message) || e) };
+      }
+    }
+    if (r.channel === 'email' && r.email && r.email.user && r.email.pass && r.email.to) {
+      try {
+        const py = [
+          'import smtplib, ssl, sys',
+          'from email.mime.text import MIMEText',
+          'host, port, user, pwd, to, body, title = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]',
+          'msg = MIMEText(body, "plain", "utf-8")',
+          'msg["Subject"] = title',
+          'msg["From"] = user',
+          'msg["To"] = to',
+          'ctx = ssl.create_default_context()',
+          'with smtplib.SMTP_SSL(host, port, context=ctx) as s:',
+          '    s.login(user, pwd)',
+          '    s.sendmail(user, [to], msg.as_string())',
+          'print("ok")',
+        ].join(String.fromCharCode(10));
+        const dir0 = join(workspaceRoot(ctx), 'teaching', 'my-workbench', 'tmp');
+        mkdirSync(dir0, { recursive: true });
+        const f = join(dir0, 'mail.py');
+        writeFileSync(f, py, 'utf8');
+        const rp = runPy([f, r.email.host, String(r.email.port || 465), r.email.user, r.email.pass, r.email.to, text, title], dir0);
+        if (rp.ok) return { ok: true, via: 'email' };
+        return { ok: false, via: 'email', err: String(rp.out || '发信失败').slice(0, 200) };
+      } catch (e) {
+        return { ok: false, via: 'email', err: String((e && e.message) || e) };
+      }
+    }
+    if (r.channel === 'webhook' && r.webhook) {
+      const url = String(r.webhook);
+      try {
+        const body = /qyapi\.weixin\.qq\.com/.test(url)
+          ? { msgtype: 'text', text: { content: text } }
+          : /oapi\.dingtalk\.com/.test(url)
+            ? { msgtype: 'text', text: { content: text } }
+            : /open\.feishu\.cn/.test(url)
+              ? { msg_type: 'text', content: { text } }
+              : { text };
+        const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        if (res.ok) return { ok: true, via: 'webhook' };
+        return { ok: false, via: 'webhook', err: 'HTTP ' + res.status };
+      } catch (e) {
+        return { ok: false, via: 'webhook', err: String((e && e.message) || e) };
+      }
+    }
+    /* 系统通知（本机，最私密）：写 ps1 文件执行，失败自动退回托盘气泡 */
+    try {
+      const safe = String(text).replace(/[<>&]/g, ' ');
+      const safeTitle = String(title).replace(/[<>&'\r\n]/g, ' ').slice(0, 40);
+      const ps1 = [
+        "$ErrorActionPreference='Stop'",
+        'try {',
+        '  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null',
+        '  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument',
+        "  $xml.LoadXml('<toast><visual><generic binding=\"template\" template=\"ToastGeneric\"><text>" + safeTitle + "</text><text>" + safe + "</text></generic></visual></toast>')",
+        '  $t = [Windows.UI.Notifications.ToastNotification]::new($xml)',
+        "  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('HDS教师工作台').Show($t)",
+        '  exit 0',
+        '} catch {',
+        '  Add-Type -AssemblyName System.Windows.Forms',
+        '  Add-Type -AssemblyName System.Drawing',
+        '  $n = New-Object System.Windows.Forms.NotifyIcon',
+        '  $n.Icon = [System.Drawing.SystemIcons]::Information',
+        '  $n.Visible = $true',
+        "  $n.ShowBalloonTip(8000, '" + safeTitle + "', '" + safe.replace(/'/g, "''") + "', [System.Windows.Forms.ToolTipIcon]::Info)",
+        '  Start-Sleep -Seconds 8',
+        '  $n.Visible = $false',
+        '  exit 0',
+        '}',
+      ].join(String.fromCharCode(13, 10));
+      const dir0 = join(workspaceRoot(ctx), 'teaching', 'my-workbench', 'tmp');
+      mkdirSync(dir0, { recursive: true });
+      const f = join(dir0, 'toast.ps1');
+      writeFileSync(f, String.fromCharCode(0xFEFF) + ps1, 'utf8');
+      execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', f], { stdio: 'ignore', timeout: 30000 });
+      return { ok: true, via: 'system' };
+    } catch (e) {
+      return { ok: false, via: 'system', err: '系统通知被拦截（可改用邮件或 Server酱）' };
+    }
+  }
+
+  const mins0 = (d) => d.getHours() * 60 + d.getMinutes();
+
+  function startReminderLoop() {
+    const tick = async () => {
+      try {
+        const root0 = workspaceRoot(ctx);
+        const { data } = readData(root0);
+        const r = (data.settings && data.settings.reminder) || {};
+        /* 以课程表数据为准：节次时间、课程、提前分钟、Server酱 SendKey */
+        let ct = null;
+        try { ct = wbReadVaultJson(join(root0, 'teaching', 'course-table', 'data.json'), root0, 'course'); } catch { ct = null; }
+        let timetable = (data.timetable || []).filter((t) => { const cn0 = String(t.className || ''); return cn0 && !/教研|会议|培训|值日|班会|活动/.test(cn0); });
+        let advance = Number(r.advance || 10);
+        let courseEnabled = !!r.enabled;
+        if (ct && Array.isArray(ct.courses) && Array.isArray(ct.periods) && ct.courses.length) {
+          const ps0 = ct.periods;
+          /* 只按“班级实际课程”提醒（教研/会议等非班级条目不算），有 N 节课就提醒 N 次 */
+          timetable = actualClassCourses(ct, data).map((cc) => {
+            const p0 = ps0.find((q) => q.id === cc.periodStartId) || {};
+            const p1 = ps0.find((q) => q.id === cc.periodEndId) || p0;
+            return { id: cc.id, weekday: cc.weekday, start: p0.start || '', end: p1.end || p0.end || '', className: cc.className || '', subject: cc.subject || '', note: cc.note || '', remind: cc.remind !== false, remindMinutes: cc.remindMinutes };
+          });
+          const cr = ct.reminder || {};
+          if (Number(cr.defaultMinutes)) advance = Number(cr.defaultMinutes);
+          /* 课表界面也能设置上课提醒：以课表侧的开关为准；已经显式保存过其他渠道时不被旧的 sctKey 改回 Server酱 */
+          if (cr.sctKey && !r.token) { r.token = String(cr.sctKey); if (!r.channel || r.channel === 'system') r.channel = 'serverchan'; }
+          courseEnabled = !!(cr.desktop || cr.wechat);
+        }
+        /* 两路提醒相互独立：只开教学备忘提醒时，不要求课前提醒也勾着 */
+        const memoEnabled = !!r.memoEnabled;
+        if (!courseEnabled && !memoEnabled) return;
+        const now = new Date();
+        const wd = now.getDay() === 0 ? 7 : now.getDay();
+        const pad2 = (n) => String(n).padStart(2, '0');
+        const today = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate());
+        const mins = now.getHours() * 60 + now.getMinutes();
+        /* 提醒截止日（含当天）：超过后不再提醒；未设置则默认到本月最后一天 */
+        const untilStr = (function () {
+          const u = String(r.remindUntil || '').slice(0, 10);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(u)) return u;
+          return now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate());
+        })();
+        if (today > untilStr) return;
+
+        /* 每天 07:00 一条早报：天气 + 上午第一节课（顺带列今天全部课） */
+        if (courseEnabled && r.morningBrief !== false) {
+          const lastBrief = (data.settings.lastMorningBrief || '');
+          const nowMin = mins0(now);
+          if (lastBrief !== today && nowMin >= 7 * 60 && nowMin < 9 * 60) {
+            const todays = timetable.filter((t) => Number(t.weekday) === wd)
+              .slice().sort((a, b) => String(a.start).localeCompare(String(b.start)));
+            if (todays.length) {
+              const wObj = (data.settings.weather || {});
+              const p = wObj.payload || {};
+              const fresh = (Date.now() - Number(wObj.at || 0)) < 6 * 3600 * 1000;
+              const lines = ['【今日早报】' + today];
+              if (p && p.ok && fresh) {
+                lines.push('天气：' + (p.city || '本地') + ' ' + p.current.text + ' ' + p.current.temp + '°C，'
+                  + Math.round(p.today.min) + '~' + Math.round(p.today.max) + '°C'
+                  + (p.today.pop != null ? '（降水 ' + p.today.pop + '%）' : '')
+                  + '；明天 ' + Math.round(p.tomorrow.min) + '~' + Math.round(p.tomorrow.max) + '°C ' + p.tomorrow.text);
+                if (p.advice) lines.push('建议：' + p.advice);
+              }
+              lines.push('上午第一节：' + todays[0].start + ' ' + (todays[0].className || '') + ' ' + (todays[0].subject || ''));
+              lines.push('今天共 ' + todays.length + ' 节：' + todays.map((t) => t.start + ' ' + (t.className || '')).join('；'));
+              const sent = await sendReminder(lines.join(String.fromCharCode(10)));
+              if (sent && sent.ok) {
+                const d1 = readData(root0);
+                d1.data.settings.lastMorningBrief = today;
+                writeData(root0, d1.data);
+              }
+            }
+          }
+        }
+
+        let memoIncludedNow = false;
+        if (courseEnabled) for (const t of timetable) {
+          if (Number(t.weekday) !== wd) continue;
+          const m = /^(\d{1,2}):(\d{2})$/.exec(String(t.start || ''));
+          if (!m) continue;
+          const startMin = Number(m[1]) * 60 + Number(m[2]);
+          const lead = startMin - mins;
+          if (t.remind === false) continue;
+          /* 只在用户设置的“上课前 advance 分钟”那一分钟提醒：不到点不发，过时不补（不再在整个提前窗口内补发） */
+          if (lead !== Number(advance ?? 10)) continue;
+          const key = today + '|' + String(r.planAt || '') + '|' + (t.id || (t.className + t.start));
+          if (sentToday.has(key)) continue;
+          sentToday.set(key, true);
+          /* 与“今日课程”“教学备忘”两张卡片同源：第1行是即将开始的课程，第2行（若开启备忘提醒且有未完成项）是实际备忘内容 */
+          const msg = courseReminderText(t, lead, memoEnabled, data);
+          if (memoEnabled && memoReminderLine(data)) memoIncludedNow = true;
+          await sendReminder(msg);
+        }
+
+        /* 教学备忘提醒：只在每天设定时间的那一分钟触发，过时不补；把未完成备忘的真实内容拿出来 */
+        if (memoEnabled) {
+          const mt = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(r.memoTime || '20:00'));
+          const memoMin = mt ? Number(mt[1]) * 60 + Number(mt[2]) : 20 * 60;
+          if (mins === memoMin && String(r.lastMemoReminder || '') !== today) {
+            const memoLine = memoReminderLine(data);
+            if (!memoLine) {
+              /* 到点时没有未完成项：今天不打扰，只记下今天已检查过 */
+              const dNil = readData(root0);
+              dNil.data.settings.reminder.lastMemoReminder = today;
+              writeData(root0, dNil.data);
+            } else if (memoIncludedNow) {
+              /* 这分钟恰好也在提醒上课，备忘已作为课程提醒的第2行发出，不再重复单发 */
+              const dDup = readData(root0);
+              dDup.data.settings.reminder.lastMemoReminder = today;
+              writeData(root0, dDup.data);
+            } else {
+              const nl = String.fromCharCode(10);
+              const sentMemo = await sendReminder(['【教学备忘提醒】', memoLine].join(nl), '教学备忘提醒');
+              if (sentMemo && sentMemo.ok) {
+                const d1 = readData(root0);
+                d1.data.settings.reminder.lastMemoReminder = today;
+                writeData(root0, d1.data);
+              }
+            }
+          }
+        }
+      } catch { /* 忽略 */ }
+    };
+    setInterval(tick, 60000);
+    setTimeout(tick, 8000);
+  }
+
+  /* ---------- 自动导入四率表：监听「下载」文件夹 ---------- */
+  let fourRateTimer = null;
+  async function autoImportFourRate() {
+    try {
+      const root0 = workspaceRoot(ctx);
+      const { data } = readData(root0);
+      const seen = (data.settings.fourrateSeen || []).slice(-60);
+      const home = process.env.USERPROFILE || process.env.HOME || '';
+      const dirs = [join(home, 'Downloads'), join(home, 'Desktop')].filter(Boolean);
+      const work = join(root0, 'teaching', 'my-workbench', 'tmp');
+      mkdirSync(work, { recursive: true });
+      for (const d0 of dirs) {
+        let names = [];
+        try { names = readdirSync(d0); } catch { continue; }
+        for (const n of names) {
+          if (!/四率|一分四率/i.test(n)) continue;
+          if (!/\.(xlsx|xls|pdf)$/i.test(n)) continue;
+          const full = join(d0, n);
+          let st = null;
+          try { st = statSync(full); } catch { continue; }
+          const key = n + '|' + st.size + '|' + Math.round(st.mtimeMs);
+          if (seen.indexOf(key) >= 0) continue;
+          const isPdf = /\.pdf$/i.test(n);
+          const pyF = join(work, isPdf ? 'fourrate_pdf.py' : 'fourrate.py');
+          writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY : FOURRATE_PY, 'utf8');
+          const out = join(work, 'fourrate.json');
+          const rp = runPy([pyF, full, out], work);
+          if (rp.ok && existsSync(out)) {
+            const rows = JSON.parse(readFileSync(out, 'utf8'));
+            if (rows.length) {
+              let n2 = 0;
+              for (const r0 of rows) {
+                const cls = (data.classes || []).find((c) => sameClass(c.name, r0.className));
+                if (!cls) continue;
+                cls.teacher = String(r0.teacher || '').trim();
+                n2++;
+              }
+              if (n2) {
+                log('四率表自动导入：' + n2 + ' 个班的任课老师（' + n + '）');
+                save(data);
+              }
+            }
+          }
+          data.settings.fourrateSeen = (data.settings.fourrateSeen || []).concat([key]).slice(-60);
+          save(data);
+        }
+      }
+    } catch (e) { log('四率表自动导入失败：' + String((e && e.message) || e)); }
+  }
+  try { fourRateTimer = setInterval(() => { autoImportFourRate(); }, 120000); setTimeout(() => { autoImportFourRate(); }, 15000); } catch (e) { log(String((e && e.message) || e)); }
+
+  /* 上次没跑完的进度：DSH 重启后标为中断，避免一直显示「进行中」 */
+  try {
+    const { data } = readData(root());
+    const j = data.analysisJob;
+    if (j && j.status === 'running') {
+      j.status = 'failed';
+      j.error = '上次运行被中断（DSH 重启或进程退出）';
+      j.finishedAt = j.finishedAt || nowIso();
+      const st = (j.steps || []).find((x) => x.status === 'doing');
+      if (st) { st.status = 'fail'; st.detail = j.error; }
+      save(data);
+      log('分析任务标记为中断：' + j.error);
+    } else if (j && j.finishedAt && (Date.now() - Date.parse(j.finishedAt)) > 5 * 60 * 1000) {
+      /* 结束超过 5 分钟：进度自动清空，下次分析从零显示 */
+      data.analysisJob = null;
+      save(data);
+      log('分析进度已过期清理');
+    }
+  } catch (e) { log('分析任务恢复失败：' + String((e && e.message) || e)); }
+
+  /* 旧版遗留的 running 记录（没有 steps）标为失败，避免界面一直转 */
+  try {
+    const { data } = readData(root());
+    let n = 0;
+    for (const a of (data.analyses || [])) {
+      if (a.status === 'running' && (!Array.isArray(a.steps) || !a.steps.length)) { a.status = 'failed'; n += 1; }
+    }
+    if (n) { save(data); log('清理旧版分析记录 ' + n + ' 条'); }
+  } catch (e) { log('清理旧记录失败：' + String((e && e.message) || e)); }
+
+  /* 服务端直接执行 junior-math-score-diagnosis 的脚本链 */
+  async function runSkillChain(analysisId, dir, zipPath, className, examName) {
+    const r0 = root();
+    const setStep = (key, status, detail) => {
+      try {
+        const { data } = readData(r0);
+        const a = (data.analyses || []).find((x) => x.id === analysisId);
+        if (!a) return;
+        a.steps = a.steps || [];
+        const st = a.steps.find((x) => x.key === key);
+        if (st) { st.status = status; st.detail = String(detail || '').slice(0, 160); st.at = nowIso(); }
+        if (status === 'done') a.status = 'done';
+        save(data);
+      } catch (e) { /* 忽略 */ }
+    };
+    const skDir = join(r0, 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts');
+    const run = (args) => runPy(args, dir);   /* 同步执行，稳定优先 */
+    try {
+      if (!zipPath) {
+        try {
+          const { data: dd } = readData(r0);
+          const rec = (dd.analyses || []).find((x) => x.id === analysisId);
+          const first = rec && rec.files && rec.files[0] && rec.files[0].path;
+          if (first) {
+            let d0 = dirname(String(first));
+            for (let i = 0; i < 5; i += 1) {
+              if (/report-/.test(basename(d0))) { zipPath = d0; break; }
+              const up = dirname(d0);
+              if (!up || up === d0) break;
+              d0 = up;
+            }
+          }
+        } catch { /* 忽略 */ }
+      }
+      if (!zipPath) { setStep('reports', 'fail', '没拿到压缩包/报表目录，无法开始'); return; }
+      const m = /([七八九]).*?(\d{1,2})/.exec(className) || [];
+      const platName = m[1] ? (m[1] + '年级' + m[2] + '班') : className;
+      setStep('reports', 'doing', '正在从压缩包里找 8 张报表…');
+      const rp = await run([join(skDir, 'find_class_reports.py'), '--src', zipPath, '--class', platName, '--subject', '数学', '--copy-to', join(dir, 'raw'), '--json']);
+      const found = /"小题得分表"/.test(String(rp.out || ''));
+      setStep('reports', found ? 'done' : 'fail', found ? ('已找到报表（' + platName + '）') : '没找到该班报表：' + String(rp.out || '').slice(0, 100));
+      if (!found) return;
+
+      setStep('scores', 'doing', '解析小题得分表…');
+      const rawDir = join(dir, 'raw');
+      let sheet = '';
+      const walk = (d0, depth) => {
+        if (depth > 3 || sheet) return;
+        for (const n of readdirSync(d0)) {
+          const f = join(d0, n);
+          let st = null; try { st = statSync(f); } catch { continue; }
+          if (st.isDirectory()) walk(f, depth + 1);
+          else if (/小题得分表.*\.xlsx$/i.test(n)) sheet = f;
+        }
+      };
+      walk(rawDir, 0);
+      if (!sheet) { setStep('scores', 'fail', '压缩包里没有小题得分表'); return; }
+      /* 七天网络「小题得分表」优先用专用解析器 load_qitian，失败再退回通用 load_scores */
+      let rs = await run([join(skDir, 'load_qitian.py'), '--input', sheet, '--out', join(dir, 'scores.json'), '--exam', examName || '本次考试']);
+      let okScores = /已写出/.test(String(rs.out || ''));
+      if (!okScores) {
+        rs = await run([join(skDir, 'load_scores.py'), '--input', sheet, '--out', join(dir, 'scores.json'), '--exam', examName || '本次考试']);
+        okScores = /已写出/.test(String(rs.out || ''));
+      }
+      setStep('scores', okScores ? 'done' : 'fail', okScores ? String(rs.out).split('\n')[0] : String(rs.out || '').slice(0, 120));
+      if (!okScores) return;
+
+      setStep('diagnose', 'doing', '逐人逐题诊断…');
+      let topicsFile = '';
+      try {
+        const tp = join(r0, 'teaching', 'my-workbench', 'topics');
+        const key = String(examName || '').replace(/[\\/:*?"<>|]/g, '_');
+        const cand = join(tp, key + '.json');
+        if (existsSync(cand)) topicsFile = cand;
+      } catch { /* 忽略 */ }
+      const dArgs = [join(skDir, 'diagnose.py'), '--scores', join(dir, 'scores.json'), '--out', join(dir, 'diagnosis.json')];
+      if (topicsFile) dArgs.push('--paper', topicsFile);
+      let rd = await run(dArgs);
+      if (!rd.ok && topicsFile) rd = run(dArgs.slice(0, 4));   /* 映射格式不合就回退 */
+      const okDiag = rd.ok && /诊断完成/.test(String(rd.out || ''));
+      setStep('diagnose', okDiag ? 'done' : 'fail', okDiag ? '诊断完成' : String(rd.out || '').slice(0, 120));
+      if (!okDiag) return;
+
+      setStep('report', 'doing', '生成每人练习…');
+      const practiceDir = join(dir, 'practice');
+      const man = join(practiceDir, 'manifest.json');
+      await run([join(skDir, 'build_student_practice.py'), '--diag', join(dir, 'diagnosis.json'), '--out-dir', practiceDir, '--manifest', man, '--class-name', platName, '--exam-name', examName || '']) ;
+
+      setStep('report', 'doing', '生成 Word 报告与 Excel…');
+      const docx = join(dir, '数学成绩诊断报告.docx');
+      const xlsx = join(dir, '数学成绩诊断数据.xlsx');
+      /* 综合成绩表给「数学校内排名」；练习清单给 Excel 的练习列 */
+      let rankFile = '';
+      try {
+        for (const n of readdirSync(rawDir)) if (/综合成绩表.*\.xlsx$/i.test(n)) { rankFile = join(rawDir, n); break; }
+      } catch { /* 忽略 */ }
+      const args = [join(skDir, 'build_report.py'), '--diag', join(dir, 'diagnosis.json'), '--out-docx', docx, '--out-xlsx', xlsx];
+      if (rankFile) args.push('--school-rank', rankFile);
+      if (existsSync(man)) args.push('--practice-manifest', man);
+      if (existsSync(join(dir, 'sheets'))) args.push('--answer-dir', join(dir, 'sheets'));
+      const rr = run(args);
+      let okRep = rr.ok && existsSync(docx);
+      let checkNote = '';
+      if (okRep) {
+        try {
+          const cpy = join(dir, 'check.py');
+          writeFileSync(cpy, ANA_CHECK_PY, 'utf8');
+          const cj = join(dir, 'check.json');
+          writeFileSync(cj, JSON.stringify({ xlsx, docx, practice: practiceDir, students: (function () { try { return (JSON.parse(readFileSync(join(dir, 'scores.json'), 'utf8')).students || []).length; } catch { return 0; } })() }), 'utf8');
+          const rc = await run([cpy, cj]);
+          const res = JSON.parse(String(rc.out || '{}').trim().split(String.fromCharCode(10)).pop() || '{}');
+          if ((res.errors || []).length) { okRep = false; checkNote = '自检未通过：' + res.errors.join('；'); }
+          else checkNote = (res.warns || []).length ? ('（自检通过，提示：' + res.warns.join('；') + '）') : '（自检通过）';
+        } catch (e) { checkNote = '（自检脚本失败：' + String((e && e.message) || e).slice(0, 60) + '）'; }
+      }
+      setStep('report', okRep ? 'done' : 'fail', okRep ? ('报告 + Excel' + (existsSync(man) ? ' + 每人练习' : '') + checkNote) : (checkNote || String(rr.out || '').slice(0, 120)));
+
+      /* 有原卷但没有知识点映射 → 开一个会话按原卷标注考点 */
+      try {
+        const tp = join(r0, 'teaching', 'my-workbench', 'topics');
+        const tkey = String(examName || '').replace(/[\\/:*?"<>|]/g, '_') + '.json';
+        if (!existsSync(join(tp, tkey))) {
+          const { data: d4 } = readData(r0);
+          const rec4 = (d4.analyses || []).find((x) => x.id === analysisId);
+          const paper4 = (rec4 && rec4.files || []).map((f) => String(f.path || '')).find((x) => /\.(pdf|docx|jpg|png)$/i.test(x));
+          if (paper4 && existsSync(paper4)) {
+            await handoff(ctx, [
+              '请读这份数学原卷，逐题标注考点，只输出一个 JSON 对象（题号→考点，题号形如 "1"、"11-14"、"23"）。',
+              '【原卷】' + paper4,
+              '【输出文件】' + join(tp, tkey),
+              '【班级成绩分析目录】' + dir,
+              '要求：按安徽中考题位判断（选择题 1-10、填空 11-14、解答 15-23），考点用初中数学教材里的名称（如 实数运算、全等三角形、二次函数、圆的切线、统计与概率）。',
+              '写完后回报：共标注几题、最薄弱 3 个考点。',
+            ].join('\n'));
+            setStep('report', 'done', '报告 + Excel 已生成；已开新会话按原卷标注考点');
+          }
+        }
+      } catch { /* 标注失败不影响交付 */ }
+
+      /* 有原卷才建错题库（没原卷不编造题目图） */
+      try {
+        const { data: d3 } = readData(r0);
+        const rec3 = (d3.analyses || []).find((x) => x.id === analysisId);
+        const paper = (rec3 && rec3.files || []).map((f) => String(f.path || '')).find((x) => /\.(pdf|docx)$/i.test(x));
+        if (paper && existsSync(paper)) {
+          const bankDir = join(dir, '错题库');
+          const rb = await run([join(skDir, 'build_error_bank.py'), '--diag', join(dir, 'diagnosis.json'), '--paper', paper,
+            '--exam', examName || '本次考试', '--out', bankDir, '--max-rate', '0.7']);
+          if (rb.ok) await run([join(skDir, 'bank_index.py'), '--root', bankDir]);
+          setStep('report', 'done', '报告 + Excel + 每人练习 + 班级错题库 已生成');
+        }
+      } catch { /* 错题库失败不影响主产物 */ }
+    } catch (e) {
+      try { appendFileSync(join(dir, 'chain-error.log'), nowIso() + ' ' + String((e && e.stack) || e) + '\n'); } catch { /* 忽略 */ }
+      setStep('reports', 'fail', '执行出错：' + String((e && e.message) || e).slice(0, 100));
+    }
+  }
+
+  /* 分析记录去重：同一场考试分析过多次时，只保留最新一条 */
+  try {
+    const { data } = readData(root());
+    const before = (data.analyses || []).length;
+    const seen = new Set();
+    const keep = [];
+    for (let i = before - 1; i >= 0; i -= 1) {
+      const a = data.analyses[i];
+      const k = String(a.classId || '') + '|' + String(a.examName || a.examId || a.id || '');
+      if (seen.has(k)) continue;
+      seen.add(k);
+      keep.unshift(a);
+    }
+    if (keep.length !== before) {
+      data.analyses = keep;
+      save(data);
+      log('分析记录去重：' + before + ' → ' + keep.length);
+    }
+  } catch (e) { log('分析记录去重失败：' + String((e && e.message) || e)); }
+
+  const shuotiJobs = {};
+  /* ---------- 交付物记录 ---------- */
+  function recordDeliverable(rootDir, rec) {
+    try {
+      const { data } = readData(rootDir);
+      data.deliverables = (data.deliverables || []).concat([{
+        id: newId('d_'),
+        name: String(rec.name || basename(rec.path || '')),
+        path: String(rec.path || ''),
+        kind: String(rec.kind || 'file'),
+        source: String(rec.source || ''),
+        at: nowIso(),
+      }]).slice(-200);
+      writeData(rootDir, data);
+    } catch { /* 忽略 */ }
+  }
+
+  /* ---------- 工具 ---------- */
+  const registerTools = () => {
+    const toolsSvc = svcOf(ctx, 'tools');
+    if (!toolsSvc || typeof toolsSvc.register !== 'function') { log('tools 服务不可用'); return; }
+    const root = () => workspaceRoot(ctx);
+
+    toolsSvc.register({
+      name: 'wb_classes',
+      description: 'HDS教师工作台·查名单：不带参数列所有班级；带 className 返回该班名单；再带 studentName 检查某人在不在班。',
+      parameters: {
+        type: 'object',
+        properties: {
+          className: { type: 'string', description: '班级名，如 九(6)班' },
+          studentName: { type: 'string', description: '学生姓名（可选）' },
+        },
+      },
+      output: { schema: { type: 'object' }, render: (_a, v) => text(v.text) },
+      execute(rawArgs) {
+        const args = rawArgs || {};
+        const { data } = readData(root());
+        const classes = data.classes;
+        if (!classes.length) return Promise.resolve({ text: '还没有班级。可以说：创建班级 九(6)班，名单：张三、李四。', classes: [] });
+        if (!args.className) {
+          const lines = ['班级：共 ' + classes.length + ' 个'];
+          for (const c of classes) lines.push('- ' + c.name + '｜' + c.students.length + ' 人');
+          return Promise.resolve({ text: lines.join('\n'), classes: classes.map((c) => ({ id: c.id, name: c.name, count: c.students.length })) });
+        }
+        const want = String(args.className).trim();
+        const hit = classes.find((c) => c.name === want) || classes.find((c) => c.name.includes(want));
+        if (!hit) return Promise.resolve({ text: '没有找到班级「' + want + '」。现有：' + classes.map((c) => c.name).join('、') });
+        if (args.studentName) {
+          const who = String(args.studentName).trim();
+          const has = hit.students.some((s) => s === who || s.includes(who));
+          return Promise.resolve({ text: hit.name + '｜' + (has ? '在册：' + who : '名单里没有：' + who), found: has, className: hit.name });
+        }
+        return Promise.resolve({ text: hit.name + '｜' + hit.students.length + ' 人\n' + hit.students.join('、'), className: hit.name, students: hit.students });
+      },
+      presentCall: () => ({ card: 'generic', title: 'HDS教师工作台 · 班级', kind: 'read' }),
+    });
+
+    toolsSvc.register({
+      name: 'wb_save_class',
+      description: 'HDS教师工作台·记名单：新建或覆盖一个班的名单（同名整班替换）。students 可传数组或「张三、李四」字符串。',
+      parameters: {
+        type: 'object',
+        properties: {
+          className: { type: 'string' },
+          students: { type: 'string' },
+          color: { type: 'string', description: '色系，如 #4C7DF0（可选）' },
+        },
+        required: ['className', 'students'],
+      },
+      output: { schema: { type: 'object' }, render: (_a, v) => text(v.text) },
+      execute(rawArgs) {
+        const args = rawArgs || {};
+        const nm = String(args.className || '').trim();
+        const names = Array.isArray(args.students) ? args.students.map(String) : String(args.students || '').split(/[、,，;；\s]+/);
+        const students = names.map((s) => s.trim()).filter(Boolean);
+        if (!nm || !students.length) return Promise.resolve({ text: '班级名或名单为空', ok: false });
+        const { data } = readData(root());
+        let cls = data.classes.find((c) => c.name === nm);
+        if (cls) cls.students = students;
+        else { cls = { id: newId('c_'), name: nm, color: String(args.color || PALETTE[data.classes.length % PALETTE.length]), students, createdAt: nowIso() }; data.classes.push(cls); }
+        writeData(root(), data);
+        return Promise.resolve({ text: '已记下：' + nm + '｜' + students.length + ' 人', ok: true, className: nm, count: students.length });
+      },
+      presentCall: (a) => ({ card: 'generic', title: '记名单：' + String((a && a.className) || ''), kind: 'edit' }),
+    });
+
+    toolsSvc.register({
+      name: 'wb_add_lesson',
+      description: 'HDS教师工作台·记一节课：date 缺省今天，start/end 是上课时间段（如 14:20/15:05），className 给哪个班上，subject 科目。',
+      parameters: {
+        type: 'object',
+        properties: {
+          date: { type: 'string' },
+          period: { type: 'number', description: '第几节（可选）' },
+          start: { type: 'string', description: '开始时间 HH:MM' },
+          end: { type: 'string', description: '结束时间 HH:MM' },
+          className: { type: 'string' },
+          subject: { type: 'string' },
+        },
+        required: ['className'],
+      },
+      output: { schema: { type: 'object' }, render: (_a, v) => text(v.text) },
+      execute(rawArgs) {
+        const args = rawArgs || {};
+        const { data } = readData(root());
+        const cls = data.classes.find((c) => c.name === String(args.className || '').trim()) || data.classes.find((c) => c.name.includes(String(args.className || '').trim()));
+        const rec = {
+          id: newId('l_'),
+          date: todayStr(args.date),
+          start: String(args.start || ''),
+          end: String(args.end || ''),
+          classId: cls ? cls.id : '',
+          className: cls ? cls.name : String(args.className || ''),
+          subject: String(args.subject || '数学'),
+          note: args.period ? '第 ' + args.period + ' 节' : '',
+        };
+        data.courses.push(rec);
+        writeData(root(), data);
+        return Promise.resolve({ text: '已记课：' + rec.date + ' ' + (rec.start || '') + ' ' + rec.className + ' ' + rec.subject, ok: true });
+      },
+      presentCall: (a) => ({ card: 'generic', title: '记课：' + String((a && a.className) || ''), kind: 'edit' }),
+    });
+
+    toolsSvc.register({
+      name: 'wb_lessons',
+      description: 'HDS教师工作台·查课：返回某天（缺省今天）的课。',
+      parameters: { type: 'object', properties: { date: { type: 'string' } } },
+      output: { schema: { type: 'object' }, render: (_a, v) => text(v.text) },
+      execute(rawArgs) {
+        const date = todayStr((rawArgs || {}).date);
+        const { data } = readData(root());
+        const list = data.courses.filter((c) => c.date === date).sort((a, b) => String(a.start).localeCompare(String(b.start)));
+        if (!list.length) return Promise.resolve({ text: date + ' 还没有课。', date, count: 0 });
+        return Promise.resolve({ text: date + '｜' + list.length + ' 节\n' + list.map((l) => '- ' + (l.start || '') + '-' + (l.end || '') + ' ' + l.className + ' ' + l.subject).join('\n'), date, count: list.length });
+      },
+      presentCall: () => ({ card: 'generic', title: 'HDS教师工作台 · 今日课程', kind: 'read' }),
+    });
+
+    toolsSvc.register({
+      name: 'wb_exam_save',
+      description: 'HDS教师工作台·存一次考试成绩：className、name（考试名）、date、full（满分）、students（[{name,score}]）。用于七天网络导入或手工录入。',
+      parameters: {
+        type: 'object',
+        properties: {
+          className: { type: 'string' },
+          name: { type: 'string' },
+          date: { type: 'string' },
+          full: { type: 'number' },
+          students: { type: 'array', description: '[{name, score}]' },
+        },
+        required: ['className', 'name', 'students'],
+      },
+      output: { schema: { type: 'object' }, render: (_a, v) => text(v.text) },
+      execute(rawArgs) {
+        const args = rawArgs || {};
+        const { data } = readData(root());
+        const cls = data.classes.find((c) => c.name === String(args.className || '').trim()) || data.classes.find((c) => c.name.includes(String(args.className || '').trim()));
+        const ex = {
+          id: newId('e_'),
+          classId: cls ? cls.id : '',
+          className: cls ? cls.name : String(args.className || ''),
+          name: String(args.name || '未命名考试'),
+          date: todayStr(args.date),
+          subject: '数学',
+          full: Number(args.full) || 150,
+          source: 'chat',
+          students: (Array.isArray(args.students) ? args.students : []).map((s) => ({ name: String((s && s.name) || ''), no: String((s && s.no) || ''), score: Number((s && s.score) || 0) })).filter((s) => s.name),
+          createdAt: nowIso(),
+        };
+        /* 同一班同一场考试（忽略标点差异）只留一条：已有则更新，不再重复 push */
+        const kNow = normExamKey(ex.name);
+        const sameCls = (e) => (ex.classId && e.classId ? e.classId === ex.classId : String(e.className || '') === String(ex.className || ''));
+        const dupIdx = data.exams.findIndex((e) => e && normExamKey(e.name) === kNow && sameCls(e));
+        let savedEx = ex;
+        if (dupIdx >= 0) {
+          const old = data.exams[dupIdx];
+          ex.id = old.id || ex.id;
+          if (old.examGuid) ex.examGuid = old.examGuid;
+          if (old.source) ex.source = old.source;
+          if (old.analysisAt) ex.analysisAt = old.analysisAt;
+          if (old.analysisId) ex.analysisId = old.analysisId;
+          if (!ex.classId) ex.classId = old.classId || '';
+          if (!ex.className) ex.className = old.className || '';
+          ex.createdAt = old.createdAt || ex.createdAt;
+          data.exams[dupIdx] = ex;
+          savedEx = ex;
+        } else {
+          data.exams.push(ex);
+        }
+        writeData(root(), data);
+        const st = examStats(savedEx);
+        return Promise.resolve({ text: '已存考试：' + savedEx.className + '｜' + savedEx.name + '｜' + st.count + ' 人｜均分 ' + st.avg + '｜及格率 ' + st.passRate + '%', ok: true, examId: savedEx.id, stats: st });
+      },
+      presentCall: (a) => ({ card: 'generic', title: '存成绩：' + String((a && a.name) || ''), kind: 'edit' }),
+    });
+
+    toolsSvc.register({
+      name: 'wb_bank_save',
+      description: 'HDS教师工作台·写班级错题库：className、examName、items（[{no,topic,type,score,rate,avg,zeroCount,file}]）。同一考试同一题号会覆盖。',
+      parameters: {
+        type: 'object',
+        properties: {
+          className: { type: 'string' },
+          examName: { type: 'string' },
+          items: { type: 'array', description: '[{no,topic,type,score,rate,avg,zeroCount,file}]' },
+        },
+        required: ['className', 'examName', 'items'],
+      },
+      output: { schema: { type: 'object' }, render: (_a, v) => text(v.text) },
+      execute(rawArgs) {
+        const args = rawArgs || {};
+        const items = Array.isArray(args.items) ? args.items : [];
+        if (!items.length) return Promise.resolve({ text: 'items 为空', ok: false, added: 0 });
+        const { data } = readData(root());
+        const cls = data.classes.find((c) => c.name === String(args.className || '').trim()) || data.classes.find((c) => c.name.includes(String(args.className || '').trim()));
+        let added = 0;
+        for (const it of items) {
+          const rec = {
+            id: newId('b_'), classId: cls ? cls.id : '', examId: '', examName: String(args.examName || ''),
+            no: String(it.no || ''), type: String(it.type || ''), topic: String(it.topic || ''),
+            score: Number(it.score) || 0, rate: Number(it.rate) || 0, avg: Number(it.avg) || 0,
+            zeroCount: Number(it.zeroCount) || 0, file: String(it.file || ''), createdAt: nowIso(),
+          };
+          const dup = data.errorBank.findIndex((x) => x.classId === rec.classId && x.examName === rec.examName && x.no === rec.no);
+          if (dup >= 0) data.errorBank[dup] = rec; else data.errorBank.push(rec);
+          added++;
+        }
+        writeData(root(), data);
+        return Promise.resolve({ text: '错题库已写入 ' + added + ' 题（班级：' + (cls ? cls.name : '未匹配') + '）', ok: true, added });
+      },
+      presentCall: (a) => ({ card: 'generic', title: '错题库：' + String((a && a.examName) || ''), kind: 'edit' }),
+    });
+
+    toolsSvc.register({
+      name: 'wb_save_timetable',
+      description: 'HDS教师工作台·写课程表：把识别/整理好的每周课程写进工作台。items 每项 {weekday:1-7（周一到周日）, period, className, subject, start:"08:00", end:"08:45"}；replace=true 先清空再写（导入课程表用），false 追加。',
+      parameters: {
+        type: 'object',
+        properties: {
+          items: { type: 'array', description: '[{weekday, period, className, subject, start, end}]' },
+          replace: { type: 'boolean', description: 'true = 先清空整张课程表再写' },
+        },
+        required: ['items'],
+      },
+      output: { schema: { type: 'object' }, render: (_a, v) => text(v.text) },
+      execute(rawArgs) {
+        const args = rawArgs || {};
+        const items = Array.isArray(args.items) ? args.items : [];
+        if (!items.length) return Promise.resolve({ text: 'items 为空', ok: false, added: 0 });
+        const root = workspaceRoot(ctx);
+        const { data } = readData(root);
+        if (args.replace === true) data.timetable = [];
+        for (const it of items) {
+          const cls = data.classes.find((c) => c.name === String(it.className || '').trim()) || data.classes.find((c) => c.name.includes(String(it.className || '').trim()));
+          data.timetable.push({
+            id: newId('t_'),
+            weekday: Math.min(7, Math.max(1, Number(it.weekday) || 1)),
+            period: Number(it.period) || 0,
+            classId: cls ? cls.id : '',
+            className: cls ? cls.name : String(it.className || ''),
+            subject: String(it.subject || '数学'),
+            start: String(it.start || '08:00'),
+            end: String(it.end || '08:45'),
+          });
+        }
+        const t = nowIso();
+        data.timetableImports = (data.timetableImports || []).map((x) => (x.status === 'pending'
+          ? { ...x, status: 'done', doneAt: t, count: data.timetable.length }
+          : x));
+        writeData(root, data);
+        return Promise.resolve({ text: '课程表已写入 ' + items.length + ' 节（当前共 ' + data.timetable.length + ' 节）', ok: true, added: items.length });
+      },
+      presentCall: () => ({ card: 'generic', title: 'HDS教师工作台 · 课程表', kind: 'edit' }),
+    });
+
+    done.tools = 7;
+  };
+
+  /* ---------- 系统提示词 ---------- */
+  const registerPrompt = () => {
+    const sp = svcOf(ctx, 'systemPrompt');
+    if (!sp || typeof sp.section !== 'function') return;
+    sp.section({
+      name: 'tool:my-workbench',
+      order: 3000,
+      text: () => [
+        '用户自建的小工作台（my-workbench v0.2）已装配，数据在 <工作区>/teaching/my-workbench/data.json。',
+        '- 班级名单：wb_classes 查、wb_save_class 记；',
+        '- 课程表：wb_save_timetable 写每周模板（weekday 1-7），wb_add_lesson 记单次课、wb_lessons 查某天；',
+        '- 用户资料与教材版本在 settings.profile（面板首次打开会要求填写）；',
+        '- 考试成绩：wb_exam_save 存（七天网络导入或手工录入后都走它）；',
+        '- 错题库：wb_bank_save 写（同一考试同一题号覆盖）。',
+        '- 面板「学情分析」会开新会话并把材料目录给你：按 junior-math-score-diagnosis 技能做，结束时用 wb_exam_save 存分、wb_bank_save 入错题库。',
+        '- 数据只通过工具读写，不要手改 JSON。',
+      ].join('\n'),
+    });
+    done.prompt = 'ok';
+  };
+
+  try { registerRoutes(); } catch (e) { log('routes 失败：' + String((e && e.message) || e)); }
+  try { registerTools(); } catch (e) { log('tools 失败：' + String((e && e.message) || e)); }
+  try { registerPrompt(); } catch (e) { log('prompt 失败：' + String((e && e.message) || e)); }
+  try { startReminderLoop(); } catch (e) { log('提醒引擎失败：' + String((e && e.message) || e)); }
+  log('已加载 ' + JSON.stringify(done));
+}
+
+export { inject, name };
+export default { apply, inject, name };

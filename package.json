@@ -1,0 +1,54 @@
+{
+  "name": "my-workbench",
+  "version": "2.0.0",
+  "private": false,
+  "type": "module",
+  "description": "HDS教师工作台：课程表、成绩分析、错题库、教案与说题的一体化本地教学工作台（需授权密钥激活）",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "license.mjs",
+    "qitian.mjs",
+    "cordis.patch.yml",
+    "assets",
+    "README.md",
+    "SECURITY.md",
+    "shuoti_ai_deck.py",
+    "lesson-template.docx",
+    "build_retest_paper.py",
+    "docx_to_pdf.ps1",
+    "make_weakness_practice.py",
+    "pdf_split.py",
+    "pdf_ocr_split.py",
+    "auto_crops.py",
+    "crop_questions.py",
+    "crop_qa.py",
+    "crop_mask.py",
+    "auto_topics.py",
+    "make_bank_specs.py",
+    "make_practice_crops.py"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "keywords": [
+    "dsh-plugin",
+    "teacher",
+    "education",
+    "gradebook",
+    "lesson-planning"
+  ]
+}

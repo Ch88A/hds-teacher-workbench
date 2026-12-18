@@ -1,0 +1,4 @@
+# HDS教师工作台 bundle patch：往 DSH 的插件树里插入一行「宿主插件」
+- insert:
+    - id: my-workbench
+      name: 'my-workbench'

@@ -1,0 +1,15 @@
+node_modules/
+__pycache__/
+*.pyc
+*.log
+*.tgz
+*.tmp-*
+.env
+.env.*
+teaching/
+backups/
+release/
+license.json
+.license.json
+.vault-key.json
+.last-apply.json
