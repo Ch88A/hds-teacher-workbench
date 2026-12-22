@@ -2184,6 +2184,8 @@ export function apply(ctx) {
     const add = (path, methods, handler) => disposers.push(ws.register({
       kind: 'exact',
       path,
+      // DSH >= 0.2.3 route admission: require a live, authenticated Host Peer.
+      auth: 'required',
       handler: (req, res) => {
         if (localFence(req)) { json(res, 403, { ok: false, reason: '只允许本机访问' }); return; }
         const m = String(req.method || 'GET').toUpperCase();
