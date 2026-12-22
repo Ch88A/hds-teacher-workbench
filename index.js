@@ -71,8 +71,23 @@ const inject = ['tools', 'systemPrompt'];
 
 const PALETTE = ['#4C7DF0', '#12A594', '#E0733B', '#8B5CF6', '#D64557', '#2E9E5B', '#B58900', '#0E8FB8'];
 /** 后台版本号：前台据此判断是否需要重启 DSH */
-const HOST_VERSION = '1.9.15';
-const BUILD_TAG = 'flow-fixes-1';
+const HOST_VERSION = '1.9.16';
+const BUILD_TAG = 'update-gate-1';
+const UPDATE_REPO = 'Ch88A/hds-teacher-workbench';
+const UPDATE_TTL_MS = 6 * 60 * 60 * 1000;
+let PLUGIN_VERSION = '2.0.4';
+try { PLUGIN_VERSION = String(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || PLUGIN_VERSION); } catch { /* 保留内置版本号 */ }
+function wbVersionParts(v) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(String(v || '').trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+function wbCompareVersions(a, b) {
+  const x = wbVersionParts(a), y = wbVersionParts(b);
+  if (!x || !y) return 0;
+  for (let i = 0; i < 3; i += 1) if (x[i] !== y[i]) return x[i] > y[i] ? 1 : -1;
+  return 0;
+}
+/** 读取在线更新状态的纯版本比较会导出给隔离测试使用。 */
 let textbookCache = { at: 0, payload: null };
 const text = (t) => [{ type: 'text', text: t }];
 
@@ -2304,6 +2319,70 @@ export function apply(ctx) {
   const done = { routes: 0, tools: 0, prompt: 'no' };
   const root = () => workspaceRoot(ctx);
   const save = (data) => writeData(root(), data);
+  /* ---------- 强制更新检查：联网成功时过期即拦截；断网/限流 fail-open，保留离线宽限 ---------- */
+  let wbUpdateState = null;
+  let wbUpdateInFlight = null;
+  const updateCacheFile = () => join(root(), 'teaching', 'my-workbench', '.update-check.json');
+  const readUpdateCache = () => {
+    try { const st = JSON.parse(readFileSync(updateCacheFile(), 'utf8')); if (st && wbVersionParts(st.latestVersion)) return st; } catch { /* 没有可用的检查缓存 */ }
+    return null;
+  };
+  const writeUpdateCache = (st) => { try { wbAtomicWrite(updateCacheFile(), JSON.stringify(st)); } catch { /* 缓存写不了不影响主流程 */ } };
+  const updatePublicState = (st) => {
+    const latestVersion = String((st && st.latestVersion) || '');
+    const outdated = !!latestVersion && wbCompareVersions(latestVersion, PLUGIN_VERSION) > 0;
+    const okCheck = !!(st && st.checkStatus === 'ok');
+    return {
+      ok: true, currentVersion: PLUGIN_VERSION, latestVersion,
+      latestTag: String((st && st.latestTag) || ''),
+      updateUrl: String((st && st.updateUrl) || ('https://github.com/' + UPDATE_REPO + '/releases/latest')),
+      publishedAt: String((st && st.publishedAt) || ''),
+      checkedAt: st && st.checkedAtMs ? new Date(st.checkedAtMs).toISOString() : '',
+      checkStatus: okCheck ? 'ok' : 'offline',
+      outdated, mustUpdate: outdated, canContinue: !outdated,
+      grace: !okCheck && !outdated,
+      reason: okCheck ? '' : (outdated ? '已确认当前版本过旧；暂时无法联网，但更新后才能继续使用。' : '暂时无法连接更新服务，已允许继续使用当前版本。'),
+    };
+  };
+  async function wbFetchLatestUpdate() {
+    const ac = new AbortController();
+    const tm = setTimeout(() => ac.abort(), 4500);
+    try {
+      const resp = await fetch('https://api.github.com/repos/' + UPDATE_REPO + '/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'my-workbench/' + PLUGIN_VERSION }, signal: ac.signal,
+      });
+      if (!resp.ok) throw new Error('update-http-' + resp.status);
+      const j = await resp.json();
+      const tag = String(j && j.tag_name || '').trim();
+      if (!j || j.draft || !wbVersionParts(tag)) throw new Error('update-bad-release');
+      const fallbackUrl = 'https://github.com/' + UPDATE_REPO + '/releases/latest';
+      const hu = String(j.html_url || '');
+      return {
+        latestVersion: tag.replace(/^v/i, ''), latestTag: tag,
+        updateUrl: /^https:\/\/github\.com\//.test(hu) ? hu : fallbackUrl,
+        publishedAt: String(j.published_at || ''), checkedAtMs: Date.now(), checkStatus: 'ok',
+      };
+    } finally { clearTimeout(tm); }
+  }
+  async function wbCheckUpdate(force) {
+    const now = Date.now();
+    const freshOk = !!(wbUpdateState && wbUpdateState.checkStatus === 'ok' && now - wbUpdateState.checkedAtMs < UPDATE_TTL_MS);
+    if (!force && freshOk) return wbUpdateState;
+    const offlineThrottled = !!(wbUpdateState && wbUpdateState.checkStatus === 'offline' && now - (wbUpdateState.lastAttemptMs || 0) < 2 * 60 * 1000);
+    if (!force && offlineThrottled) return wbUpdateState;
+    if (wbUpdateInFlight) return wbUpdateInFlight;
+    wbUpdateInFlight = (async () => {
+      try {
+        const fresh = await wbFetchLatestUpdate();
+        wbUpdateState = fresh; writeUpdateCache(fresh); return wbUpdateState;
+      } catch (e) {
+        const last = (wbUpdateState && wbUpdateState.latestVersion) ? wbUpdateState : readUpdateCache();
+        wbUpdateState = Object.assign({ latestVersion: '', latestTag: '', updateUrl: 'https://github.com/' + UPDATE_REPO + '/releases/latest', publishedAt: '', checkedAtMs: 0 }, last || {}, { checkStatus: 'offline', lastAttemptMs: Date.now(), errorCode: (e && e.name === 'AbortError') ? 'timeout' : 'unreachable' });
+        return wbUpdateState;
+      } finally { wbUpdateInFlight = null; }
+    })();
+    return wbUpdateInFlight;
+  }
   try { WB_ROOT = root(); } catch (e) { /* 忽略 */ }
   try { writeFileSync(join(root(), 'teaching', 'my-workbench', '.last-apply.json'), JSON.stringify({ at: nowIso(), hostVersion: HOST_VERSION, avatars: TEACHER_AVATARS.length }), 'utf8'); } catch { /* 启动标记不可写不影响使用 */ }
   try { ensureBundledSkills(root()); } catch { /* 自带技能复制失败不阻断启动 */ }
@@ -2315,7 +2394,7 @@ export function apply(ctx) {
     const ws = svcOf(ctx, 'webServer');
     if (!ws || typeof ws.register !== 'function') { log('webServer 不可用'); return; }
     const disposers = [];
-    const licenseExempt = new Set(['/my-workbench/api/license/status', '/my-workbench/api/license/activate', '/my-workbench/api/data']);
+    const licenseExempt = new Set(['/my-workbench/api/license/status', '/my-workbench/api/license/activate', '/my-workbench/api/data', '/my-workbench/api/update/status']);
     const add = (path, methods, handler) => disposers.push(ws.register({
       kind: 'exact',
       path,
@@ -2351,6 +2430,19 @@ export function apply(ctx) {
         if (!v.valid) { json(res, 200, { ok: false, reason: v.reason || '授权密钥验证失败', license: getLicenseStatus() }); return; }
         json(res, 200, { ok: true, license: getLicenseStatus() });
       } catch (e) { json(res, 200, { ok: false, reason: '激活失败，请确认密钥完整后重试', license: getLicenseStatus() }); }
+    });
+
+    /* 强制更新检查：只读取公开的 GitHub Release 版本信息，不含任何本机数据。 */
+    add('/my-workbench/api/update/status', ['GET'], async (req, res) => {
+      try {
+        const u = new URL(String(req.url || '/'), 'http://127.0.0.1');
+        const force = u.searchParams.get('force') === '1';
+        const st = await wbCheckUpdate(force);
+        json(res, 200, updatePublicState(st));
+      } catch (e) {
+        /* 任何异常都不能锁死工作台：按“暂时无法检查”放行。 */
+        json(res, 200, { ok: true, currentVersion: PLUGIN_VERSION, latestVersion: '', latestTag: '', updateUrl: 'https://github.com/' + UPDATE_REPO + '/releases/latest', publishedAt: '', checkedAt: '', checkStatus: 'offline', outdated: false, mustUpdate: false, canContinue: true, grace: true, reason: '暂时无法连接更新服务，已允许继续使用当前版本。' });
+      }
     });
 
     /* 说题：停止/删除任务（记录 + 文件） */
@@ -7410,5 +7502,5 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   log('已加载 ' + JSON.stringify(done));
 }
 
-export { inject, name, classToken, sameClass, classDisplayName };
+export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions };
 export default { apply, inject, name };

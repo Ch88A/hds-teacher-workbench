@@ -6243,6 +6243,28 @@ window.__ModuleLoader__.load({
               '密钥绑定本机硬件，不能在其他电脑上使用；验证通过后，以后打开无需再次输入。'))))
     }
 
+    /* ================= 强制更新门槛：联网确认过旧才阻止；断网/限流允许继续使用 ================= */
+    function UpdateBlockPage({ info, checking, onRetry }) {
+      const cur = (info && info.currentVersion) || '';
+      const latest = (info && info.latestVersion) || '';
+      const url = (info && info.updateUrl) || 'https://github.com/Ch88A/hds-teacher-workbench/releases/latest';
+      const checkedAt = info && info.checkedAt ? new Date(info.checkedAt).toLocaleString() : '';
+      return h('div', { className: 'wb', style: { display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: '24px', boxSizing: 'border-box' } },
+        h('div', { style: { maxWidth: '640px', width: '100%', background: '#fff', border: '1px solid #e7ebf0', borderRadius: '18px', padding: '28px 30px', boxShadow: '0 12px 38px rgba(15,23,42,.14)' } },
+          h('div', { style: { fontSize: '34px', lineHeight: 1, marginBottom: '12px' } }, '🔄'),
+          h('h1', { style: { margin: '0 0 8px', fontSize: '22px', color: '#1F3B57' } }, '需要更新教师工作台'),
+          h('p', { style: { margin: '0 0 14px', fontSize: '14px', lineHeight: 1.8, color: '#475569' } }, '当前版本 v' + cur + ' 已过旧，最新版本是 v' + latest + '。请先更新，避免旧版的数据同步问题继续影响使用。'),
+          h('div', { style: { background: '#F5F8FC', border: '1px solid #DDE7F0', borderRadius: '12px', padding: '12px 14px', fontSize: '12.5px', lineHeight: 1.9, color: '#334155' } },
+            h('div', null, '1. 打开下方更新页面，下载最新的 my-workbench-' + latest + '.tgz 安装包。'),
+            h('div', null, '2. 在 DSH 插件页用新包重新安装/更新，然后重新打开工作台。'),
+            h('div', null, '3. 本机已有班级、成绩、错题库等本地数据不会因更新丢失。')),
+          h('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '18px' } },
+            h('a', { href: url, target: '_blank', rel: 'noreferrer', className: 'wb-btn primary', style: { textDecoration: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' } }, '打开更新页面，下载新版'),
+            h('button', { type: 'button', className: 'wb-btn', disabled: checking, onClick: onRetry }, checking ? '正在重新检查…' : '重新检查更新')),
+          h('div', { className: 'wb-note', style: { marginTop: '14px' } }, '如果一直无法下载，请确认网络可访问 GitHub；当前版本已明确过旧，重新检查成功前需要先更新。'),
+          checkedAt ? h('div', { className: 'wb-note', style: { marginTop: '6px' } }, '检查时间：' + checkedAt + ' · 当前 v' + cur + ' → 最新 v' + latest) : null));
+    }
+
     function PanelApp() {
       const [data, setData] = useState(null);
       const [view, setView] = useState({ name: 'home' });
@@ -6251,6 +6273,9 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('');
       const [toast, setToast] = useState(null);
       const toastTimerRef = useRef(null);
+      const [updateInfo, setUpdateInfo] = useState(null);
+      const [updateChecking, setUpdateChecking] = useState(true);
+      const [updateRetry, setUpdateRetry] = useState(0);
       const dataSigRef = useRef('');
       const lastSyncAtRef = useRef(0);
       const [profileOpen, setProfileOpen] = useState(false);
@@ -6388,6 +6413,31 @@ window.__ModuleLoader__.load({
         } finally { setLoading(false); }
       }, []);
       useEffect(() => { load(); }, [load]);
+      /* 启动时联网检查最新版本；任何网络/路由异常都按宽限放行，绝不因检查失败把工作台锁死。 */
+      useEffect(() => {
+        let alive = true;
+        setUpdateChecking(true);
+        (async () => {
+          try { const r = await getJSON('update/status?force=1'); if (alive && r && r.ok) setUpdateInfo(r); }
+          catch (e) { /* 更新服务暂不可达：允许继续使用当前版本 */ }
+          finally { if (alive) setUpdateChecking(false); }
+        })();
+        return () => { alive = false; };
+      }, [updateRetry]);
+      /* 长时间开着工作台时，每 6 小时/重新回到窗口时静默复查；发现过期会立刻切到阻断页面。 */
+      useEffect(() => {
+        let alive = true;
+        const silentCheck = async () => {
+          try {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            const r = await getJSON('update/status');
+            if (alive && r && r.ok) setUpdateInfo(r);
+          } catch (e) { /* 断网/限流保持宽限，不清除已有状态 */ }
+        };
+        const t = setInterval(silentCheck, 6 * 60 * 60 * 1000);
+        try { window.addEventListener('focus', silentCheck); document.addEventListener('visibilitychange', silentCheck); } catch (e) { /* 忽略 */ }
+        return () => { alive = false; clearInterval(t); try { window.removeEventListener('focus', silentCheck); document.removeEventListener('visibilitychange', silentCheck); } catch (e) { /* 忽略 */ } };
+      }, []);
       /* 实时同步：先比较数据签名，内容没变就不 setData，避免每 15 秒整页重渲染；focus/visibility 双事件用时间戳合流 */
       const syncData = useCallback(async () => {
         lastSyncAtRef.current = Date.now();
@@ -6537,6 +6587,17 @@ window.__ModuleLoader__.load({
         const k = viewKeyOf(view);
         setAlive((prev) => (prev[k] && prev[k].name === view.name && prev[k].classId === view.classId ? prev : Object.assign({}, prev, { [k]: view })));
       }, [view && view.name, view && view.classId]);
+
+      if (updateChecking && !updateInfo) {
+        return h('div', { className: 'wb', style: { display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: '24px' } },
+          h('div', { className: 'wb-panel', style: { maxWidth: '440px', width: '100%', textAlign: 'center' } },
+            h('div', { style: { fontSize: '28px', marginBottom: '8px' } }, '⏳'),
+            h('h2', { style: { margin: '0 0 8px', fontSize: '18px', color: '#1F3B57' } }, '正在检查最新版本…'),
+            h('div', { className: 'wb-note' }, '如果网络不可用，将自动放行，不会锁住你的工作台。')));
+      }
+      if (updateInfo && updateInfo.mustUpdate) {
+        return h(UpdateBlockPage, { info: updateInfo, checking: updateChecking, onRetry: () => setUpdateRetry((n) => n + 1) });
+      }
 
       if (data && data.licenseRequired && !(data.license && data.license.valid)) {
         return h(LicenseGate, { data, actions });
