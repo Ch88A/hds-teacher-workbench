@@ -1456,9 +1456,73 @@ window.__ModuleLoader__.load({
       '.wb-license-foot b { color: #5C7A7D; font-weight: 600; }',
       '@media (max-width: 600px) { .wb-license-top { padding: 22px 22px 20px; } .wb-license-top h1 { font-size: 22px; } .wb-license-body { padding: 18px 20px 21px; } .wb-license-btn { width: 100%; } }',
       '@media (max-width: 560px) { .wb-home .wb-grid.wb-homegrid-2 .wb-card.wb-homecard > div:not(.wb-empty) { align-items: flex-start; flex-direction: column; } }',
+      '.wb-stu-head { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }',
+      '.wb-stu-head h2 { margin: 0; font-size: 20px; letter-spacing: .2px; color: var(--dsw-alias-text-primary, #1f2329); }',
+      '.wb-stu-head p { margin: 0; font-size: 12.5px; color: var(--dsw-alias-text-tertiary, #8f959e); line-height: 1.6; }',
+      '.wb-stu-classbar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }',
+      '.wb-stu-classchip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-secondary, rgba(31,35,41,.12)); background: var(--dsw-alias-bg-primary, #fff); color: var(--dsw-alias-text-secondary, #4e5969); font: inherit; font-size: 12.5px; cursor: pointer; }',
+      '.wb-stu-classchip:hover { border-color: #12808A; color: #0F747C; }',
+      '.wb-stu-classchip.on { background: #0F838A; border-color: #0F838A; color: #fff; font-weight: 600; }',
+      '.wb-stu-classchip .cnt { opacity: .75; font-size: 11.5px; }',
+      '.wb-stu-layout { display: grid; grid-template-columns: 282px minmax(0, 1fr); gap: 12px; align-items: start; }',
+      '.wb-stu-list { background: var(--dsw-alias-bg-primary, #fff); border: 1px solid var(--dsw-alias-border-secondary, rgba(31,35,41,.08)); border-radius: 14px; overflow: hidden; box-shadow: 0 6px 20px rgba(20,44,52,.04); }',
+      '.wb-stu-listhead { padding: 12px 12px 10px; border-bottom: 1px solid rgba(31,35,41,.06); }',
+      '.wb-stu-search { display: flex; align-items: center; gap: 7px; }',
+      '.wb-stu-search input { flex: 1 1 auto; min-width: 0; height: 34px; border-radius: 9px; border: 1px solid rgba(31,35,41,.14); padding: 0 10px; font: inherit; font-size: 12.5px; background: var(--dsw-alias-bg-primary, #fff); color: inherit; outline: none; }',
+      '.wb-stu-search input:focus { border-color: #12808A; box-shadow: 0 0 0 3px rgba(18,128,138,.10); }',
+      '.wb-stu-filters { display: flex; gap: 5px; margin-top: 9px; }',
+      '.wb-stu-filter { height: 25px; padding: 0 9px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: #6b7280; font: inherit; font-size: 11.5px; cursor: pointer; }',
+      '.wb-stu-filter:hover { background: rgba(18,128,138,.07); color: #0F747C; }',
+      '.wb-stu-filter.on { background: #E7F4F3; color: #0F747C; font-weight: 600; }',
+      '.wb-stu-scroll { max-height: calc(100vh - 292px); min-height: 300px; overflow-y: auto; padding: 6px; }',
+      '.wb-stu-row { width: 100%; display: flex; align-items: center; gap: 9px; padding: 8px 8px; border: 1px solid transparent; border-radius: 9px; background: transparent; text-align: left; color: inherit; font: inherit; cursor: pointer; }',
+      '.wb-stu-row:hover { background: #F4F9F9; }',
+      '.wb-stu-row.on { background: #E8F5F3; border-color: rgba(18,128,138,.18); }',
+      '.wb-stu-ava { width: 32px; height: 32px; flex: 0 0 auto; border-radius: 10px; background: #E1F0EE; color: #0F747C; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }',
+      '.wb-stu-row.on .wb-stu-ava { background: #0F838A; color: #fff; }',
+      '.wb-stu-rowmain { flex: 1 1 auto; min-width: 0; }',
+      '.wb-stu-rownm { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+      '.wb-stu-rowsub { display: block; margin-top: 2px; font-size: 11px; color: #8a949e; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+      '.wb-stu-tag { flex: 0 0 auto; display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 999px; background: #F0F3F6; color: #6b7280; font-size: 10.5px; font-weight: 500; white-space: nowrap; }',
+      '.wb-stu-tag.done { background: #E6F4F1; color: #0C7A67; }',
+      '.wb-stu-empty { padding: 30px 16px; text-align: center; color: #8f959e; font-size: 12.5px; line-height: 1.8; }',
+      '.wb-stu-detail { background: var(--dsw-alias-bg-primary, #fff); border: 1px solid var(--dsw-alias-border-secondary, rgba(31,35,41,.08)); border-radius: 14px; overflow: hidden; box-shadow: 0 6px 20px rgba(20,44,52,.04); }',
+      '.wb-stu-detailtop { display: flex; align-items: center; gap: 13px; padding: 16px 20px 14px; background: linear-gradient(105deg, rgba(229,245,242,.9), rgba(255,255,255,0) 70%); border-bottom: 1px solid rgba(31,35,41,.06); }',
+      '.wb-stu-bigava { width: 52px; height: 52px; flex: 0 0 auto; border-radius: 16px; background: linear-gradient(140deg, #0F838A, #3AA7A0); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 21px; font-weight: 700; box-shadow: 0 8px 18px rgba(15,131,138,.18); }',
+      '.wb-stu-titlewrap { flex: 1 1 auto; min-width: 0; }',
+      '.wb-stu-titlewrap h3 { margin: 0; font-size: 19px; color: #1c3338; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+      '.wb-stu-titlewrap h3 .cls { font-size: 11.5px; font-weight: 500; color: #0F747C; background: #E7F4F3; border-radius: 999px; padding: 3px 9px; }',
+      '.wb-stu-titledesc { margin-top: 5px; font-size: 11.5px; color: #8a949e; line-height: 1.5; }',
+      '.wb-stu-form { padding: 16px 20px 18px; }',
+      '.wb-stu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }',
+      '.wb-stu-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: 12.5px; color: #3b4d52; }',
+      '.wb-stu-field.full { grid-column: 1 / -1; }',
+      '.wb-stu-field > span { font-size: 12px; font-weight: 600; color: #52676c; }',
+      '.wb-stu-field > span em { font-weight: 400; font-style: normal; color: #9aa1ab; margin-left: 4px; }',
+      '.wb-stu-input { width: 100%; height: 36px; border-radius: 9px; border: 1px solid rgba(31,35,41,.14); padding: 0 10px; font: inherit; font-size: 13px; color: #1f2329; background: var(--dsw-alias-bg-primary, #fff); outline: none; }',
+      '.wb-stu-input:focus { border-color: #12808A; box-shadow: 0 0 0 3px rgba(18,128,138,.10); }',
+      '.wb-stu-input::placeholder { color: #9aa1ab; }',
+      'textarea.wb-stu-input { height: auto; min-height: 88px; resize: vertical; line-height: 1.65; padding: 8px 10px; }',
+      '.wb-stu-selectwrap { position: relative; }',
+      '.wb-stu-selectwrap::after { content: ""; position: absolute; right: 12px; top: 14px; border: 5px solid transparent; border-top-color: #7e8e92; pointer-events: none; }',
+      'select.wb-stu-input { appearance: none; -webkit-appearance: none; padding-right: 28px; }',
+      '.wb-stu-formfoot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; padding-top: 13px; border-top: 1px dashed rgba(31,35,41,.10); }',
+      '.wb-stu-msg { flex: 1 1 200px; min-width: 160px; font-size: 11.5px; line-height: 1.6; color: #7f8c92; }',
+      '.wb-stu-msg.err { color: #b4232c; }',
+      '.wb-stu-btn { height: 32px; padding: 0 14px; border-radius: 9px; font: inherit; font-size: 12.5px; cursor: pointer; border: 1px solid rgba(31,35,41,.14); background: var(--dsw-alias-bg-primary, #fff); color: #36474b; }',
+      '.wb-stu-btn:hover { border-color: #12808A; color: #0F747C; }',
+      '.wb-stu-btn.primary { background: #11838A; border-color: #11838A; color: #fff; font-weight: 600; }',
+      '.wb-stu-btn.primary:hover { background: #0D6D74; border-color: #0D6D74; color: #fff; }',
+      '.wb-stu-btn.danger { color: #b4232c; border-color: rgba(180,35,44,.25); background: #fff; }',
+      '.wb-stu-btn.danger:hover { background: #FFF2F2; border-color: #b4232c; color: #b4232c; }',
+      '.wb-stu-btn:disabled { opacity: .42; cursor: not-allowed; }',
+      '.wb-stu-savehint { margin-top: 10px; font-size: 11px; color: #96a1a6; line-height: 1.65; }',
+      '.wb-stu-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; padding: 9px 11px; margin-top: 10px; border-radius: 10px; background: #FFF5F4; border: 1px solid #F4D7D5; color: #9e3338; font-size: 12px; line-height: 1.5; }',
+      '@media (max-width: 900px) { .wb-stu-layout { grid-template-columns: 1fr; } .wb-stu-scroll { max-height: 230px; min-height: 0; } .wb-stu-detailtop { padding: 13px 14px; } .wb-stu-form { padding: 14px; } }',
+      '@media (max-width: 560px) { .wb-stu-grid { grid-template-columns: 1fr; } .wb-stu-field.full { grid-column: auto; } }',
     ].join('\n');
 
-    const CSS_VER = '2026-12-18-license-v40';
+    const CSS_VER = '2026-12-22-student-v41';
     function ensureStyle() {
       if (typeof document === 'undefined') return;
       const el = document.getElementById('wb-css');
@@ -1751,6 +1815,12 @@ window.__ModuleLoader__.load({
         (async () => { try { const r = await getJSON('course/data'); if (aliveCt) setCtData(r && r.data ? r.data : null); } catch (e) { /* 忽略 */ } })();
         return () => { aliveCt = false; };
       }, [visitKey]);
+      /* 课程表页保存后立即广播给首页：不用刷新/重进，今日课程同步更新。 */
+      useEffect(() => {
+        const onCourseUpd = (e) => { if (e && e.detail) setCtData(e.detail); };
+        try { window.addEventListener('wb-course-table-updated', onCourseUpd); } catch (e0) { /* 忽略 */ }
+        return () => { try { window.removeEventListener('wb-course-table-updated', onCourseUpd); } catch (e0) { /* 忽略 */ } };
+      }, []);
       const homeRootRef = useRef(null);
       const [wx, setWx] = useState(null);
       const [wxErr, setWxErr] = useState('');
@@ -2208,7 +2278,7 @@ window.__ModuleLoader__.load({
                 h('b', null, displayClass(row.c0.name)),
                 h('span', null, (row.c0.students || []).length + ' 人' + (row.an ? (' · 最近：' + examShort(row.an.examName || row.an.name || '成绩分析') + ' · ' + fmtTime(row.an.at || row.an.createdAt || '').slice(5, 16)) : ' · 还没有分析'))),
               h('span', { className: 'wb-class-panel-arrow' }, '→'))))
-          : h('div', { className: 'wb-empty' }, h('span', { className: 'plus' }, '＋'), (data.classes || []).length ? '还没有任教班级，请到「个人资料」里选择' : '还没有班级，去「班级学情」里创建'),
+          : h('div', { className: 'wb-empty' }, h('button', { type: 'button', className: 'lnk', style: { border: 0, background: 'transparent', cursor: 'pointer', font: 'inherit' }, onClick: () => actions.openProfile && actions.openProfile() }, h('span', { className: 'plus' }, '＋'), (data.classes || []).length ? '还没有任教班级，点这里到个人资料选择' : '还没有班级，点这里创建第一个班级')),
       );
 
       /* ---------- 教学备忘：固定在右栏「班级学情」下面，利用右栏余出的空间 ---------- */
@@ -2254,7 +2324,7 @@ window.__ModuleLoader__.load({
               key: c0.id, type: 'button', title: c0.name,
               className: 'wb-class-pill' + (activeWeakCls && activeWeakCls.id === c0.id ? ' on' : ''),
               onClick: () => { setWeakClass(c0.id); setWeakExam('all'); setTip(null); setWeakDrawer(null); setDrawerClosing(false); },
-            }, h('span', { className: 'wb-class-dot', style: { background: c0.color || '#12808A' } }), displayClass(c0.name), h('span', { className: 'wb-class-n' }, (c0.students || []).length + ' 人'))) : h('span', { className: 'wb-note' }, '还没有任教班级，请先到个人资料里选择')),
+            }, h('span', { className: 'wb-class-dot', style: { background: c0.color || '#12808A' } }), displayClass(c0.name), h('span', { className: 'wb-class-n' }, (c0.students || []).length + ' 人'))) : h('button', { type: 'button', className: 'lnk', style: { border: 0, background: 'transparent', cursor: 'pointer', font: 'inherit' }, onClick: () => actions.openProfile && actions.openProfile() }, '还没有任教班级，点这里去个人资料创建/选择')),
             examKeys.length ? h('div', { className: 'wb-weak-filter' }, weakOpts.map((o) => h('button', {
               key: o.key, type: 'button', className: 'wb-chip' + (activeWeakExam === o.key ? ' on' : ''),
               onClick: () => { setWeakExam(o.key); setTip(null); },
@@ -2415,6 +2485,7 @@ window.__ModuleLoader__.load({
       const [selCell, setSelCell] = useState('');
       const [copied, setCopied] = useState('');
       const [viewer, setViewer] = useState(null);
+      const [classDialog, setClassDialog] = useState(null);
       const wrapRef = useRef(null);
       const [wrapW, setWrapW] = useState(0);
       useEffect(() => {
@@ -2459,7 +2530,12 @@ window.__ModuleLoader__.load({
         return () => { alive = false; };
       }, [cl && cl.id, anaSig, analysisId]);
 
-      if (!cl) return h('div', { className: 'wb-panel' }, h('div', { className: 'wb-empty' }, '个人资料里还没有选任教班级：先到「个人资料」勾选班级，这里就会显示。'));
+      if (!cl) return h('div', { className: 'wb-panel' },
+        h('div', { className: 'wb-head' }, h('button', { type: 'button', className: 'wb-btn ghost', onClick: onBack }, '← 返回'), h('h1', null, '班级学情')),
+        h('div', { className: 'wb-empty' }, all.length ? '还没有选择任教班级：可以直接新建一个，或到「个人资料」勾选已经创建的班级。' : '还没有班级。先创建你的第一个班级，成绩分析、错题和学生信息就有归属了。'),
+        h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'center', marginTop: '10px' } }, h('button', { type: 'button', className: 'wb-btn primary', onClick: () => setClassDialog({}) }, '＋ 创建班级')),
+        h('div', { className: 'wb-note', style: { textAlign: 'center', marginTop: '8px' } }, '创建后会自动加入任教班级，并立即在这里显示「班级学情」；班名和名单以后可在「个人资料」修改。'),
+        classDialog ? h(ClassFormModal, { actions, initial: classDialog, onClose: () => setClassDialog(null), onSaved: (saved) => { setCid(saved.id); setClassDialog(null); } }) : null);
 
       const repAid = (ins && ins.analysis && ins.analysis.id) || analysisId || '';
       const dump = (ins && ins.dump) || null;
@@ -2817,13 +2893,152 @@ window.__ModuleLoader__.load({
         h('div', { className: 'wb-head' },
           h('button', { type: 'button', className: 'wb-btn ghost', onClick: onBack }, '← 返回'),
           h('h1', null, '班级学情'),
-          h('span', { className: 'wb-note' }, cl.name + ' · ' + (cl.students || []).length + ' 人')),
+          h('span', { className: 'wb-note' }, cl.name + ' · ' + (cl.students || []).length + ' 人'),
+          h('button', { type: 'button', className: 'wb-btn', style: { marginLeft: 'auto' }, onClick: () => setClassDialog(cl) }, '修改当前班级')),
         h('div', { className: 'wb-chips', style: { marginBottom: '10px' } },
           mine.map((x) => h('button', { key: x.id, type: 'button', className: 'wb-chip' + (x.id === cl.id ? ' on' : ''), onClick: () => setCid(x.id) },
             h('span', { className: 'wb-dot', style: { background: x.color } }), x.name, h('span', { className: 'n' }, (x.students || []).length + ' 人')))),
         h('div', { className: 'wb-sub', style: { marginBottom: '12px' } }, [['overview', '整体学情'], ['personal', '个人学情']].map(([id, label]) => h('button', { key: id, type: 'button', className: tab === id ? 'on' : '', onClick: () => setTab(id) }, label))),
-        body, modal);
+        body, modal,
+        classDialog ? h(ClassFormModal, { actions, initial: classDialog, onClose: () => setClassDialog(null), onSaved: (saved) => { setCid(saved.id); setClassDialog(null); } }) : null);
     }
+
+    /* ================= 学生个人信息 ================= */
+    const STU_FIELDS = ['gender', 'studentNo', 'birthDate', 'guardian', 'phone', 'address', 'note'];
+    const STU_EMPTY = { gender: '', studentNo: '', birthDate: '', guardian: '', phone: '', address: '', note: '' };
+    function stuInitial(name) { const s = String(name || '').trim(); return s ? s.slice(0, 1) : '?'; }
+    function stuCount(p) { const x = p || {}; return STU_FIELDS.filter((k) => !!String(x[k] || '').trim()).length; }
+    function stuFormOf(p) { const x = p || {}; const out = {}; STU_FIELDS.forEach((k) => { out[k] = String(x[k] || ''); }); return out; }
+
+    function StudentProfileEditor({ cls, studentName, profile, actions }) {
+      const initial = stuFormOf(profile);
+      const [form, setForm] = useState(() => stuFormOf(profile));
+      const [busy, setBusy] = useState(false);
+      const [err, setErr] = useState('');
+      const [confirmClear, setConfirmClear] = useState(false);
+      const count = stuCount(profile);
+      const dirty = STU_FIELDS.some((k) => String(form[k] || '').trim() !== String(initial[k] || '').trim());
+      const setField = (k, v) => { setForm((prev) => Object.assign({}, prev, { [k]: v })); if (err) setErr(''); if (confirmClear) setConfirmClear(false); };
+      function resetForm() { setForm(initial); setErr(''); setConfirmClear(false); }
+      async function save(clear) {
+        if (busy) return;
+        setBusy(true); setErr(''); setConfirmClear(false);
+        try {
+          const payload = Object.assign({ classId: cls.id, studentName }, clear ? STU_EMPTY : form);
+          const r = await actions.postRaw('student/save', payload);
+          if (!r || !r.ok) { setErr((r && r.reason) || '保存失败，请完全退出 DSH 重启后再试'); return; }
+          await actions.reload();
+          actions.toast(r.removed ? ('已清空 ' + studentName + ' 的个人信息') : ('已保存 ' + studentName + ' 的个人信息'));
+        } catch (e) { setErr(String((e && e.message) || e)); }
+        finally { setBusy(false); }
+      }
+      const textField = (key, label, placeholder, maxLength, full) => h('label', { className: 'wb-stu-field' + (full ? ' full' : '') },
+        h('span', null, label),
+        h('input', { type: 'text', className: 'wb-stu-input', 'data-wb-stu-field': key, value: form[key], placeholder: placeholder || '', maxLength, autoComplete: 'off', onChange: (e) => setField(key, e.target.value) }));
+      const topDesc = count
+        ? ('已填 ' + count + '/7 项' + (profile && profile.updatedAt ? ' · 上次更新 ' + fmtTime(profile.updatedAt) : ''))
+        : '基本信息尚未填写，填好后点「保存资料」';
+      let msg = err || (dirty ? '有修改尚未保存' : (count ? '资料已保存' : '出生日期等可选项都可以留空'));
+      return h('div', { className: 'wb-stu-detail', 'data-wb-student-detail': studentName },
+        h('div', { className: 'wb-stu-detailtop' },
+          h('div', { className: 'wb-stu-bigava', 'aria-hidden': 'true' }, stuInitial(studentName)),
+          h('div', { className: 'wb-stu-titlewrap' },
+            h('h3', null, studentName, h('span', { className: 'cls' }, cls.name), count === 7 ? h('span', { className: 'wb-stu-tag done' }, '资料完整') : null),
+            h('div', { className: 'wb-stu-titledesc' }, topDesc))),
+        h('form', { className: 'wb-stu-form', onSubmit: (e) => { e.preventDefault(); if (dirty && !busy) save(false); } },
+          h('div', { className: 'wb-stu-grid' },
+            h('label', { className: 'wb-stu-field' }, h('span', null, '性别'),
+              h('div', { className: 'wb-stu-selectwrap' }, h('select', { className: 'wb-stu-input', 'data-wb-stu-field': 'gender', value: form.gender, onChange: (e) => setField('gender', e.target.value) },
+                h('option', { value: '' }, '未填写'), h('option', { value: '男' }, '男'), h('option', { value: '女' }, '女')))),
+            textField('studentNo', '学号', '如 06', 32, false),
+            h('label', { className: 'wb-stu-field' }, h('span', null, '出生日期'),
+              h('input', { type: 'date', className: 'wb-stu-input', 'data-wb-stu-field': 'birthDate', value: form.birthDate, min: '1990-01-01', max: '2100-12-31', onChange: (e) => setField('birthDate', e.target.value) })),
+            textField('guardian', '监护人', '家长或监护人姓名', 60, false),
+            textField('phone', '联系电话', '手机或座机号码', 40, false),
+            textField('address', '家庭住址', '可填写到街道 / 小区（选填）', 160, true),
+            h('label', { className: 'wb-stu-field full' }, h('span', null, '备注'),
+              h('textarea', { className: 'wb-stu-input', 'data-wb-stu-field': 'note', value: form.note, maxLength: 500, placeholder: '学习习惯、兴趣特长、家校沟通要点等（选填）', onChange: (e) => setField('note', e.target.value) }))),
+          h('div', { className: 'wb-stu-formfoot' },
+            h('div', { className: 'wb-stu-msg' + (err ? ' err' : '') }, msg),
+            h('button', { type: 'button', className: 'wb-stu-btn', disabled: busy || !dirty, onClick: resetForm }, '重置'),
+            count > 0 ? h('button', { type: 'button', className: 'wb-stu-btn danger', disabled: busy, onClick: () => setConfirmClear(true) }, '清空资料') : null,
+            h('button', { type: 'submit', className: 'wb-stu-btn primary', disabled: busy || !dirty }, busy ? '保存中…' : '保存资料')),
+          confirmClear ? h('div', { className: 'wb-stu-confirm' },
+            h('span', { style: { flex: '1 1 220px' } }, '确定清空 ' + studentName + ' 的全部个人信息吗？清空后无法恢复。'),
+            h('button', { type: 'button', className: 'wb-stu-btn', onClick: () => setConfirmClear(false) }, '取消'),
+            h('button', { type: 'button', className: 'wb-stu-btn danger', onClick: () => save(true) }, '确定清空')) : null,
+          h('div', { className: 'wb-stu-savehint' }, '资料只保存在本机，并随工作台数据加密落盘，不会上传。全部清空后保存会移除该生的个人信息档案。')));
+    }
+
+    function StudentInfoView({ data, actions, classId, studentName }) {
+      const all = data.classes || [];
+      const prof = (data.profile || (data.settings && data.settings.profile)) || {};
+      const myNames = Array.isArray(prof.classes) ? prof.classes.filter(Boolean) : [];
+      const mine = myNames.length ? all.filter((x) => myNames.indexOf(x.name) >= 0) : all;
+      const [cid, setCid] = useState(classId || (mine[0] || {}).id || (all[0] || {}).id || '');
+      const [picked, setPicked] = useState(studentName || '');
+      const [query, setQuery] = useState('');
+      const [filter, setFilter] = useState('all');
+      const cl = all.find((x) => x.id === cid) || mine[0] || all[0] || null;
+      const choices = mine.length ? (cl && !mine.some((x) => x.id === cl.id) ? [cl].concat(mine) : mine) : all;
+      const students = (cl && cl.students) || [];
+      const studsKey = students.join('\u0001');
+      const profMap = {};
+      (data.studentProfiles || []).forEach((p) => { if (cl && p.classId === cl.id) profMap[p.name] = p; });
+      useEffect(() => { if (classId) setCid(classId); }, [classId]);
+      useEffect(() => {
+        if (!cl) return;
+        setPicked((prev) => {
+          if (studentName && students.indexOf(studentName) >= 0) return studentName;
+          if (prev && students.indexOf(prev) >= 0) return prev;
+          return students[0] || '';
+        });
+      }, [cl && cl.id, studentName, studsKey]);
+      if (!cl) return h('div', { className: 'wb-panel' }, h('div', { className: 'wb-stu-head' }, h('div', null, h('h2', null, '学生信息'), h('p', null, '按班级查看学生基本情况，集中保存监护人、联系方式和备注。'))),
+        h('div', { className: 'wb-stu-empty' }, all.length ? '还没有选择任教班级：打开个人资料勾选已创建的班级，或直接创建新班级。' : '还没有班级。先创建班级并录入名单，再回来填写学生个人信息。'),
+        h('div', { style: { textAlign: 'center', marginTop: '8px' } }, h('button', { type: 'button', className: 'wb-btn primary', onClick: () => actions.openProfile && actions.openProfile() }, '打开个人资料创建/选择班级')));
+      const totalCount = students.length;
+      const filledCount = students.filter((n) => stuCount(profMap[n]) > 0).length;
+      const todoCount = totalCount - filledCount;
+      const kw = query.trim().toLowerCase();
+      const shown = students.filter((n) => {
+        if (kw && n.toLowerCase().indexOf(kw) < 0) return false;
+        const c = stuCount(profMap[n]);
+        if (filter === 'done' && !c) return false;
+        if (filter === 'todo' && c) return false;
+        return true;
+      });
+      const profile = picked ? (profMap[picked] || null) : null;
+      const editorKey = cl.id + '|' + picked + '|' + ((profile && profile.updatedAt) || 'none');
+      const classFilled = (c) => (c.students || []).filter((n) => stuCount((data.studentProfiles || []).find((p) => p.classId === c.id && p.name === n)) > 0).length;
+      const filterDefs = [['all', '全部 ' + totalCount], ['todo', '待填写 ' + todoCount], ['done', '已填写 ' + filledCount]];
+      const listRows = shown.map((n, i) => {
+        const p = profMap[n] || null; const c = stuCount(p);
+        const sub = c ? [p.studentNo ? '学号 ' + p.studentNo : '', p.gender || '', p.guardian || '', p.phone || ''].filter(Boolean).join(' · ') : '点击填写个人信息';
+        return h('button', { key: n + '-' + i, type: 'button', 'data-wb-student': n, className: 'wb-stu-row' + (n === picked ? ' on' : ''), onClick: () => setPicked(n), title: n + ' · ' + (c ? '已填 ' + c + '/7 项' : '待填写') },
+          h('span', { className: 'wb-stu-ava', 'aria-hidden': 'true' }, stuInitial(n)),
+          h('span', { className: 'wb-stu-rowmain' }, h('span', { className: 'wb-stu-rownm' }, n), h('span', { className: 'wb-stu-rowsub' }, sub || '点击填写个人信息')),
+          h('span', { className: 'wb-stu-tag' + (c ? ' done' : '') }, c ? ('已填 ' + c + '/7') : '待填写'));
+      });
+      return h('div', { className: 'wb-panel wb-stu' },
+        h('div', { className: 'wb-stu-head' },
+          h('div', null, h('h2', null, '学生信息'), h('p', null, '按班级查看学生基本情况，集中保存监护人、联系方式和备注。')),
+          h('span', { className: 'wb-stu-tag done', style: { marginLeft: 'auto', height: '25px', padding: '0 10px', fontSize: '11.5px' } }, '仅保存在本机')),
+        h('div', { className: 'wb-stu-classbar' }, choices.map((c) => h('button', { key: c.id, type: 'button', 'data-wb-stu-class': c.id, className: 'wb-stu-classchip' + (c.id === cl.id ? ' on' : ''), onClick: () => { setCid(c.id); setPicked(''); setQuery(''); setFilter('all'); }, title: c.name + ' · ' + (c.students || []).length + ' 人 · 已填 ' + classFilled(c) + ' 人' },
+          h('span', { className: 'wb-dot', style: { background: c.id === cl.id ? '#fff' : c.color || '#12808A' } }), c.name, h('span', { className: 'cnt' }, (c.students || []).length + ' 人')))),
+        h('div', { className: 'wb-stu-layout' },
+          h('div', { className: 'wb-stu-list' },
+            h('div', { className: 'wb-stu-listhead' },
+              h('div', { className: 'wb-stu-search' }, h('input', { value: query, 'aria-label': '搜索本班学生姓名', placeholder: '搜索本班学生…', onChange: (e) => setQuery(e.target.value) })),
+              h('div', { className: 'wb-stu-filters' }, filterDefs.map(([k, label]) => h('button', { key: k, type: 'button', 'data-wb-stu-filter': k, className: 'wb-stu-filter' + (filter === k ? ' on' : ''), onClick: () => setFilter(k) }, label)))),
+            h('div', { className: 'wb-stu-scroll' },
+              !totalCount ? h('div', { className: 'wb-stu-empty' }, '这个班还没有学生名单。先到「班级学情」维护名单，再回来填写。')
+                : !shown.length ? h('div', { className: 'wb-stu-empty' }, '没有符合当前筛选条件的学生。') : listRows)),
+          picked && students.indexOf(picked) >= 0
+            ? h(StudentProfileEditor, { key: editorKey, cls: cl, studentName: picked, profile, actions })
+            : h('div', { className: 'wb-stu-detail' }, h('div', { className: 'wb-stu-empty' }, totalCount ? '从左侧选择一位学生，查看或填写个人信息。' : '名单有学生后，这里会显示个人信息表单。'))));
+    }
+
 
     /* ================= 全局搜索 ================= */
     function SearchPanel({ data, actions, onClose }) {
@@ -2853,13 +3068,13 @@ window.__ModuleLoader__.load({
           onChange: (e) => setQ(e.target.value),
         }),
         h('div', { style: { marginTop: '10px', maxHeight: '52vh', overflow: 'auto' } },
-          !kw ? h('div', { className: 'wb-note', style: { padding: '10px' } }, '输入关键字，学生名会定位到所在班级')
+          !kw ? h('div', { className: 'wb-note', style: { padding: '10px' } }, '输入关键字，学生名会打开「学生信息」')
             : h('div', null,
                 clsHits.length ? h('div', null, h('div', { className: 'wb-note' }, '班级'), clsHits.map((c) => h('div', { key: c.id },
                   row(c.name, (c.students || []).length + ' 人', () => go({ name: 'class', classId: c.id }))))) : null,
                 stuHits.length ? h('div', null, h('div', { className: 'wb-note', style: { marginTop: '8px' } }, '学生（' + stuHits.length + '）'),
                   stuHits.slice(0, 20).map((s, i) => h('div', { key: s.classId + s.name + i },
-                    row(s.name, s.className, () => go({ name: 'class', classId: s.classId }))))) : null,
+                    row(s.name, s.className + ' · 打开学生信息', () => go({ name: 'student', classId: s.classId, studentName: s.name }))))) : null,
                 examHits.length ? h('div', null, h('div', { className: 'wb-note', style: { marginTop: '8px' } }, '考试'),
                   examHits.map((e) => h('div', { key: e.id },
                     row(e.name, (e.className || '') + ' · ' + (e.date || ''), () => go({ name: 'class', classId: e.classId }))))) : null,
@@ -2994,7 +3209,15 @@ window.__ModuleLoader__.load({
           if (!(toMin(ps[i].end) > toMin(ps[i].start))) { setMsg('第 ' + (i + 1) + ' 节结束时间必须晚于开始时间'); return; }
           if (i > 0 && toMin(ps[i].start) < toMin(ps[i - 1].end)) { setMsg('第 ' + i + ' 节与第 ' + (i + 1) + ' 节时间重叠'); return; }
         }
-        try { await postJSON('course/save', { data: { ...d, title, termStart } }); setData({ ...d, title, termStart }); const t = new Date(); setMsg('已保存 ' + pad(t.getHours()) + ':' + pad(t.getMinutes())); }
+        try {
+          await postJSON('course/save', { data: { ...d, title, termStart } });
+          const savedNow = { ...d, title, termStart };
+          setData(savedNow);
+          try { window.dispatchEvent(new CustomEvent('wb-course-table-updated', { detail: savedNow })); } catch (e0) { /* 忽略 */ }
+          try { if (props.actions && typeof props.actions.reload === 'function') await props.actions.reload(); } catch (e0) { /* 忽略 */ }
+          const t = new Date();
+          setMsg('已保存 ' + pad(t.getHours()) + ':' + pad(t.getMinutes()) + '，首页「今日课程」已同步');
+        }
         catch (e) { setMsg('保存失败：' + String(e.message || e)); }
       }, [title, termStart]);
 
@@ -3056,57 +3279,87 @@ window.__ModuleLoader__.load({
         setMsg('这种文件暂不支持，请用 xlsx/xls/csv/txt/图片/PDF/docx/json');
       }
 
-      const normCls = (s) => String(s || '').replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')').replace(/班$/, '');
+      const normCls = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')').replace(/班$/, '');
+      /* 从任意一段 OCR/文本中认出班级名：先匹配用户已建班级，再识别未建班级的「三年级1班/九(6)/初一(2)班」 */
       function canonCls(raw, text) {
-        const t = String(text || '').replace(/\s+/g, '');
-        const nrm = normCls(t);
-        for (const nm of ALLCLS) if (normCls(nm) === nrm) return nm;
-        let m = /([七八九])年级?[（(]?(\d{1,2})[)）]?/.exec(t);
-        if (m) {
-          const cand = m[1] + '(' + m[2] + ')';
-          for (const nm of ALLCLS) if (normCls(nm) === normCls(cand)) return nm;
-          return cand;
+        const nt = normCls(text);
+        if (!nt) return '';
+        for (const nm of ALLCLASSES) if (normCls(nm) === nt) return nm;
+        const sorted = ALLCLASSES.slice().sort((a, b) => normCls(b).length - normCls(a).length);
+        for (const nm of sorted) { const k0 = normCls(nm); if (k0 && nt.indexOf(k0) >= 0) return nm; }
+        const rx = /(初[一二三]|高[一二三]|[一二三四五六七八九]|\d{1,2})年?级?[（(]?\s*(\d{1,2}|[一二三四五六七八九十]{1,3})\s*[)）]?班?/;
+        const m = rx.exec(nt);
+        if (!m) return '';
+        const tk = classToken(m[0]);
+        if (!tk.no) return '';
+        for (const nm of sorted) {
+          const nt2 = classToken(nm);
+          if (nt2.no !== tk.no) continue;
+          if (tk.grade && nt2.grade && tk.grade !== nt2.grade) continue;
+          return nm;
         }
-        m = /([七八九])[（(](\d{1,2})[)）]/.exec(t);
-        if (m) return m[1] + '(' + m[2] + ')';
-        return '';
+        const gs = gradeShort(tk.grade);
+        return (gs && tk.no) ? (gs + '(' + String(Number(tk.no)) + ')') : '';
+      }
+      function importHeader(rows) {
+        let best = null;
+        for (let i = 0; i < rows.length; i += 1) {
+          const cols = [];
+          const seen = {};
+          for (let j = 0; j < rows[i].length; j += 1) {
+            const s = String(rows[i][j] == null ? '' : rows[i][j]).normalize('NFKC').replace(/\s+/g, '');
+            const m = /(?:周|星期|礼拜)\s*([一二三四五六日天1-7])/.exec(s);
+            if (!m) continue;
+            let w = '一二三四五六日天'.indexOf(m[1]);
+            if (w < 0 && m[1] >= '1' && m[1] <= '7') w = Number(m[1]) - 1;
+            if (w < 0) continue;
+            const wd = (w % 7) + 1;
+            if (seen[wd]) continue;
+            seen[wd] = 1; cols.push({ j, w: wd });
+          }
+          if (cols.length >= 2 && (!best || cols.length > best.cols.length)) best = { index: i, cols };
+        }
+        return best;
       }
       function applyImport() {
         const rows = importRows || []; if (rows.length < 2) { setImportRows(null); return; }
-        const head = rows[0]; const cols = [];
-        head.forEach((cc, j) => { const m = /(?:周|星期)([一二三四五六日天])/.exec(cc || ''); if (m) cols.push({ j, w: ('一二三四五六日天'.indexOf(m[1]) % 7) + 1 }); });
-        if (!cols.length) { setMsg('没认出“周一…周五”表头。请把第一行改成：节次时间,周一,周二,周三,周四,周五'); return; }
+        const hd = importHeader(rows);
+        if (!hd || !hd.cols.length) { setMsg('没有找到“周一、周二…”这一行表头。请确认表头行任意一整行写着一周各天，例如：节次时间,周一,周二,周三,周四,周五（可在识别结果文本框里直接改）'); return; }
+        const cols = hd.cols;
+        const bodyRows = rows.slice(hd.index + 1).filter((r) => r.some((c) => String(c == null ? '' : c).trim()));
+        if (!bodyRows.length) { setMsg('找到表头了，但下面没有课程行；请检查识别结果'); return; }
+        let importCount = 0;
+        bodyRows.forEach((r0) => cols.forEach((col) => { if (String(r0[col.j] == null ? '' : r0[col.j]).trim()) importCount += 1; }));
         pushHist();
         setD((dd) => {
           const oldPeriods = dd.periods || [];
-          const periods = rows.slice(1).map((r0, i) => {
-            const first = String(r0[0] || '');
-            const tm = /(\d{1,2}:\d{2})\s*[-~～—–]\s*(\d{1,2}:\d{2})/.exec(first);
+          const periods = bodyRows.map((r0, i) => {
+            const first = String(r0[0] || '').normalize('NFKC');
+            const tm = /(\d{1,2}):(\d{2})\s*[-~～—–至]\s*(\d{1,2}):(\d{2})/.exec(first);
             const old = oldPeriods[i] || {};
-            return { id: old.id || ('p' + (Date.now().toString(36)) + i), index: i + 1, section: old.section || (i < 4 ? 'morning' : 'afternoon'), start: tm ? hm(tm[1]) : (old.start || '08:00'), end: tm ? hm(tm[2]) : (old.end || '08:45') };
+            return { id: old.id || ('p' + (Date.now().toString(36)) + i), index: i + 1, section: old.section || (i < 4 ? 'morning' : 'afternoon'), start: tm ? (pad(tm[1]) + ':' + tm[2]) : (old.start || '08:00'), end: tm ? (pad(tm[3]) + ':' + tm[4]) : (old.end || '08:45') };
           });
           const courses = [];
           const colorFor = (nm) => classColor(nm);
-          rows.slice(1).forEach((r0, i) => {
+          bodyRows.forEach((r0, i) => {
             const p0 = periods[i]; if (!p0) return;
             cols.forEach((col) => {
-              const v = String(r0[col.j] || '').trim(); if (!v) return;
-              const flat = v.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+              const v = String(r0[col.j] == null ? '' : r0[col.j]).trim(); if (!v) return;
+              const flat = v.normalize('NFKC').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
               const cls = canonCls('', flat);
               let subj = '';
               if (cls) {
-                subj = flat.replace(/[七八九]\s*年?\s*级?\s*[（(]?\s*\d{1,2}\s*[)）]?\s*班?/g, '').replace(/[（）()]/g, '').replace(/\s+/g, ' ').trim();
-                if (cls && subj === normCls(cls).replace(/[七八九]\(\d+\)/, '').replace(/年级/g, '')) subj = '';
-              } else {
-                subj = '';
+                subj = flat.replace(/(?:初[一二三]|高[一二三]|[一二三四五六七八九]|\d{1,2})\s*年?\s*级?\s*[（(]?\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3})\s*[)）]?\s*班?/g, '').replace(/[（）()]/g, '').replace(/\s+/g, ' ').trim();
               }
+              if (cls && subj) { const kn = normCls(cls); if (normCls(subj) === kn) subj = ''; }
+              /* 一个格子里可能既写科目、又写任课班级，或者偶尔 OCR 把班名识别多次。保留首个识别出的班级，其余内容作为科目/备注。 */
               const nm = cls || flat;
               courses.push({ id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), weekday: col.w, periodStartId: p0.id, periodEndId: p0.id, className: nm, subject: subj || (cls ? USER_SUBJ : ''), color: colorFor(nm), note: '', remindMinutes: 10, remind: true });
             });
           });
           return { ...dd, periods, courses };
         });
-        setImportRows(null); setMsg('已用导入课表覆盖当前课表（同班已统一写法与颜色，可 Ctrl+Z 撤销，记得点保存）');
+        setImportRows(null); setMsg('已识别 ' + cols.length + ' 天、' + bodyRows.length + ' 行，生成 ' + importCount + ' 门课。请确认下方课表后点保存（可 Ctrl+Z 撤销）');
       }
 
       function startWizard() {
@@ -3166,6 +3419,7 @@ window.__ModuleLoader__.load({
       function cellMouseUp() { setDrag(null); }
 
       
+      const ALLCLASSES = ((CT_DATA && CT_DATA.classes) || []).map((x) => x.name).filter(Boolean);
       const ALLCLS = (function () {
         try {
           const all = ((CT_DATA && CT_DATA.classes) || []).map((x) => x.name).filter(Boolean);
@@ -3301,7 +3555,7 @@ window.__ModuleLoader__.load({
         importRows ? h('div', { style: { border: '1px solid #e5e7eb', borderRadius: 10, padding: 12, marginBottom: 10 } },
           h('div', { style: { fontWeight: 600, marginBottom: 6 } }, '识别结果确认（可回到文本编辑后再导入）'),
           h('textarea', { value: importRows.map((r) => r.join('\t')).join('\n'), onChange: (e) => setImportRows(e.target.value.split(/\r?\n/).map((l) => l.split(/\t|,|;|，/).map((x) => x.trim()))), rows: 8, style: { width: '100%', fontSize: 12.5, lineHeight: 1.6, fontFamily: 'inherit', padding: 8, borderRadius: 8, border: '1px solid #d9dde3', boxSizing: 'border-box' } }),
-          h('div', { style: { fontSize: 12, color: '#6b7280', marginTop: 4 } }, '每行一节（第一行应为“节次  周一  周二 …”表头），用 Tab 或逗号分隔，可直接改。'),
+          h('div', { style: { fontSize: 12, color: '#6b7280', marginTop: 4 } }, '每行一节；表头行写“节次  周一  周二 …”，可在任意一行（不必第一行）。用 Tab 或逗号分隔，可直接改。'),
           h('div', { style: { marginTop: 8, display: 'flex', gap: 8 } },
             h('button', { onClick: applyImport }, '覆盖当前课表'),
             h('button', { onClick: () => setImportRows(null) }, '取消'))) : null,
@@ -4793,7 +5047,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wb-head' },
             
             h('h1', null, '座位表')),
-          h('div', { className: 'wb-panel' }, h('div', { className: 'wb-empty', style: { border: 0 } }, '还没有班级，先在班级学情里创建')));
+          h('div', { className: 'wb-panel' }, h('div', { className: 'wb-empty', style: { border: 0 } }, '还没有班级。先创建班级，座位表才有学生名单可用。'),
+            h('div', { style: { display: 'flex', justifyContent: 'center', marginTop: '8px' } }, h('button', { type: 'button', className: 'wb-btn primary', onClick: () => actions.openProfile && actions.openProfile() }, '打开个人资料创建班级'))));
       }
 
       const head = h('div', { className: 'wb-head' },
@@ -5151,7 +5406,7 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'wb-note', style: { fontSize: '12px' } }, exN ? (exN + ' 场考试 · ' + list0.length + ' 题') : '还没有错题库'),
                   h('span', { style: { marginLeft: 'auto', color: '#12808A', fontSize: '12.5px' } }, '进入 →'));
               }),
-              myClasses.length ? null : h('div', { className: 'wb-note' }, '个人资料里还没有任教班级'),
+              myClasses.length ? null : h('div', { className: 'wb-note' }, '还没有任教班级。', h('button', { type: 'button', className: 'lnk', style: { border: 0, background: 'transparent', cursor: 'pointer', font: 'inherit' }, onClick: () => { setClsAsk(false); if (actions.openProfile) actions.openProfile(); } }, '打开个人资料创建/选择')),
               h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginTop: '4px' } },
                 h('button', { type: 'button', className: 'wb-btn', onClick: () => setClsAsk(false) }, '取消')))) : null,
           rtModal,
@@ -5410,6 +5665,46 @@ window.__ModuleLoader__.load({
         /* 统一配色：同一个班永远同一个颜色，不同班颜色不同（黄/红/蓝…按顺序） */
     const CLASS_PALETTE = ['#F3C74F', '#E8505B', '#4C7DF0', '#12A594', '#8B5CF6', '#E0733B', '#2E9E5B', '#0E8FB8'];
     const classKey = (name) => String(name || '').replace(/[（）()\s]/g, '');
+    /* 班级名解析：小学一至六年级、初中七至九年级、高中高一~高三都能识别；支持「三(1)班」「三年级1班」「九（6）」等写法 */
+    const WB_CN_NUM = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+    function wbNumToken(tok) {
+      const t = String(tok || '').trim();
+      if (/^\d+$/.test(t)) return String(Number(t));
+      if (t.length === 1 && WB_CN_NUM[t]) return String(WB_CN_NUM[t]);
+      if (/^十[一二三四五六七八九]?$/.test(t)) return String(10 + (WB_CN_NUM[t[1]] || 0));
+      return '';
+    }
+    function classToken(name) {
+      const s = String(name || '').normalize('NFKC').replace(/\s+/g, '');
+      let grade = '';
+      let m = /^初([一二三])/.exec(s);
+      if (m) grade = String(6 + WB_CN_NUM[m[1]]);
+      if (!grade) { m = /^高([一二三])/.exec(s); if (m) grade = String(9 + WB_CN_NUM[m[1]]); }
+      if (!grade) { m = /([一二三四五六七八九])年级/.exec(s) || /^([一二三四五六七八九])/.exec(s); if (m) grade = String(WB_CN_NUM[m[1]]); }
+      if (!grade) { m = /(\d{1,2})年级/.exec(s); if (m && Number(m[1]) >= 1 && Number(m[1]) <= 12) grade = String(Number(m[1])); }
+      let no = '';
+      m = /[（(](\d{1,2}|[一二三四五六七八九十]{1,3})[)）]/.exec(s);
+      if (m) no = wbNumToken(m[1]);
+      if (!no) { m = /(\d{1,2}|[一二三四五六七八九十]{1,3})班/.exec(s); if (m) no = wbNumToken(m[1]); }
+      if (!no) { m = /(\d{1,2})$/.exec(s); if (m) no = String(Number(m[1])); }
+      return { grade, no };
+    }
+    function gradeFullName(g) {
+      const n = Number(g);
+      if (n >= 1 && n <= 9) return ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'][n] + '年级';
+      if (n >= 10 && n <= 12) return ['', '', '', '', '', '', '', '', '', '', '高一', '高二', '高三'][n];
+      return '';
+    }
+    function gradeShort(g) {
+      const n = Number(g);
+      if (n >= 1 && n <= 9) return ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'][n];
+      if (n >= 10 && n <= 12) return ['', '', '', '', '', '', '', '', '', '', '高一', '高二', '高三'][n];
+      return '';
+    }
+    function classDisplayName(name) {
+      const t = classToken(name); const gn = gradeFullName(t.grade);
+      return (gn && t.no) ? (gn + String(Number(t.no)) + '班') : String(name || '').trim();
+    }
     function buildColorMap(data) {
       const map = {};
       const classes = (data.classes || []).slice();
@@ -5449,10 +5744,11 @@ window.__ModuleLoader__.load({
     /* 班级名统一成 九(6) 形式 */
     function displayClass(n) {
       const s = String(n || '').trim();
-      const g = (s.match(/([七八九])年级/) || [])[1] || (s.match(/^([七八九])[（(]/) || [])[1] || '';
-      const num = (s.match(/[（(](\d+)[）)]/) || [])[1] || (s.match(/年级\s*(\d+)\s*班/) || [])[1] || (s.match(/([七八九])年级(\d+)班/) || [])[2] || '';
-      if (g && num) return g + '(' + num + ')';
-      return s;
+      const t = classToken(s);
+      const g = Number(t.grade);
+      if (!t.no || !g) return s;
+      const gs = g >= 10 ? ['', '', '', '', '', '', '', '', '', '', '高一', '高二', '高三'][g] : ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'][g];
+      return gs ? (gs + '(' + String(Number(t.no)) + ')') : s;
     }
 
     /* 分数段：150 分制四层（按满分比例） */
@@ -5478,6 +5774,43 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /* ================= 统一班级创建/修改弹窗（个人资料、首次资料、班级学情共用） ================= */
+    function ClassFormModal({ actions, initial, onClose, onSaved }) {
+      const old = initial || {};
+      const editing = !!old.id;
+      const [name, setName] = useState(old.name || '');
+      const [roster, setRoster] = useState((old.students || []).join('\n'));
+      const [busy, setBusy] = useState(false);
+      const [err, setErr] = useState('');
+      async function submit() {
+        if (busy) return;
+        const nm = name.replace(/\s+/g, ' ').trim();
+        if (!nm) { setErr('请填写班级名称，例如：三（1）班 / 九（6）班'); return; }
+        setBusy(true); setErr('');
+        try {
+          const r = await actions.postRaw('classes/save', { id: old.id || undefined, name: nm, students: roster });
+          if (!r || !r.ok) { setErr((r && r.reason) || '保存失败，请刷新后重试'); return; }
+          await actions.reload();
+          if (onSaved) onSaved(r.class, old);
+          actions.toast(editing ? ('已更新班级「' + nm + '」，班级学情同步生效') : ('已创建班级「' + nm + '」，并加入任教班级'));
+          onClose();
+        } catch (e) { setErr(String((e && e.message) || e)); }
+        finally { setBusy(false); }
+      }
+      const txtStyle = { width: '100%', boxSizing: 'border-box', border: '1px solid #d9dde3', borderRadius: '8px', padding: '8px 10px', fontSize: '12.5px', lineHeight: 1.6, fontFamily: 'inherit', color: '#1f2329', background: '#fff' };
+      return h(Modal, { title: editing ? '修改班级' : '创建班级', onClose },
+        h('div', { className: 'wb-field' }, h('span', null, '班级名称'),
+          h('input', { autoFocus: true, value: name, placeholder: '如 三（1）班 / 三年级1班 / 九（6）', onChange: (e) => { setName(e.target.value); if (err) setErr(''); }, onKeyDown: (e) => { if (e.key === 'Enter' && !e.shiftKey) submit(); } })),
+        h('div', { className: 'wb-field' }, h('span', null, '学生名单（可留空；每行一个，也可用逗号、顿号分隔）'),
+          h('textarea', { value: roster, rows: 7, placeholder: '张三\n李四\n王五', spellCheck: false, onChange: (e) => setRoster(e.target.value), style: Object.assign({}, txtStyle, { minHeight: '128px', resize: 'vertical' }) })),
+        h('div', { className: 'wb-note' }, editing ? '改名后，个人资料的任教班级、班级学情、课程表、成绩分析和学生信息会同步显示新名字。' : '创建后会自动加入「我的任教班级」，可在个人资料里勾选/取消，并继续修改班名或名单。'),
+        err ? h('div', { className: 'wb-note', style: { color: '#b4232c', marginTop: '6px' } }, err) : null,
+        h('div', { className: 'wb-actions' },
+          h('button', { type: 'button', className: 'wb-btn', onClick: onClose }, '取消'),
+          h('button', { type: 'button', className: 'wb-btn primary', disabled: busy, onClick: submit }, busy ? '保存中…' : (editing ? '保存修改' : '创建班级'))),
+      );
+    }
+
     function Onboarding({ data, actions, onExit }) {
       const p = data.profile || {};
       const [avatar, setAvatar] = useState(p.avatar || defaultTeacherAvatar(p.subject || '数学'));
@@ -5488,6 +5821,8 @@ window.__ModuleLoader__.load({
       const [versions, setVersions] = useState(BUILTIN_VERSIONS);
       const [note, setNote] = useState('先列出常用版本，正在核对教育部官网目录…');
       const [busy, setBusy] = useState(false);
+      const [school, setSchool] = useState(p.school || '');
+      const [classDialog, setClassDialog] = useState(false);
 
       const loadVersions = useCallback(async (subj, gr) => {
         setNote('正在核对教育部官网目录…');
@@ -5512,7 +5847,7 @@ window.__ModuleLoader__.load({
         if (busy) return;
         if (!name.trim()) { actions.toast('先填个名字吧', true); return; }
         setBusy(true);
-        const payload = { name, grade, subject, textbook, avatar, done: true, updatedAt: new Date().toISOString() };
+        const payload = { name, grade, subject, textbook, avatar, school, classes: p.classes || [], done: true, updatedAt: new Date().toISOString() };
         try {
           await actions.mutate('profile/save', payload);
           writeLocalProfile(payload);
@@ -5538,6 +5873,13 @@ window.__ModuleLoader__.load({
             h('select', { value: subject, onChange: (e) => setSubject(e.target.value) },
               subjectOptions(grade, subject).map((g) => h('option', { key: g, value: g }, g)))),
         ),
+        h('div', { className: 'wb-field' },
+          h('span', null, '任教班级（可创建多个；创建后会出现在「班级学情」）'),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px 10px', alignItems: 'center', minHeight: '26px' } },
+            (data.classes || []).length ? (data.classes || []).map((cl) => h('span', { key: cl.id, style: { display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 9px', borderRadius: 999, background: '#EFF8F7', color: '#1c5f66', fontSize: '12.5px' } }, cl.name + ' · ' + ((cl.students || []).length) + ' 人')) : h('span', { className: 'wb-note' }, '还没有班级，点右侧「＋ 创建班级」开始'),
+            h('button', { type: 'button', className: 'wb-btn', style: { marginLeft: 'auto' }, onClick: () => setClassDialog(true) }, '＋ 创建班级')),
+          h('div', { className: 'wb-note', style: { marginTop: '5px' } }, '班级名称和学生名单创建后还可以到「个人资料」修改；班级学情会实时同步。')),
+        h('div', { className: 'wb-field' }, h('span', null, '学校（可空）'), h('input', { value: school, placeholder: '如 华时', onChange: (e) => setSchool(e.target.value) })),
         h('div', { className: 'wb-field' }, h('span', null, '教材版本（点按钮选）'),
           h('div', { className: 'wb-verbtns' },
             versions.map((v) => h('button', {
@@ -5554,6 +5896,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'wb-btn', onClick: onExit }, '退出'),
           h('button', { type: 'button', className: 'wb-btn primary', disabled: busy, onClick: submit }, busy ? '保存中…' : '确定'),
         ),
+        classDialog ? h(ClassFormModal, { actions, initial: null, onClose: () => setClassDialog(false) }) : null,
       );
     }
 
@@ -5567,7 +5910,17 @@ window.__ModuleLoader__.load({
       const [textbook, setTextbook] = useState(p.textbook || '');
       const [school, setSchool] = useState(p.school || '');
       const [classes, setClasses] = useState(p.classes || []);
+      const [classDialog, setClassDialog] = useState(null);
       const [busy, setBusy] = useState(false);
+
+      function classSaved(saved, oldInfo) {
+        setClasses((prev) => {
+          let next = prev.slice();
+          if (oldInfo && oldInfo.name) next = next.map((x) => (x === oldInfo.name ? saved.name : x));
+          if (!oldInfo || !oldInfo.id) { if (next.indexOf(saved.name) < 0) next.push(saved.name); }
+          return next;
+        });
+      }
 
       async function submit() {
         if (busy) return;
@@ -5575,34 +5928,43 @@ window.__ModuleLoader__.load({
         setBusy(true);
         try {
           await actions.mutate('profile/save', { name, grade, subject, textbook, avatar, school, classes });
-          actions.toast('已更新');
+          await actions.reload();
+          actions.toast('已更新，班级设置已同步');
           onClose();
         } catch (e) { actions.toast(String((e && e.message) || e), true); }
         finally { setBusy(false); }
       }
 
-      return h(Modal, { title: '个人资料', onClose },
-        h('div', { className: 'wb-field' }, h('span', null, '头像'), h(AvatarPicker, { value: avatar, onChange: setAvatar })),
-        h('div', { className: 'wb-field' }, h('span', null, '姓名'), h('input', { value: name, onChange: (e) => setName(e.target.value) })),
-        h('div', { className: 'wb-row' },
-          h('div', { className: 'wb-field', style: { flex: '1 1 0' } }, h('span', null, '任教年级'),
-            gradeSelect(grade, setGrade)),
-          h('div', { className: 'wb-field', style: { flex: '1 1 0' } }, h('span', null, '任教学科'),
-            h('select', { value: subject, onChange: (e) => setSubject(e.target.value) },
-              subjectOptions(grade, subject).map((g) => h('option', { key: g, value: g }, g)))),
+      return h(React.Fragment, null,
+        h(Modal, { title: '个人资料', onClose },
+          h('div', { className: 'wb-field' }, h('span', null, '头像'), h(AvatarPicker, { value: avatar, onChange: setAvatar })),
+          h('div', { className: 'wb-field' }, h('span', null, '姓名'), h('input', { value: name, onChange: (e) => setName(e.target.value) })),
+          h('div', { className: 'wb-row' },
+            h('div', { className: 'wb-field', style: { flex: '1 1 0' } }, h('span', null, '任教年级'),
+              gradeSelect(grade, setGrade)),
+            h('div', { className: 'wb-field', style: { flex: '1 1 0' } }, h('span', null, '任教学科'),
+              h('select', { value: subject, onChange: (e) => setSubject(e.target.value) },
+                subjectOptions(grade, subject).map((g) => h('option', { key: g, value: g }, g))))),
+          h('div', { className: 'wb-field' }, h('span', null, '教材版本'), h('input', { value: textbook, onChange: (e) => setTextbook(e.target.value) })),
+          h('div', { className: 'wb-field' }, h('span', null, '学校（可空）'), h('input', { value: school, onChange: (e) => setSchool(e.target.value) })),
+          h('div', { className: 'wb-field' },
+            h('span', null, '任教班级（勾选任教班，可多选；可改班名/名单）'),
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: '7px' } },
+              (data.classes || []).map((cl) => h('div', { key: cl.id, style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '5px 8px', border: '1px solid #e7ebf0', borderRadius: '8px', background: '#fafcff' } },
+                h('label', { style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer', flex: '1 1 auto', minWidth: 0 } },
+                  h('input', { type: 'checkbox', checked: classes.indexOf(cl.name) >= 0, onChange: (e) => setClasses((prev) => (e.target.checked ? (prev.indexOf(cl.name) >= 0 ? prev : prev.concat([cl.name])) : prev.filter((x) => x !== cl.name))) }),
+                  h('b', { style: { fontWeight: 600 } }, cl.name),
+                  h('span', { className: 'wb-note' }, (cl.students || []).length + ' 人')),
+                h('button', { type: 'button', className: 'wb-mini', title: '修改班级名称和学生名单', onClick: () => setClassDialog(cl) }, '修改'))),
+              !(data.classes || []).length ? h('span', { className: 'wb-note' }, '还没有班级，点击下方「＋ 创建班级」') : null),
+            h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginTop: '8px' } },
+              h('button', { type: 'button', className: 'wb-btn primary', onClick: () => setClassDialog({}) }, '＋ 创建班级'),
+              h('span', { className: 'wb-note' }, '创建或改名后立即同步到「班级学情」；勾选后点保存决定哪些班算任教班'))),
+          h('div', { className: 'wb-actions' },
+            h('button', { type: 'button', className: 'wb-btn', onClick: onClose }, '取消'),
+            h('button', { type: 'button', className: 'wb-btn primary', disabled: busy, onClick: submit }, busy ? '保存中…' : '保存')),
         ),
-        h('div', { className: 'wb-field' }, h('span', null, '教材版本'), h('input', { value: textbook, onChange: (e) => setTextbook(e.target.value) })),
-        h('div', { className: 'wb-field' }, h('span', null, '学校（可空）'), h('input', { value: school, onChange: (e) => setSchool(e.target.value) })),
-        h('div', { className: 'wb-field' },
-          h('span', null, '任教班级（可多选，课程表只显示勾选的班级）'),
-          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px 14px' } },
-            (data.classes || []).map((cl) => h('label', { key: cl.id, style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '12.5px', cursor: 'pointer' } },
-              h('input', { type: 'checkbox', checked: classes.indexOf(cl.name) >= 0, onChange: (e) => setClasses((prev) => (e.target.checked ? (prev.indexOf(cl.name) >= 0 ? prev : prev.concat([cl.name])) : prev.filter((x) => x !== cl.name))) }), cl.name))),
-            !(data.classes || []).length ? h('span', { className: 'wb-note' }, '还没有班级，先在班级学情里创建') : null),
-        h('div', { className: 'wb-actions' },
-          h('button', { type: 'button', className: 'wb-btn', onClick: onClose }, '取消'),
-          h('button', { type: 'button', className: 'wb-btn primary', disabled: busy, onClick: submit }, busy ? '保存中…' : '保存'),
-        ),
+        classDialog ? h(ClassFormModal, { actions, initial: classDialog, onClose: () => setClassDialog(null), onSaved: classSaved }) : null,
       );
     }
 
@@ -6165,7 +6527,7 @@ window.__ModuleLoader__.load({
         setTimeout(() => { setView({ name: 'seat' }); }, 560);
         setTimeout(() => { setSeatAnim(null); }, 800);
       };
-      const actions = { get: getJSON, post: postJSON, getRaw, postRaw, toast: say, go, reload: load, mutate, animOn, openReport, returnReport, seatTo, burstAt, openReminder: () => setRemindOpen(true) };
+      const actions = { get: getJSON, post: postJSON, getRaw, postRaw, toast: say, go, reload: load, mutate, animOn, openReport, returnReport, seatTo, burstAt, openReminder: () => setRemindOpen(true), openProfile: () => setProfileOpen(true) };
 
       /* 这两个 effect 必须放在 onboarding 早退之前：否则 data 从 null → 未完成资料时 hook 数量不一致，会报 Rendered fewer hooks */
       useEffect(() => { setPageSeq((n) => n + 1); }, [view && view.name, view && view.classId]);
@@ -6192,9 +6554,10 @@ window.__ModuleLoader__.load({
       }
 
       const renderView = (v) => {
-        if (v.name === 'course') return h(CourseTablePanel, { data });
+        if (v.name === 'course') return h(CourseTablePanel, { data, actions });
         if (v.name === 'analysis') return h(ScoreAnalysisView, { data, actions, classId: v.classId, onBack: () => setView({ name: 'home' }) });
         if (v.name === 'class') return h(ClassLearnView, { data, actions, classId: v.classId, analysisId: v.analysisId, onBack: v.fromReport ? returnReport : () => setView({ name: 'home' }) });
+        if (v.name === 'student') return h(StudentInfoView, { data, actions, classId: v.classId, studentName: v.studentName });
         if (v.name === 'shuoti') return h(ShuotiView, { data, actions, onBack: () => setView({ name: 'home' }) });
         if (v.name === 'lesson') return h(LessonView, { data, actions, onBack: () => setView({ name: 'home' }) });
         if (v.name === 'compare') return h(CompareView, { data, actions, onBack: () => setView({ name: 'home' }) });
@@ -6219,10 +6582,11 @@ window.__ModuleLoader__.load({
         });
       }
 
-      const navDefs = [['home', '工作台', '🏠'], ['course', '课程表', '📅'], ['analysis', '班级成绩分析', '📊'], ['class', '班级学情', '🏫'], ['seat', '座位表', '🪑'], ['bank', '错题库', '📚'], ['compare', '多班对比', '⚖️'], ['lesson', '教案工坊', '📝'], ['shuoti', '中考说题', '🎤']];
+      const navDefs = [['home', '工作台', '🏠'], ['course', '课程表', '📅'], ['analysis', '班级成绩分析', '📊'], ['class', '班级学情', '🏫'], ['student', '学生信息', '🎓'], ['seat', '座位表', '🪑'], ['bank', '错题库', '📚'], ['compare', '多班对比', '⚖️'], ['lesson', '教案工坊', '📝'], ['shuoti', '中考说题', '🎤']];
       const NAV_COLORS = {
         search: ['#0F7A80', '#E7F4F3'], home: ['#0F7A80', '#E7F4F3'], course: ['#3F6FE0', '#EAF0FE'], class: ['#0E86AD', '#E7F4FA'],
         seat: ['#7C4DE0', '#F1EBFE'], bank: ['#D2632C', '#FBEEE6'], compare: ['#26874E', '#E8F6EE'],
+        student: ['#0D7D74', '#E4F5F1'],
         analysis: ['#C2410C', '#FDEDE4'], lesson: ['#8B5CF6', '#F4EFFE'], shuoti: ['#0F7A80', '#E7F4F3'], files: ['#5B6472', '#EEF1F5'],
         remind: ['#B58900', '#FBF3DA'], profile: ['#5B6472', '#EEF1F5'], about: ['#8F959E', '#F2F4F7'],
       };

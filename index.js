@@ -15,26 +15,47 @@ import { fileURLToPath } from 'node:url';
 import { getLicenseStatus, saveStoredLicenseKey } from './license.mjs';
 import { loginQitian, listQitianExams, fetchQitianScores, fetchPaperImages, fetchItemStats, qitianState } from './qitian.mjs';
 
-/** 班级名拆成 { 年级, 班号 }：「九（6）」/「九(6)班」/「九年级6班」/「6班」都能认 */
+/** 班级名拆成 { 年级, 班号 }：支持小学/初中/高中，如「三（1）班」「3年级1班」「九年级6班」「高一(2)班」；兼容「九（6）」「6班」。 */
+const WB_CN_NUM = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+function wbNumToken(tok) {
+  const t = String(tok || '').trim();
+  if (/^\d+$/.test(t)) return String(Number(t));
+  if (t.length === 1 && WB_CN_NUM[t]) return String(WB_CN_NUM[t]);
+  if (/^十[一二三四五六七八九]?$/.test(t)) return String(10 + (WB_CN_NUM[t[1]] || 0));
+  return '';
+}
 function classToken(name) {
-  const s = String(name || '').replace(/\s+/g, '');
-  const grade = (() => {
-    const m = /([七八九])年级/.exec(s) || /^([七八九])/.exec(s);
-    if (!m) return '';
-    return ({ 七: '7', 八: '8', 九: '9' })[m[1]] || '';
-  })();
+  const s = String(name || '').normalize('NFKC').replace(/\s+/g, '');
+  let grade = '';
+  let m = /^初([一二三])/.exec(s);
+  if (m) grade = String(6 + WB_CN_NUM[m[1]]);
+  if (!grade) { m = /^高([一二三])/.exec(s); if (m) grade = String(9 + WB_CN_NUM[m[1]]); }
+  if (!grade) { m = /([一二三四五六七八九])年级/.exec(s) || /^([一二三四五六七八九])/.exec(s); if (m) grade = String(WB_CN_NUM[m[1]]); }
+  if (!grade) { m = /(\d{1,2})年级/.exec(s); if (m && Number(m[1]) >= 1 && Number(m[1]) <= 12) grade = String(Number(m[1])); }
   const no = (() => {
-    const m = /[（(](\d{1,2})[)）]/.exec(s);
-    if (m) return m[1];
-    const m2 = /(\d{1,2})\s*班/.exec(s);
-    if (m2) return m2[1];
-    const m3 = /(\d{1,2})$/.exec(s);
-    if (m3) return m3[1];
+    let mm = /[（(](\d{1,2}|[一二三四五六七八九十]{1,3})[)）]/.exec(s);
+    if (mm) return wbNumToken(mm[1]);
+    mm = /(\d{1,2}|[一二三四五六七八九十]{1,3})班/.exec(s);
+    if (mm) return wbNumToken(mm[1]);
+    mm = /(\d{1,2})$/.exec(s);
+    if (mm) return String(Number(mm[1]));
     return '';
   })();
   return { grade, no };
 }
-
+function gradeFullName(g) {
+  const n = Number(g);
+  if (n >= 1 && n <= 9) return ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'][n] + '年级';
+  if (n >= 10 && n <= 12) return ['', '', '', '', '', '', '', '', '', '', '高一', '高二', '高三'][n];
+  return '';
+}
+/** 转成七天网络/阅卷报表常见的「三年级1班」「九年级6班」「高一1班」格式。 */
+function classDisplayName(name) {
+  const t = classToken(name);
+  const gs = gradeFullName(t.grade);
+  if (!gs || !t.no) return String(name || '').trim();
+  return gs + String(Number(t.no)) + '班';
+}
 /** 平台班级名与本地班级是否同一个班 */
 function sameClass(aName, bName) {
   const a = classToken(aName);
@@ -50,8 +71,8 @@ const inject = ['tools', 'systemPrompt'];
 
 const PALETTE = ['#4C7DF0', '#12A594', '#E0733B', '#8B5CF6', '#D64557', '#2E9E5B', '#B58900', '#0E8FB8'];
 /** 后台版本号：前台据此判断是否需要重启 DSH */
-const HOST_VERSION = '1.9.13';
-const BUILD_TAG = 'skillchain-8';
+const HOST_VERSION = '1.9.15';
+const BUILD_TAG = 'flow-fixes-1';
 let textbookCache = { at: 0, payload: null };
 const text = (t) => [{ type: 'text', text: t }];
 
@@ -897,10 +918,103 @@ function normalizeAvatar(v, subject) {
   return defaultTeacherAvatar(subject);
 }
 
+/* ---------------- 学生个人信息：字段白名单、校验与生命周期 ---------------- */
+const STUDENT_PROFILE_FIELDS = ['gender', 'studentNo', 'birthDate', 'guardian', 'phone', 'address', 'note'];
+const STUDENT_PROFILE_LIMITS = { studentNo: 32, guardian: 60, phone: 40, address: 160, note: 500 };
+const STUDENT_PROFILE_LABELS = { studentNo: '学号', guardian: '监护人', phone: '联系电话', address: '家庭住址', note: '备注' };
+function cleanStudentText(v, max, multiline) {
+  let s = (typeof v === 'string' || typeof v === 'number') ? String(v) : '';
+  s = s.replace(/\r\n?/g, '\n');
+  if (multiline) s = s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\n{3,}/g, '\n\n');
+  else s = s.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ');
+  return s.trim().slice(0, max);
+}
+function validStudentBirthDate(s) {
+  const v = String(s || '');
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return false;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  if (y < 1990 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+function cleanStoredStudentFields(p) {
+  const src = p || {};
+  const gender = ['男', '女'].indexOf(String(src.gender || '').trim()) >= 0 ? String(src.gender).trim() : '';
+  const bd = String(src.birthDate || '').trim();
+  return {
+    gender,
+    studentNo: cleanStudentText(src.studentNo, STUDENT_PROFILE_LIMITS.studentNo, false),
+    birthDate: validStudentBirthDate(bd) ? bd : '',
+    guardian: cleanStudentText(src.guardian, STUDENT_PROFILE_LIMITS.guardian, false),
+    phone: cleanStudentText(src.phone, STUDENT_PROFILE_LIMITS.phone, false),
+    address: cleanStudentText(src.address, STUDENT_PROFILE_LIMITS.address, false),
+    note: cleanStudentText(src.note, STUDENT_PROFILE_LIMITS.note, true),
+  };
+}
+function countStudentProfileFields(p) { const x = p || {}; return STUDENT_PROFILE_FIELDS.filter((k) => !!String(x[k] || '').trim()).length; }
+/* 只更新请求里出现的字段：面板整表提交可清空单项，AI 工具可以只补一个字段。 */
+function buildStudentProfileFields(body, existing) {
+  const b = body || {}, old = existing || {};
+  const pick = (k) => (Object.prototype.hasOwnProperty.call(b, k) ? b[k] : old[k]);
+  const g = cleanStudentText(pick('gender'), 8, false);
+  if (g && g !== '男' && g !== '女') return { ok: false, reason: '性别只能选「男」「女」或留空' };
+  const out = { gender: g };
+  for (const k of ['studentNo', 'guardian', 'phone', 'address', 'note']) {
+    const v = pick(k);
+    if (v != null && typeof v !== 'string' && typeof v !== 'number') return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '格式不正确' };
+    let s = (v == null ? '' : String(v)).replace(/\r\n?/g, '\n');
+    if (s.length > STUDENT_PROFILE_LIMITS[k]) return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '最多 ' + STUDENT_PROFILE_LIMITS[k] + ' 个字' };
+    out[k] = cleanStudentText(s, STUDENT_PROFILE_LIMITS[k], k === 'note');
+  }
+  const bd = String(pick('birthDate') == null ? '' : pick('birthDate')).trim();
+  if (bd && !validStudentBirthDate(bd)) return { ok: false, reason: '出生日期格式不正确（应为有效的年-月-日）' };
+  out.birthDate = bd;
+  if (out.phone && out.phone.replace(/\D/g, '').length < 5) return { ok: false, reason: '联系电话至少需要 5 位数字，或留空' };
+  return { ok: true, fields: out };
+}
+function findStudentProfile(data, classId, name) {
+  return (data.studentProfiles || []).find((p) => p.classId === classId && p.name === name) || null;
+}
+function saveStudentProfileInData(data, cls, studentName, body) {
+  const sname = String(studentName || '').trim();
+  if (!cls) return { ok: false, reason: '没有找到这个班级' };
+  if (!sname) return { ok: false, reason: '请选择或填写学生姓名' };
+  if ((cls.students || []).indexOf(sname) < 0) return { ok: false, reason: '「' + sname + '」不在 ' + cls.name + ' 的班级名单里，请先维护名单' };
+  data.studentProfiles = Array.isArray(data.studentProfiles) ? data.studentProfiles : [];
+  const idx = data.studentProfiles.findIndex((p) => p.classId === cls.id && p.name === sname);
+  const old = idx >= 0 ? data.studentProfiles[idx] : null;
+  const checked = buildStudentProfileFields(body, old);
+  if (!checked.ok) return checked;
+  const fields = checked.fields;
+  if (!countStudentProfileFields(fields)) {
+    if (idx >= 0) data.studentProfiles.splice(idx, 1);
+    return { ok: true, removed: true, fields, profile: null };
+  }
+  const now = nowIso();
+  const rec = old
+    ? { ...old, ...fields, className: cls.name, updatedAt: now }
+    : { id: newId('sp_'), classId: cls.id, className: cls.name, name: sname, ...fields, createdAt: now, updatedAt: now };
+  if (idx >= 0) data.studentProfiles[idx] = rec; else data.studentProfiles.push(rec);
+  return { ok: true, removed: false, profile: rec, fields };
+}
+function studentProfileBrief(cls, name, p) {
+  const x = p || {};
+  const bits = [];
+  if (x.gender) bits.push(x.gender);
+  if (x.studentNo) bits.push('学号 ' + x.studentNo);
+  if (x.birthDate) bits.push('生日 ' + x.birthDate);
+  if (x.guardian) bits.push('监护人 ' + x.guardian);
+  if (x.phone) bits.push('电话 ' + x.phone);
+  if (x.address) bits.push('住址 ' + x.address);
+  if (x.note) bits.push('备注 ' + x.note.replace(/\n/g, ' / '));
+  return (cls.name + '｜' + name + '｜已填 ' + countStudentProfileFields(x) + '/7 项' + (bits.length ? '\n' + bits.join('；') : '\n（还没有填写个人信息）'));
+}
+
 function emptyData() {
   return {
     version: 3,
-    classes: [], courses: [], timetable: [], timetableImports: [], exams: [], errorBank: [], analyses: [], seats: {}, todos: [], deliverables: [], shuotiTasks: [], retestPapers: [],
+    classes: [], courses: [], timetable: [], timetableImports: [], exams: [], errorBank: [], analyses: [], seats: {}, todos: [], deliverables: [], shuotiTasks: [], retestPapers: [], studentProfiles: [],
     analysisJob: null,
     analysisRunning: null,
     settings: {
@@ -924,6 +1038,26 @@ function normalize(raw) {
       students: Array.isArray(c.students) ? c.students.map((s) => String(s).trim()).filter(Boolean) : [],
       createdAt: c.createdAt || nowIso(),
     }));
+  }
+  /* 学生个人信息跟班级 id 绑定；班级改名后展示当前班名，缺字段/坏日期从旧数据读入时静默修正。 */
+  if (Array.isArray(raw.studentProfiles)) {
+    const spMap = new Map();
+    for (const p0 of raw.studentProfiles) {
+      if (!p0 || typeof p0 !== 'object') continue;
+      const cls = d.classes.find((c) => c.id === String(p0.classId || '')) || d.classes.find((c) => c.name === String(p0.className || ''));
+      const sname = String(p0.name || p0.studentName || '').trim().slice(0, 60);
+      if (!cls || !sname) continue;
+      const fields = cleanStoredStudentFields(p0);
+      if (!countStudentProfileFields(fields)) continue;
+      const rec = {
+        id: String(p0.id || newId('sp_')), classId: cls.id, className: cls.name, name: sname, ...fields,
+        createdAt: String(p0.createdAt || p0.updatedAt || ''), updatedAt: String(p0.updatedAt || p0.createdAt || ''),
+      };
+      const key = cls.id + '\u0000' + sname;
+      const prev = spMap.get(key);
+      if (!prev || String(rec.updatedAt) >= String(prev.updatedAt)) spMap.set(key, rec);
+    }
+    d.studentProfiles = Array.from(spMap.values());
   }
   const classIdOf = (nm) => {
     const hit = d.classes.find((c) => c.name === String(nm || '').trim());
@@ -1377,6 +1511,7 @@ function publicData(root, dOverride) {
     error: error || null,
     workspace: root,
     classes: data.classes,
+    studentProfiles: data.studentProfiles || [],
     courses: data.courses,
     timetable: data.timetable,
     retestPapers: data.retestPapers || [],
@@ -1994,7 +2129,7 @@ const ANA_CHECK_PY = "import sys, json, os\nimport openpyxl\nfrom docx import Do
 
 const LESSON_PY = "import sys, json, re\\nfrom docx import Document\\nfrom docx.shared import Pt\\ntext, out = sys.argv[1], sys.argv[2]\\nraw = open(text, encoding=\"utf-8\").read()\\nkeys = [\"课题\",\"课型\",\"课时\",\"教学目标\",\"教学重点\",\"教学难点\",\"学情分析\",\"教学方法\",\"教具准备\",\"教学过程\",\"板书设计\",\"作业布置\",\"教学反思\"]\\nfields = {}\\nlines = [l.strip() for l in raw.splitlines() if l.strip()]\\ncur = None\\nfor l in lines:\\n    m = re.match(r\"^#*\\s*([\\u4e00-\\u9fa5]{2,6})\\s*[:：]\\s*(.*)$\", l)\\n    if m and m.group(1) in keys:\\n        cur = m.group(1)\\n        fields[cur] = m.group(2).strip()\\n    elif cur:\\n        fields[cur] = (fields.get(cur, \"\") + \"\\n\" + l).strip()\\nfor k in keys:\\n    fields.setdefault(k, \"\")\\nmissing = [k for k in keys if not fields.get(k)]\\ndoc = Document()\\ndoc.add_heading(fields.get(\"课题\") or \"教学设计\", level=1)\\nrows = [(\"课题\", fields[\"课题\"]), (\"课型\", fields[\"课型\"]), (\"课时\", fields[\"课时\"]),\\n        (\"教学目标\", fields[\"教学目标\"]), (\"教学重点\", fields[\"教学重点\"]), (\"教学难点\", fields[\"教学难点\"]),\\n        (\"学情分析\", fields[\"学情分析\"]), (\"教学方法\", fields[\"教学方法\"]), (\"教具准备\", fields[\"教具准备\"]),\\n        (\"教学过程\", fields[\"教学过程\"]), (\"板书设计\", fields[\"板书设计\"]), (\"作业布置\", fields[\"作业布置\"]),\\n        (\"教学反思\", fields[\"教学反思\"])]\\nt = doc.add_table(rows=0, cols=2)\\nt.style = \"Table Grid\"\\nfor k, v in rows:\\n    cells = t.add_row().cells\\n    cells[0].text = k\\n    cells[1].text = (v if v else \"（待补充）\")\\ndoc.save(out)\\njson.dump({\"missing\": missing, \"filled\": [k for k in keys if fields.get(k)]}, open(out + \".json\", \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(missing))";
 
-const FOURRATE_PDF_PY = "import sys, json, re\\nimport pdfplumber\\nout = []\\nseen = set()\\ncls_re = re.compile(r\"([七八九])年级(\\d+)班\")\\nname_re = re.compile(r\"^[\\u4e00-\\u9fa5]{2,4}$\")\\nwith pdfplumber.open(sys.argv[1]) as pdf:\\n    for page in pdf.pages:\\n        txt = page.extract_text() or \"\"\\n        for line in txt.split(\"\\n\"):\\n            s = line.strip()\\n            m = cls_re.search(s)\\n            if not m:\\n                continue\\n            cname = m.group(0)\\n            if cname in seen:\\n                continue\\n            tail = s[m.end():].strip()\\n            parts = re.split(r\"[\\s]+\", tail)\\n            teacher = \"\"\\n            for p in parts[:3]:\\n                if name_re.match(p):\\n                    teacher = p\\n                    break\\n            if teacher:\\n                seen.add(cname)\\n                out.append({\"className\": cname, \"teacher\": teacher})\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
+const FOURRATE_PDF_PY = "import sys, json, re\\nimport pdfplumber\\nout = []\\nseen = set()\\ncls_re = re.compile(r\"((?:[一二三四五六七八九]|\\d{1,2})年级|初[一二三]|高[一二三])(\\d+)班\")\\nname_re = re.compile(r\"^[\\u4e00-\\u9fa5]{2,4}$\")\\nwith pdfplumber.open(sys.argv[1]) as pdf:\\n    for page in pdf.pages:\\n        txt = page.extract_text() or \"\"\\n        for line in txt.split(\"\\n\"):\\n            s = line.strip()\\n            m = cls_re.search(s)\\n            if not m:\\n                continue\\n            cname = m.group(0)\\n            if cname in seen:\\n                continue\\n            tail = s[m.end():].strip()\\n            parts = re.split(r\"[\\s]+\", tail)\\n            teacher = \"\"\\n            for p in parts[:3]:\\n                if name_re.match(p):\\n                    teacher = p\\n                    break\\n            if teacher:\\n                seen.add(cname)\\n                out.append({\"className\": cname, \"teacher\": teacher})\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
 
 const FOURRATE_PY = "import sys, json\\nimport openpyxl\\nwb = openpyxl.load_workbook(sys.argv[1], data_only=True)\\nout = []\\nfor ws in wb.worksheets:\\n    ci = ti = -1\\n    start = -1\\n    for r in range(1, min(ws.max_row, 12) + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if any(\"班级\" == v or v.startswith(\"班级\") for v in vals) and any(\"任课教师\" in v or \"教师\" == v for v in vals):\\n            ci = next((i for i, v in enumerate(vals) if \"班级\" in v), -1)\\n            ti = next((i for i, v in enumerate(vals) if \"任课教师\" in v or v == \"教师\"), -1)\\n            start = r + 1\\n            break\\n    if start < 0:\\n        continue\\n    for r in range(start, ws.max_row + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if ci >= len(vals):\\n            continue\\n        cname = vals[ci]\\n        tname = vals[ti] if ti < len(vals) else \"\"\\n        if not cname or \"全校\" in cname:\\n            continue\\n        if not tname or tname in (\"-\", \"—\"):\\n            continue\\n        out.append({\"className\": cname, \"teacher\": tname})\\n    break\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
 
@@ -2912,8 +3047,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         }
         if (!dir) { json(res, 200, { ok: false, reason: '还没有分析结果，先跑一次成绩分析' }); return; }
         const sk = join(root(), 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts');
-        const m = /([七八九]).*?(\d{1,2})/.exec(cls.name) || [];
-        const plat = m[1] ? (m[1] + '年级' + m[2] + '班') : cls.name;
+        const plat = classDisplayName(cls.name);
         let examName = String((rec && rec.examName) || '').trim();
         if (!examName) { try { examName = String((JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8')).exam || {}).name || '').trim(); } catch { /* 忽略 */ } }
         if (!existsSync(join(dir, 'variants.json'))) {
@@ -3020,36 +3154,93 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
 
     /* 班级 */
     add('/my-workbench/api/classes/save', ['POST'], async (req, res) => {
-      const b = await readJson(req);
-      const { data } = readData(root());
-      const nm = String(b.name || '').trim();
-      if (!nm) { json(res, 400, { ok: false, reason: '班级名不能为空' }); return; }
-      const students = Array.isArray(b.students) ? b.students.map((s) => String(s).trim()).filter(Boolean)
-        : String(b.students || '').split(/[、,，;；\s]+/).map((s) => s.trim()).filter(Boolean);
-      let cls = data.classes.find((c) => c.id === b.id) || data.classes.find((c) => c.name === nm);
-      if (cls) {
-        cls.name = nm;
-        cls.students = students;
-        if (b.color) cls.color = String(b.color);
-        if (b.teacher !== undefined) cls.teacher = String(b.teacher || '');
-      } else {
-        cls = { id: newId('c_'), name: nm, color: String(b.color || PALETTE[data.classes.length % PALETTE.length]), students, createdAt: nowIso() };
-        data.classes.push(cls);
-      }
-      save(data);
-      json(res, 200, { ok: true, class: cls });
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const nm = String(b.name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        if (!nm) { json(res, 400, { ok: false, reason: '班级名不能为空' }); return; }
+        const byId = b.id ? data.classes.find((c) => c.id === String(b.id)) : null;
+        if (b.id && !byId) { json(res, 404, { ok: false, reason: '找不到要修改的班级（可能已被删除），请刷新后重试' }); return; }
+        let cls = byId || data.classes.find((c) => c.name === nm) || null;
+        const existed = !!cls;
+        const dup = data.classes.find((c) => c !== cls && (c.name === nm || sameClass(c.name, nm)));
+        if (dup) { json(res, 400, { ok: false, reason: '已经有「' + dup.name + '」这个班级了，不要重复创建' }); return; }
+        const hasStudents = b.students !== undefined && b.students !== null;
+        const parsedStudents = hasStudents ? (Array.isArray(b.students) ? b.students.map((x) => String(x).trim()).filter(Boolean) : String(b.students || '').split(/[、,，;；\n\r\t\s]+/).map((x) => x.trim()).filter(Boolean)) : null;
+        let oldName = '';
+        if (cls) {
+          oldName = cls.name;
+          cls.name = nm;
+          if (hasStudents) cls.students = parsedStudents;
+          if (b.color) cls.color = String(b.color);
+          if (b.teacher !== undefined) cls.teacher = String(b.teacher || '');
+        } else {
+          cls = { id: newId('c_'), name: nm, color: String(b.color || PALETTE[data.classes.length % PALETTE.length]), students: parsedStudents || [], createdAt: nowIso() };
+          data.classes.push(cls);
+        }
+        let prof0 = data.settings.profile || (data.settings.profile = {});
+        if (!Array.isArray(prof0.classes)) prof0.classes = [];
+        if (oldName && oldName !== nm) {
+          /* 改名：个人资料的任教班级、考试/错题/分析/学生档案/课程表引用一次性同步，班级 id 保持不变。 */
+          prof0.classes = prof0.classes.map((x) => (x === oldName ? nm : x));
+          try {
+            const seen = new WeakSet();
+            const walk = (x) => {
+              if (!x || typeof x !== 'object' || seen.has(x)) return; seen.add(x);
+              if (Array.isArray(x)) { x.forEach(walk); return; }
+              if (x !== data && x !== data.settings && x !== data.settings.profile) {
+                if (x.classId === cls.id && typeof x.className === 'string') x.className = nm;
+                else if (x.className === oldName) x.className = nm;
+              }
+              for (const k of Object.keys(x)) { if (k !== 'settings') walk(x[k]); }
+            };
+            walk(data);
+          } catch { /* 引用同步失败不阻止改名保存 */ }
+          try {
+            const ct = ctRead();
+            if (ct && Array.isArray(ct.courses)) {
+              let hit = 0;
+              for (const cc0 of ct.courses) if (cc0.className === oldName) { cc0.className = nm; hit += 1; }
+              if (hit) wbWriteVaultJson(CT_FILE(), ct, root(), 'course');
+            }
+          } catch { /* 课表同步失败不阻止改名 */ }
+        }
+        /* 新建的班级自动加入“我的任教班级”；改名后保持原任教选择；只调整名单不会改变任教选择。 */
+        if (!existed && !prof0.classes.includes(nm)) prof0.classes.push(nm);
+        data.studentProfiles = (data.studentProfiles || []).map((p) => (p.classId === cls.id ? { ...p, className: cls.name } : p));
+        save(data);
+        json(res, 200, { ok: true, class: cls, renamed: !!(oldName && oldName !== nm) });
+      } catch (e) { json(res, 400, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
     });
 
     add('/my-workbench/api/classes/delete', ['POST'], async (req, res) => {
       const b = await readJson(req);
       const { data } = readData(root());
       const before = data.classes.length;
+      const gone = data.classes.find((c) => c.id === b.id) || null;
       data.classes = data.classes.filter((c) => c.id !== b.id);
+      if (gone && data.settings && data.settings.profile && Array.isArray(data.settings.profile.classes)) data.settings.profile.classes = data.settings.profile.classes.filter((x) => x !== gone.name);
       data.courses = data.courses.filter((c) => c.classId !== b.id);
       data.exams = data.exams.filter((e) => e.classId !== b.id);
       data.errorBank = data.errorBank.filter((x) => x.classId !== b.id);
+      data.studentProfiles = (data.studentProfiles || []).filter((p) => p.classId !== b.id);
       save(data);
       json(res, 200, { ok: data.classes.length < before, removed: before - data.classes.length });
+    });
+
+    /* 学生个人信息：按「班级 + 姓名」唯一保存，只接受班级名单里的学生。请求中省略的字段保持原值，传空字符串可清空。 */
+    add('/my-workbench/api/student/save', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cid = String(b.classId || '').trim();
+      const cname = String(b.className || '').trim();
+      const cls = data.classes.find((c) => c.id === cid) || data.classes.find((c) => c.name === cname);
+      if (!cls) { json(res, 404, { ok: false, reason: '没有找到这个班级' }); return; }
+      const sname = String(b.studentName || b.name || '').trim();
+      const r = saveStudentProfileInData(data, cls, sname, b);
+      if (!r.ok) { json(res, 400, { ok: false, reason: r.reason }); return; }
+      save(data);
+      json(res, 200, { ok: true, removed: !!r.removed, profile: r.profile || null, className: cls.name, studentName: sname, filled: countStudentProfileFields(r.fields) });
     });
 
     /* 在页面里直接看文件：只放行工作区 teaching/ 下的东西 */
@@ -4191,7 +4382,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const shortName = (nm) => {
           let s0 = String(nm || '').trim();
           s0 = s0.replace(/^20\d{2}[.\-]?\d{1,2}[.\-]?\d{1,2}/, '').replace(/^20\d{6,8}/, '');
-          s0 = s0.replace(/[七八九]年级/, '').replace(/原始分报告/g, '').replace(/考试$/, '').trim();
+          s0 = s0.replace(/(?:[一二三四五六七八九]|\d{1,2})年级|初[一二三]|高[一二三]/g, '').replace(/原始分报告/g, '').replace(/考试$/, '').trim();
           return s0 || '考试';
         };
         const exams = picked.map((examName, ei) => {
@@ -4809,9 +5000,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         }
         const cls = data.classes.find((c) => c.id === b.classId) || null;
         const cn = cls ? cls.name : '';
-        const m = /([七八九]).*?(\d{1,2})/.exec(cn) || [];
-        const grade = m[1] ? m[1] + '年级' : '九年级';
-        const platName = m[1] ? (m[1] + '年级' + m[2] + '班') : cn;
+        const grade = gradeFullName(classToken(cn).grade) || '九年级';
+        const platName = classDisplayName(cn);
         const examName = String(b.examName || '').replace(/^20\d{2}[.\-]?\d{1,2}[.\-]?\d{1,2}/, '').replace(/[（(].*?[)）]/g, '') || '期中';
         const r = await fetchItemStats({ km: '数学', examName, examGuid: String(b.examGuid || ''), noConverted: true });
         if (!r.ok) { json(res, 200, { ok: false, reason: r.reason || '平台上没有小题分析' }); return; }
@@ -4975,11 +5165,10 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         }
         const cls = data.classes.find((c) => c.id === b.classId) || null;
         const cn = cls ? cls.name : '';
-        const m = /([七八九]).*?(\d{1,2})/.exec(cn) || [];
-        const platName = m[1] ? (m[1] + '年级' + m[2] + '班') : cn;
+        const platName = classDisplayName(cn);
         let examWant = String(b.examName || '').trim();
         examWant = examWant.replace(/^20\d{2}[.\-]?\d{1,2}[.\-]?\d{1,2}/, '')
-          .replace(/[（(]\d+[)）]/, '').replace(/[（(].*?原始分报告.*?[)）]/, '').replace(/原始分报告|九年级|\.[a-z]+$/gi, '').trim() || '';
+          .replace(/[（(]\d+[)）]/, '').replace(/[（(].*?原始分报告.*?[)）]/, '').replace(/原始分报告|\.?[a-z]+$/gi, '').replace(/(?:[一二三四五六七八九]|\d{1,2})年级|初[一二三]|高[一二三]/g, '').trim() || '';
         const all = await listQitianExams();
         const exs = ((all && all.exams) || []).filter((e) => !/折合/.test(String(e.examName || '')));
         let hit = b.examGuid ? exs.find((e) => e.examGuid === b.examGuid) : null;
@@ -5196,8 +5385,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const sk = join(root(), 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts');
         let exec = (args) => runPy(args, dir);
 
-        const m = /([七八九]).*?(\d{1,2})/.exec(className) || [];
-        let plat = m[1] ? (m[1] + '年级' + m[2] + '班') : className;
+        let plat = classDisplayName(className);
         /* 变式按考试复用：本目录没有时从全局变式库取 */
         try {
           if (String(examName || '').trim() && !existsSync(join(dir, 'variants.json'))) {
@@ -5214,8 +5402,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
             const anaBase = join(root(), 'teaching', 'my-workbench', 'analysis');
             for (const c2 of (data.classes || [])) {
               if (cls && c2.id === cls.id) continue;
-              const m2 = /([七八九]).*?(\d{1,2})/.exec(c2.name) || [];
-              const plat2 = m2[1] ? (m2[1] + '年级' + m2[2] + '班') : c2.name;
+              const plat2 = classDisplayName(c2.name);
               try { for (const f2 of (existsSync(join(dir, 'raw')) ? readdirSync(join(dir, 'raw')) : [])) rmSync(join(dir, 'raw', f2), { force: true }); } catch { /* 忽略 */ }
               let r2 = null;
               try { r2 = exec([join(sk, 'find_class_reports.py'), '--src', src, '--class', plat2, '--subject', '数学', '--copy-to', join(dir, 'raw'), '--json']); } catch { r2 = null; }
@@ -6698,8 +6885,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         } catch { /* 忽略 */ }
       }
       if (!zipPath) { setStep('reports', 'fail', '没拿到压缩包/报表目录，无法开始'); return; }
-      const m = /([七八九]).*?(\d{1,2})/.exec(className) || [];
-      const platName = m[1] ? (m[1] + '年级' + m[2] + '班') : className;
+      const platName = classDisplayName(className);
       setStep('reports', 'doing', '正在从压缩包里找 8 张报表…');
       const rp = await run([join(skDir, 'find_class_reports.py'), '--src', zipPath, '--class', platName, '--subject', '数学', '--copy-to', join(dir, 'raw'), '--json']);
       const found = /"小题得分表"/.test(String(rp.out || ''));
@@ -6928,6 +7114,82 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     });
 
     toolsSvc.register({
+      name: 'wb_student_get',
+      description: 'HDS教师工作台·查学生个人信息：给 className 列该班每个学生的填写情况；再给 studentName 返回该生的性别、学号、出生日期、监护人、联系电话、住址、备注。不给 className 列出各班已填人数。',
+      parameters: {
+        type: 'object',
+        properties: {
+          className: { type: 'string', description: '班级名，如 九(6)班；可选' },
+          studentName: { type: 'string', description: '学生姓名；给出时返回个人资料' },
+        },
+      },
+      output: { schema: { type: 'object' }, render: (_a, v) => text(v.text) },
+      execute(rawArgs) {
+        const args = rawArgs || {};
+        const { data } = readData(root());
+        const classes = data.classes;
+        const profiles = data.studentProfiles || [];
+        if (!classes.length) return Promise.resolve({ text: '还没有班级，先记班级名单。', classes: [] });
+        if (!args.className) {
+          const rows = classes.map((c) => {
+            const filled = c.students.filter((s) => countStudentProfileFields(findStudentProfile(data, c.id, s)) > 0).length;
+            return { id: c.id, name: c.name, count: c.students.length, filled };
+          });
+          return Promise.resolve({ text: ['班级学生信息：共 ' + classes.length + ' 个班'].concat(rows.map((c) => '- ' + c.name + '｜' + c.count + ' 人｜已填 ' + c.filled + ' 人')).join('\n'), ok: true, classes: rows });
+        }
+        const want = String(args.className).trim();
+        const cls = classes.find((c) => c.name === want) || classes.find((c) => c.name.includes(want));
+        if (!cls) return Promise.resolve({ text: '没有找到班级「' + want + '」。现有：' + classes.map((c) => c.name).join('、'), ok: false });
+        if (args.studentName) {
+          const who = String(args.studentName).trim();
+          const nameHit = cls.students.find((s) => s === who) || cls.students.find((s) => s.includes(who));
+          if (!nameHit) return Promise.resolve({ text: '「' + who + '」不在 ' + cls.name + ' 的名单里。', ok: false, className: cls.name });
+          const p = findStudentProfile(data, cls.id, nameHit);
+          return Promise.resolve({ text: studentProfileBrief(cls, nameHit, p), ok: true, className: cls.name, studentName: nameHit, filled: countStudentProfileFields(p), profile: p });
+        }
+        const rows = cls.students.map((s) => { const p = findStudentProfile(data, cls.id, s); return { name: s, filled: countStudentProfileFields(p), profile: p }; });
+        const lines = [cls.name + '｜' + cls.students.length + ' 人｜已填 ' + rows.filter((x) => x.filled > 0).length + ' 人'];
+        rows.forEach((x) => lines.push('- ' + x.name + '｜' + (x.filled ? '已填 ' + x.filled + '/7 项' : '待填写')));
+        return Promise.resolve({ text: lines.join('\n'), ok: true, className: cls.name, students: rows });
+      },
+      presentCall: (a) => ({ card: 'generic', title: '学生信息：' + String((a && a.studentName) || (a && a.className) || '查询'), kind: 'read' }),
+    });
+
+    toolsSvc.register({
+      name: 'wb_student_save',
+      description: 'HDS教师工作台·记学生个人信息：className、studentName 必填；可写 gender（男/女）、studentNo、birthDate（YYYY-MM-DD）、guardian、phone、address、note。只改传入的字段，传入空字符串可清空该项；全部清空会自动移除该生资料。',
+      parameters: {
+        type: 'object',
+        properties: {
+          className: { type: 'string', description: '班级名，如 九(6)班' },
+          studentName: { type: 'string', description: '学生姓名（须在班级名单中）' },
+          gender: { type: 'string', description: '男、女或留空' },
+          studentNo: { type: 'string' },
+          birthDate: { type: 'string', description: 'YYYY-MM-DD，可留空' },
+          guardian: { type: 'string', description: '监护人/家长姓名' },
+          phone: { type: 'string', description: '联系电话' },
+          address: { type: 'string' },
+          note: { type: 'string' },
+        },
+        required: ['className', 'studentName'],
+      },
+      output: { schema: { type: 'object' }, render: (_a, v) => text(v.text) },
+      execute(rawArgs) {
+        const args = rawArgs || {};
+        const wanted = String(args.className || '').trim();
+        const sname = String(args.studentName || '').trim();
+        const { data } = readData(root());
+        const cls = data.classes.find((c) => c.name === wanted) || data.classes.find((c) => c.name.includes(wanted));
+        const r = saveStudentProfileInData(data, cls, sname, args);
+        if (!r.ok) return Promise.resolve({ text: r.reason, ok: false });
+        writeData(root(), data);
+        if (r.removed) return Promise.resolve({ text: '已清空 ' + cls.name + '｜' + sname + ' 的个人信息', ok: true, removed: true, filled: 0 });
+        return Promise.resolve({ text: '已保存 ' + cls.name + '｜' + sname + ' 的个人信息（' + countStudentProfileFields(r.profile) + '/7 项）', ok: true, removed: false, profile: r.profile });
+      },
+      presentCall: (a) => ({ card: 'generic', title: '记学生信息：' + String((a && a.studentName) || ''), kind: 'edit' }),
+    });
+
+    toolsSvc.register({
       name: 'wb_add_lesson',
       description: 'HDS教师工作台·记一节课：date 缺省今天，start/end 是上课时间段（如 14:20/15:05），className 给哪个班上，subject 科目。',
       parameters: {
@@ -7116,7 +7378,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       presentCall: () => ({ card: 'generic', title: 'HDS教师工作台 · 课程表', kind: 'edit' }),
     });
 
-    done.tools = 7;
+    done.tools = 9;
   };
 
   /* ---------- 系统提示词 ---------- */
@@ -7129,6 +7391,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       text: () => [
         '用户自建的小工作台（my-workbench v0.2）已装配，数据在 <工作区>/teaching/my-workbench/data.json。',
         '- 班级名单：wb_classes 查、wb_save_class 记；',
+        '- 学生个人信息：wb_student_get 查（按班级/姓名）、wb_student_save 记（按姓名覆盖指定字段，空字符串清空）；',
         '- 课程表：wb_save_timetable 写每周模板（weekday 1-7），wb_add_lesson 记单次课、wb_lessons 查某天；',
         '- 用户资料与教材版本在 settings.profile（面板首次打开会要求填写）；',
         '- 考试成绩：wb_exam_save 存（七天网络导入或手工录入后都走它）；',
@@ -7147,5 +7410,5 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   log('已加载 ' + JSON.stringify(done));
 }
 
-export { inject, name };
+export { inject, name, classToken, sameClass, classDisplayName };
 export default { apply, inject, name };
