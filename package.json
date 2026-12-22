@@ -1,5 +1,5 @@
 {
-  "name": "my-workbench",
+  "name": "hds-teacher-workbench",
   "version": "2.0.4",
   "private": false,
   "type": "module",
@@ -7,6 +7,14 @@
     "dsh": "^0.3.0-rc.4"
   },
   "description": "HDS教师工作台：课程表、学生信息、成绩分析、错题库、教案与说题的一体化本地教学工作台（需授权密钥激活）",
+  "homepage": "https://github.com/Ch88A/hds-teacher-workbench#readme",
+  "bugs": {
+    "url": "https://github.com/Ch88A/hds-teacher-workbench/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ch88A/hds-teacher-workbench.git"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js"

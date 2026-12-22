@@ -6,7 +6,7 @@
 
 | 内容 | 位置 | 现在如何保护 |
 | --- | --- | --- |
-| 班级名单、考试成绩、错题库、备忘、分析记录、教师资料、提醒配置、七天网络/AI 凭据 | `teaching/my-workbench/data.json` | 每次落盘用 AES-256-GCM 加密，随机 IV，认证标签校验完整性 |
+| 班级名单、学生个人信息（监护人/电话/住址/备注）、考试成绩、错题库、备忘、分析记录、教师资料、提醒配置、七天网络/AI 凭据 | `teaching/my-workbench/data.json` | 每次落盘用 AES-256-GCM 加密，随机 IV，认证标签校验完整性 |
 | 课程表与课程表提醒令牌 | `teaching/course-table/data.json` | 同一金库加密；课程表旧 `.bak` 也改为加密备份 |
 | 自动迁移备份 | `teaching/my-workbench/backups/vault/*.enc.json` | 仍为同密钥密文，不留明文副本 |
 | 页面/API 中的凭据 | `/my-workbench/api/data`、`reminder/save` | 不回显明文，只返回 `hasToken` / `hasPass` / `hasKey` 等“是否已保存”标志 |
