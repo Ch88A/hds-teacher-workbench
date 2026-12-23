@@ -212,7 +212,7 @@ def build_spec(student, banks, class_name, class_avg, top_topic, source_note="",
 def main(argv=None):
     ap = argparse.ArgumentParser(description="按学生生成个人补弱练习")
     ap.add_argument("--diag", required=True)
-    ap.add_argument("--banks", nargs="+", required=True, help="题库 spec（含 topic 字段）")
+    ap.add_argument("--banks", nargs="*", default=[], help="题库 spec（含 topic 字段）；可省略（首次使用尚无题库时，直接用原题裁图 + 同构变式）")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--manifest", help="输出 student -> file 的清单 JSON")
     ap.add_argument("--specs-out", help="把每人的卷面内容另存为 JSON（供 Excel 内嵌阅读）")
@@ -250,9 +250,13 @@ def main(argv=None):
                               "type": cd.get("type", "")}
 
     banks = {}
-    for p in a.banks:
+    for p in (a.banks or []):
         with open(p, encoding="utf-8-sig") as f:
             spec = json.load(f)
+        # 首次使用可能还没有题库；也防止旧调用把 diagnosis.json 当题库传进来。
+        if not isinstance(spec, dict) or not spec.get("topic") or not isinstance(spec.get("sections"), list):
+            print("⚠ 忽略无效题库文件：" + os.path.basename(p) + "（缺 topic/sections，继续用原题+变式生成）")
+            continue
         banks[spec["topic"]] = spec
         for _a in spec.get("aliases") or []:
             banks.setdefault(_a, spec)
@@ -318,8 +322,10 @@ def main(argv=None):
     missing_bank = sorted({w["topic"] for s in d.get("students") or [] if not s.get("absent")
                            for w in (s.get("weak_topics") or []) if w["topic"] not in banks})
     print(f"✅ 生成 {len(made)} 份个人练习 -> {a.out_dir}")
-    if missing_bank:
+    if missing_bank and banks:
         print(f"⚠ 这些薄弱点没有对应题库，已回退到班级第一薄弱点：{missing_bank}")
+    elif not banks:
+        print("ℹ 本场暂无题库，个人练习只用原题裁图 + 同构变式生成")
     if a.manifest:
         print(f"   清单：{a.manifest}")
     return 0
