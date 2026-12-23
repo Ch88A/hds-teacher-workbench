@@ -3662,6 +3662,7 @@ window.__ModuleLoader__.load({
       const [title, setTitle] = useState('我的课程表');
       const [termStart, setTermStart] = useState('');
       const draftRef = useRef(null); draftRef.current = draft;
+      const editingRef = useRef(null); editingRef.current = editing;
 
       useEffect(() => { (async () => {
         try {
@@ -3716,16 +3717,19 @@ window.__ModuleLoader__.load({
       }, []);
 
       const setD = (fn) => {
-        setDraft((prev) => {
-          const base = prev ? JSON.parse(JSON.stringify(prev)) : null;
-          return typeof fn === 'function' ? fn(base) : fn;
-        });
+        const base = draftRef.current ? JSON.parse(JSON.stringify(draftRef.current)) : null;
+        const next = typeof fn === 'function' ? fn(base) : fn;
+        draftRef.current = next; /* 立即生效：同一轮事件里接着 save() 也能看到这处更正 */
+        setDraft(next);
+        return next;
       };
       const pushHist = () => setHist((hh) => ({ past: hh.past.concat([JSON.parse(JSON.stringify(draftRef.current))]).slice(-50), future: [] }));
       const undo = () => setHist((hh) => { if (!hh.past.length) return hh; const prev = hh.past[hh.past.length - 1]; setDraft(prev); return { past: hh.past.slice(0, -1), future: [JSON.parse(JSON.stringify(draftRef.current))].concat(hh.future) }; });
       const redo = () => setHist((hh) => { if (!hh.future.length) return hh; const nxt = hh.future[0]; setDraft(nxt); return { past: hh.past.concat([JSON.parse(JSON.stringify(draftRef.current))]), future: hh.future.slice(1) }; });
 
-      const save = useCallback(async () => {
+      const save = async () => {
+        /* 用户改完表单/时间后直接点「保存」：先把格子里尚未按回车确认的编辑并入草稿，再落盘。 */
+        if (editingRef.current) commitEdit(editingRef.current);
         let d = draftRef.current; if (!d) return;
         /* 常见的是 OCR 起止颠倒（早读 08:00–07:50）。保存前自动交换 ≤4 小时的时间反转，改完继续保存，不再卡死。 */
         let fixedRev = 0;
@@ -3747,7 +3751,7 @@ window.__ModuleLoader__.load({
           setMsg('已保存 ' + pad(t.getHours()) + ':' + pad(t.getMinutes()) + '，首页「今日课程」已同步' + (fixedRev ? '（已自动纠正 ' + fixedRev + ' 处时间起止颠倒）' : ''));
         }
         catch (e) { setMsg('保存失败：' + String(e.message || e)); }
-      }, [title, termStart]);
+      };
 
       useEffect(() => {
         const onKey = (e) => {
@@ -4060,10 +4064,11 @@ window.__ModuleLoader__.load({
         const defCls = cc ? (cc.className || '') : (ALLCLS.length === 1 ? ALLCLS[0] : '');
         setEditing({ w, pIdx, cls: defCls, subj: cc ? (cc.subject || USER_SUBJ) : USER_SUBJ });
       }
-      function commitEdit() {
-        const e = editing; setEditing(null); if (!e) return;
+      function commitEdit(override) {
+        const e = override || editingRef.current || editing;
+        setEditing(null); editingRef.current = null; if (!e) return draftRef.current;
         pushHist();
-        setD((dd) => {
+        return setD((dd) => {
           const p = dd.periods[e.pIdx]; if (!p) return dd;
           const old = (dd.courses || []).find((x) => x.weekday === e.w && x.periodStartId === p.id);
           const cs = (dd.courses || []).filter((x) => !(x.weekday === e.w && x.periodStartId === p.id));
@@ -4114,7 +4119,7 @@ window.__ModuleLoader__.load({
               h('i', { style: { display: 'inline-block', width: 10, height: 10, borderRadius: 3, background: classColors[nm] || (courses.find((z) => z.className === nm) || {}).color || classColor(nm) } }), nm))),
           h('div', { style: { flex: 1 } }),
           h('button', { type: 'button', onClick: () => { if (!edit) setEdit(true); save(); }, style: btnP }, '保存'),
-          h('button', { type: 'button', onClick: () => { setEdit(!edit); setMsg(edit ? '' : '编辑模式：双击格子填班级，拖动可多选，Ctrl+C/V 复制粘贴，Ctrl+S 保存'); }, style: edit ? btnS : btnP }, edit ? '退出编辑' : '编辑'),
+          h('button', { type: 'button', onClick: () => { setEdit(!edit); setMsg(edit ? '' : '编辑模式：双击格子填班级/科目，改完直接点「保存」会自动确认当前格子；拖动可多选，Ctrl+C/V 复制粘贴，Ctrl+S 保存'); }, style: edit ? btnS : btnP }, edit ? '退出编辑' : '编辑'),
           h('button', { type: 'button', onClick: () => setShowRem(!showRem), style: btnS }, '提醒设置'),
           h('label', { style: { ...btnS, display: 'inline-block' } }, '导入', h('input', { type: 'file', accept: '.xlsx,.xls,.csv,.txt,.docx,.png,.jpg,.jpeg,.webp,.pdf,.json', style: { display: 'none' }, onChange: (e) => { if (e.target.files[0]) handleImport(e.target.files[0]); e.target.value = ''; } })),
           h('button', { type: 'button', onClick: () => setPasteOpen(true), style: btnS, title: '粘贴截图识别课表' }, '粘贴图片'),
@@ -4176,14 +4181,14 @@ window.__ModuleLoader__.load({
                   const cellStyle = { ...cellBase, background: bg, color: c && c.color ? (dark ? '#fff' : '#111') : undefined };
                   const isEdit = editing && editing.w === w && editing.pIdx === pIdx;
                   return h('td', { key: w, style: cellStyle, onMouseDown: (e) => cellMouseDown(e, w, pIdx), onMouseEnter: () => cellMouseEnter(w, pIdx), onDoubleClick: (e) => { e.stopPropagation(); startEdit(w, pIdx); }, onContextMenu: (e) => { if (!edit) return; e.preventDefault(); setSel({ w, p: pIdx }); setSelBox({ w0: w, w1: w, p0: pIdx, p1: pIdx }); setEditing(null); } },
-                    isEdit ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+                    isEdit ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 }, onBlur: (ev) => { if (ev.currentTarget.contains(ev.relatedTarget)) return; commitEdit(editingRef.current); } },
                       (ALLCLS.length > 1
                         ? h('select', { autoFocus: true, value: editing.cls, onChange: (e) => setEditing((ed) => ({ ...ed, cls: e.target.value })), onKeyDown: (e) => { if (e.key === 'Enter') commitEdit(); else if (e.key === 'Escape') setEditing(null); }, style: { width: '100%', fontSize: 12, padding: '2px 4px', boxSizing: 'border-box' } },
                             h('option', { value: '' }, '选择班级…'),
                             ALLCLS.map((nm) => h('option', { key: nm, value: nm }, nm)),
                             (editing.cls && ALLCLS.indexOf(editing.cls) < 0) ? h('option', { value: editing.cls }, editing.cls) : null)
                         : h('input', { autoFocus: true, value: editing.cls, placeholder: ALLCLS[0] || '班级', onChange: (e) => setEditing((ed) => ({ ...ed, cls: e.target.value })), onKeyDown: (e) => { if (e.key === 'Enter') commitEdit(); else if (e.key === 'Escape') setEditing(null); }, style: { width: '100%', fontSize: 12, padding: '2px 4px', textAlign: 'center', boxSizing: 'border-box' } })),
-                      h('input', { value: editing.subj, placeholder: '科目(可空)', onChange: (e) => setEditing((ed) => ({ ...ed, subj: e.target.value })), onKeyDown: (e) => { if (e.key === 'Enter') commitEdit(); else if (e.key === 'Escape') setEditing(null); }, onBlur: () => commitEdit(), style: { width: '100%', fontSize: 11, padding: '2px 4px', textAlign: 'center', boxSizing: 'border-box' } }))
+                      h('input', { value: editing.subj, placeholder: '科目(可空)', onChange: (e) => setEditing((ed) => ({ ...ed, subj: e.target.value })), onKeyDown: (e) => { if (e.key === 'Enter') commitEdit(); else if (e.key === 'Escape') setEditing(null); }, style: { width: '100%', fontSize: 11, padding: '2px 4px', textAlign: 'center', boxSizing: 'border-box' } }))
                     : (c ? h('div', null,
                         h('div', { style: { fontWeight: 700, fontSize: 13.5 } }, c.className || ''),
                         c.subject ? h('div', { style: { fontSize: 11.5 } }, c.subject) : null,
