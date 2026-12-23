@@ -25,6 +25,8 @@ window.__ModuleLoader__.load({
       return '/' + path;
     }
     const API = appUrl('my-workbench/api/');
+    /* 姓名输入框提示写“王老师”，已有老师后缀时不要再次拼接成“王老师 老师”。 */
+    function wbTeacherLabel(name) { const s = String(name || '').trim(); return !s ? '老师' : (/(老师|教师)$/.test(s) ? s : s + ' 老师'); }
 
     /* 后台没更新时（新前台 + 旧后台）把资料暂存本机，重启后以后台为准 */
     const LS_KEY = 'mywb.profile.v1';
@@ -2205,7 +2207,7 @@ window.__ModuleLoader__.load({
         weatherCard,
         h('div', { className: 'wb-hero-main' },
           h('div', { className: 'wb-hero-kicker' }, h('i'), '2026—2027 学年第一学期 · ' + (prof2.subject || '数学')),
-          h('h2', null, hello + '，' + (prof2.name ? prof2.name + ' 老师' : '老师'), h('span', { className: 'wb-hero-emoji' }, '🌿')),
+          h('h2', null, hello + '，' + wbTeacherLabel(prof2.name), h('span', { className: 'wb-hero-emoji' }, '🌿')),
           h('p', { className: 'sub' },
             (lastExam ? '最近一次：' + examShort(lastExamName) + (lastExamCls ? '（' + lastExamCls + '）' : '') : '还没有分析过考试'),
             '　·　',
@@ -3792,15 +3794,22 @@ window.__ModuleLoader__.load({
       }
 
       async function handleImport(file) {
+        /* 新用户还没有课表（data===null、draft===null）时，‘从文件导入’必须先给一个草稿壳，否则早退分支仍显示新建向导，识别结果/预检根本看不到，applyImport也会在 dd.periods 上崩。 */
+        const ensureImportDraft = () => {
+          if (draftRef.current) return;
+          const nd = { version: 1, title: title || '我的课程表', termStart: termStart || '', weekdays: [1, 2, 3, 4, 5], periods: [], courses: [], reminder: { desktop: true, wechat: false, defaultMinutes: 10 } };
+          draftRef.current = nd; setDraft(nd); setEdit(true);
+        };
         const name = (file.name || '').toLowerCase();
         if (name.endsWith('.json')) { try { const j = JSON.parse(await file.text()); if (j && Array.isArray(j.periods)) { setDraft(j); setData(j); setMsg('已导入 JSON（请点保存）'); } else setMsg('这不是课表 JSON'); } catch (e) { setMsg('JSON 读不了：' + e.message); } return; }
         if (name.endsWith('.csv') || name.endsWith('.txt')) {
           const text = await file.text();
           const lines = text.split(/\r?\n/).map((l) => l.split(/[,\t]/).map((c) => c.trim())).filter((r) => r.some(Boolean));
-          setImportRows(lines); setMsg('已读出 ' + lines.length + ' 行，请核对后生成课程表'); return;
+          ensureImportDraft(); setImportRows(lines); setMsg('已读出 ' + lines.length + ' 行，请核对后生成课程表'); return;
         }
         if (/\.(xlsx|xlsm|xls|docx|png|jpg|jpeg|webp|bmp|pdf)$/.test(name)) {
           setMsg('正在识别 ' + file.name + ((/\.(png|jpe?g|webp|bmp)$/i.test(name)) ? ' …首次用图片识别时需准备 OCR 组件，请稍候（之后会复用）' : ' …'));
+          ensureImportDraft();
           try {
             const buf = await file.arrayBuffer();
             const bytes = new Uint8Array(buf);
@@ -4045,6 +4054,22 @@ window.__ModuleLoader__.load({
         setDraft(nd); setEdit(true); setMsg('');
       }
 
+      /* 草稿 vs 已保存数据：标题/学期开始/周几/节次/课程/提醒任一改动都算未保存，离开前确认。 */
+      const timetableDirty = (() => {
+        try {
+          if (!draft) return false;
+          if (!data) return true; /* 第一次生成/导入的草稿还没落过盘，也是未保存修改 */
+          const sig = (o, tt, ts) => JSON.stringify([o.periods || [], o.courses || [], o.weekdays || [], o.reminder || null, tt || '', ts || '']);
+          return sig(draft, title, termStart) !== sig(data, data.title || '我的课程表', data.termStart || '');
+        } catch (e) { return false; }
+      })();
+      useEffect(() => { WB_TIMETABLE_DIRTY = !!timetableDirty; return () => { WB_TIMETABLE_DIRTY = false; }; }, [timetableDirty]);
+      useEffect(() => {
+        if (!timetableDirty) return undefined;
+        const onBeforeUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
+        window.addEventListener('beforeunload', onBeforeUnload);
+        return () => window.removeEventListener('beforeunload', onBeforeUnload);
+      }, [timetableDirty]);
       if (data === undefined) return h('div', { style: { padding: 20 } }, '正在读取课程表…');
 
       if (data === null && !draft) {
@@ -4084,21 +4109,6 @@ window.__ModuleLoader__.load({
       }
 
       const d = draft || data;
-      /* 草稿 vs 已保存数据：标题/学期开始/周几/节次/课程/提醒任一改动都算未保存，离开前确认。 */
-      const timetableDirty = (() => {
-        try {
-          if (!draft || !data) return false;
-          const sig = (o, tt, ts) => JSON.stringify([o.periods || [], o.courses || [], o.weekdays || [], o.reminder || null, tt || '', ts || '']);
-          return sig(draft, title, termStart) !== sig(data, data.title || '我的课程表', data.termStart || '');
-        } catch (e) { return false; }
-      })();
-      useEffect(() => { WB_TIMETABLE_DIRTY = !!timetableDirty; return () => { WB_TIMETABLE_DIRTY = false; }; }, [timetableDirty]);
-      useEffect(() => {
-        if (!timetableDirty) return undefined;
-        const onBeforeUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
-        window.addEventListener('beforeunload', onBeforeUnload);
-        return () => window.removeEventListener('beforeunload', onBeforeUnload);
-      }, [timetableDirty]);
       const wds = (d.weekdays || [1, 2, 3, 4, 5]);
       const periods = d.periods || [];
       const courses = d.courses || [];
@@ -6561,7 +6571,7 @@ window.__ModuleLoader__.load({
         try {
           await actions.mutate('profile/save', payload);
           writeLocalProfile(payload);
-          actions.toast('资料已保存，欢迎 ' + name + ' 老师');
+          actions.toast('资料已保存，欢迎 ' + wbTeacherLabel(name));
         } catch (e) {
           writeLocalProfile(payload);
           actions.toast('后台还是旧版本（' + String((e && e.message) || e) + '），资料先存本机；彻底重启 DSH 后自动生效', true);
@@ -7433,7 +7443,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'nav-profile', title: '个人资料 · 点击修改', onClick: () => setProfileOpen(true) },
             h(Avatar, { id: prof.avatar || defaultTeacherAvatar(prof.subject), size: 28 }),
             h('span', { className: 'nav-profile-txt' },
-              h('b', null, prof.name ? prof.name + ' 老师' : 'HDS教师工作台'),
+              h('b', null, prof.name ? wbTeacherLabel(prof.name) : 'HDS教师工作台'),
               h('small', null, [prof.grade, prof.subject].filter(Boolean).join(' · ') || '点击完善资料'))),
           h('button', { type: 'button', className: 'nav-toggle', title: navCollapsed ? '展开导航' : '收起导航', onClick: toggleNav }, navCollapsed ? '»' : '«')),
         h('div', { className: 'nav-group' },
