@@ -115,7 +115,12 @@ function saveRec(data, cls, examName, dir, dirName, files, steps, status) {
     id: 'a_' + Date.now().toString(36),
     classId: cls ? cls.id : '', className: cls ? cls.name : '',
     examId: '', examName: String(examName || ''), dir,
-    files: (files || []).map((x) => ({ path: x, name: basename(x), kind: 'report' })),
+    files: (files || []).map((x) => {
+      const fp = String((x && x.path) || x || '');
+      const nm = String((x && x.name) || basename(fp));
+      const kd = (x && x.kind) || (/^sheet-/i.test(nm) || /sheet-[^\\/]+\.(jpg|jpeg|png|webp)$/i.test(nm) ? 'sheet' : (/^paper-/i.test(nm) ? 'paper' : (/^answer-/i.test(nm) ? 'answer' : 'report')));
+      return { path: fp, name: nm, kind: kd };
+    }),
     status: status || 'done',
     sessionId: '', sourceZip: '', chainStarted: '',
     steps, createdAt: nowIso(),
@@ -3693,7 +3698,9 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           json(res, 200, { ok: true, found: false, error: (le && (Date.now() - Number(le.at || 0) < 25 * 60 * 1000)) ? le : null });
           return;
         }
-        json(res, 200, { ok: true, found: true, running: false, analysis: { id: rec.id, classId: rec.classId, className: rec.className, examName: rec.examName, date: rec.createdAt, status: rec.status || 'done', dir: rec.dir, steps: rec.steps || [] } });
+        let answerCount = Number(rec.answerCount) || 0;
+        try { const sd0 = join(rec.dir, 'sheets'); if (existsSync(sd0)) answerCount = readdirSync(sd0, { withFileTypes: true }).filter((e0) => e0.isDirectory()).length; } catch { /* 忽略 */ }
+        json(res, 200, { ok: true, found: true, running: false, analysis: { id: rec.id, classId: rec.classId, className: rec.className, examName: rec.examName, date: rec.createdAt, status: rec.status || 'done', dir: rec.dir, steps: rec.steps || [], answerCount } });
       } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
     });
 
@@ -3868,7 +3875,9 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         } catch { /* 忽略 */ }
         const weakDir = join(dir, 'practice', '个人练习');
         const bankArgs = readdirSync(dir).filter((n0) => /^bank-spec-\d+\.json$/.test(n0)).map((n0) => join(dir, n0));
-        const pkgArgs = [join(sk, 'build_student_practice.py'), '--diag', join(dir, 'diagnosis.json'), '--banks', ...(bankArgs.length ? bankArgs : [join(dir, 'diagnosis.json')]), '--originals', join(dir, 'originals.json'), '--variants', join(dir, 'variants.json'), '--a3', '--class-name', plat, '--exam-name', examName || '本次考试', '--out-dir', weakDir, '--manifest', join(dir, 'practice', 'manifest.json'), '--specs-out', join(dir, 'practice', 'specs.json')];
+        const pkgArgs = [join(sk, 'build_student_practice.py'), '--diag', join(dir, 'diagnosis.json')];
+        if (bankArgs.length) pkgArgs.push('--banks', ...bankArgs); /* 无题库不伪装成 diagnosis.json，直接走原题+变式 */
+        pkgArgs.push('--originals', join(dir, 'originals.json'), '--variants', join(dir, 'variants.json'), '--a3', '--class-name', plat, '--exam-name', examName || '本次考试', '--out-dir', weakDir, '--manifest', join(dir, 'practice', 'manifest.json'), '--specs-out', join(dir, 'practice', 'specs.json'));
         if (existsSync(join(dir, '错题库'))) pkgArgs.push('--cards-root', join(dir, '错题库'));
         const wr = runPy(pkgArgs, dir);
         const rpDocs = (function () { try { return readdirSync(weakDir).filter((f) => /^补弱练习-.*\.docx$/.test(f)).length; } catch { return 0; } })();
@@ -6576,18 +6585,20 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
               if (existsSync(vg)) copyFileSync(vg, vf);
             }
           } catch { /* 忽略 */ }
-          const pArgs = [join(sk, 'build_student_practice.py'), '--diag', join(dir, 'diagnosis.json'), '--banks', ...(specFiles.length ? specFiles : [join(dir, 'diagnosis.json')]), '--originals', join(dir, 'originals.json'), '--out-dir', practiceDir, '--manifest', join(practiceDir, 'manifest.json'), '--specs-out', join(dir, 'practice', 'specs.json'), '--a3', '--class-name', plat, '--exam-name', examName || '本次考试'];
+          const pArgs = [join(sk, 'build_student_practice.py'), '--diag', join(dir, 'diagnosis.json')];
+          if (specFiles.length) pArgs.push('--banks', ...specFiles);
+          pArgs.push('--originals', join(dir, 'originals.json'), '--out-dir', practiceDir, '--manifest', join(practiceDir, 'manifest.json'), '--specs-out', join(dir, 'practice', 'specs.json'), '--a3', '--class-name', plat, '--exam-name', examName || '本次考试');
           if (existsSync(join(dir, 'variants.json'))) pArgs.push('--variants', join(dir, 'variants.json'));
           if (existsSync(join(dir, '错题库'))) pArgs.push('--cards-root', join(dir, '错题库'));
           /* 个人练习统一由后面的「原题+变式」环节生成（等变式补齐后只生成一次），这里不重复跑 */
           practiceOk = true;
           practiceNote = '等变式就绪后统一生成个人练习';
         } else if (!paperFiles.length) {
-          practiceNote = '缺原卷：无法切出错题图，每人练习未生成（请在上传时附上原卷 PDF/图片）';
+          practiceNote = '未上传原卷：已跳过班级错题库、变式与个人练习；报告、Excel（含答题卡）不受影响，需要时可补传原卷后重新分析';
         } else {
           practiceNote = '原卷已收到（' + basename(paperFiles[0]) + '），但错题库未产出题卡：' + (bankOut.replace(/\s+/g, ' ').slice(0, 120) || '无输出');
         }
-        mark('practice', '建错题库 + 每人练习', practiceOk ? 'done' : 'fail', practiceNote);
+        mark('practice', '建错题库 + 每人练习', !paperFiles.length ? 'skip' : (practiceOk ? 'done' : 'fail'), practiceNote);
 
         mark('report', '生成 Word / Excel', 'doing', '');
         const docx = join(dir, '数学成绩诊断报告.docx');
@@ -6623,7 +6634,9 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
             }
           }
         } catch { /* 忽略 */ }
-        const hasAnswerDir = existsSync(sheetsDir) && readdirSync(sheetsDir).some((n) => { try { return statSync(join(sheetsDir, n)).isDirectory(); } catch { return false; } });
+        let sheetCount = 0;
+        try { sheetCount = existsSync(sheetsDir) ? readdirSync(sheetsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).length : 0; } catch { sheetCount = 0; }
+        const hasAnswerDir = sheetCount > 0;
 
         const rArgs = [join(sk, 'build_report.py'), '--diag', join(dir, 'diagnosis.json'), '--out-docx', docx, '--out-xlsx', xlsx];
         for (const n of (existsSync(join(dir, 'raw')) ? readdirSync(join(dir, 'raw')) : [])) {
@@ -6640,26 +6653,30 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         } catch { /* 忽略 */ }
         r = exec(rArgs);
         let okRep = r.ok && existsSync(docx) && existsSync(xlsx);
-        mark('report', '生成 Word / Excel', okRep ? 'done' : 'fail', okRep ? '报告与 Excel 已生成' : r.out.slice(0, 150));
-                /* 变式：缺哪个单元就自动开 AI 会话补齐（已有部分变式也会补齐），最多等 10 分钟 */
-        try {
-          const mv0 = missingVariantUnits(dir);
-          if (mv0.miss.length && paperFiles.length) {
-            const ev0 = await ensureVariants(ctx, dir, examName, className, mark);
-            mark('variants', '生成同构变式', ev0.ok ? 'done' : 'fail', ev0.ok ? '变式已补齐' : ('自动补齐变式失败：' + (ev0.reason || ('仍缺 ' + (ev0.miss || []).map((u) => '第' + u.no + '题').join('、')))));
-          }
-        } catch { /* 忽略 */ }
-        /* 变式是否齐全（按失分单元核对，不只看文件存在） */
-        try {
-          const mv1 = missingVariantUnits(dir);
-          let nVarKeys = 0;
-          try { const v1 = JSON.parse(readFileSync(join(dir, 'variants.json'), 'utf8')); nVarKeys = v1 && v1.items ? Object.keys(v1.items).length : 0; } catch { nVarKeys = 0; }
-          if (!mv1.miss.length && nVarKeys > 0) mark('variants', '生成同构变式', 'done', '变式已就绪（' + nVarKeys + ' 个题号，覆盖全部失分单元）');
-          else {
-            const evNote = VAR_LAST_ERR.get(dir) || '';
-            mark('variants', '生成同构变式', 'fail', '缺变式：' + mv1.miss.map((u) => '第' + u.no + '题').join('、') + '（' + (evNote ? '自动补齐失败：' + evNote : '补弱练习未生成；补齐后可点「重新生成补弱练习」') + '）');
-          }
-        } catch { /* 忽略 */ }
+        mark('report', '生成 Word / Excel', okRep ? 'done' : 'fail', okRep ? ('报告与 Excel 已生成' + (sheetCount ? '（含答题卡 ' + sheetCount + ' 张）' : '')) : r.out.slice(0, 150));
+                if (!paperFiles.length) {
+          mark('variants', '生成同构变式', 'skip', '未上传原卷：本次不生成变式与个人练习（报告、Excel、答题卡不受影响）');
+        } else {
+          /* 变式：缺哪个单元就自动开 AI 会话补齐（已有部分变式也会补齐），最多等 10 分钟 */
+          try {
+            const mv0 = missingVariantUnits(dir);
+            if (mv0.miss.length) {
+              const ev0 = await ensureVariants(ctx, dir, examName, className, mark);
+              mark('variants', '生成同构变式', ev0.ok ? 'done' : 'fail', ev0.ok ? '变式已补齐' : ('自动补齐变式失败：' + (ev0.reason || ('仍缺 ' + (ev0.miss || []).map((u) => '第' + u.no + '题').join('、')))));
+            }
+          } catch { /* 忽略 */ }
+          /* 变式是否齐全（按失分单元核对，不只看文件存在） */
+          try {
+            const mv1 = missingVariantUnits(dir);
+            let nVarKeys = 0;
+            try { const v1 = JSON.parse(readFileSync(join(dir, 'variants.json'), 'utf8')); nVarKeys = v1 && v1.items ? Object.keys(v1.items).length : 0; } catch { nVarKeys = 0; }
+            if (!mv1.miss.length && nVarKeys > 0) mark('variants', '生成同构变式', 'done', '变式已就绪（' + nVarKeys + ' 个题号，覆盖全部失分单元）');
+            else {
+              const evNote = VAR_LAST_ERR.get(dir) || '';
+              mark('variants', '生成同构变式', 'fail', '缺变式：' + mv1.miss.map((u) => '第' + u.no + '题').join('、') + '（' + (evNote ? '自动补齐失败：' + evNote : '补弱练习未生成；补齐后可点「重新生成补弱练习」') + '）');
+            }
+          } catch { /* 忽略 */ }
+        }
         /* 考点兜底：若 topics.json 缺失或仍是自动标注的泛化词（选择题/填空/解答…），用变式自带的考点补齐 */
         try {
           const vf = join(dir, 'variants.json');
@@ -6756,7 +6773,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         /* 旧的「错题重做」逐人卷已由后面的 A3 补弱练习替代，不再重复生成（省时） */
         /* 按《补弱练习生成提示词》生成 A3 双栏两页个人补弱练习 */
         let weakOk = false;
-        try {
+        if (paperFiles.length) try {
           const weakDir = join(dir, 'practice', '个人练习');
           /* 答案 PDF → 页图，附在每份练习结尾 */
           try {
@@ -6782,7 +6799,9 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
             writeFileSync(join(dir, 'originals.json'), JSON.stringify({ exam: examName || '', items: org0 }, null, 1), 'utf8');
           } catch { /* 忽略 */ }
           const bankArgs = (function () { try { return readdirSync(dir).filter((n0) => /^bank-spec-\d+\.json$/.test(n0)).map((n0) => join(dir, n0)); } catch { return []; } })();
-          const pkgArgs = [join(root(), 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts', 'build_student_practice.py'), '--diag', join(dir, 'diagnosis.json'), '--banks', ...(bankArgs.length ? bankArgs : [join(dir, 'diagnosis.json')]), '--originals', join(dir, 'originals.json'), '--variants', join(dir, 'variants.json'), '--a3', '--class-name', plat, '--exam-name', examName || '本次考试', '--out-dir', weakDir, '--manifest', join(dir, 'practice', 'manifest.json'), '--specs-out', join(dir, 'practice', 'specs.json')];
+          const pkgArgs = [join(root(), 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts', 'build_student_practice.py'), '--diag', join(dir, 'diagnosis.json')];
+          if (bankArgs.length) pkgArgs.push('--banks', ...bankArgs); /* 新用户尚无题库：不要把 diagnosis.json 当题库传，原题裁图+同构变式足以生成 */
+          pkgArgs.push('--originals', join(dir, 'originals.json'), '--variants', join(dir, 'variants.json'), '--a3', '--class-name', plat, '--exam-name', examName || '本次考试', '--out-dir', weakDir, '--manifest', join(dir, 'practice', 'manifest.json'), '--specs-out', join(dir, 'practice', 'specs.json'));
           if (existsSync(join(dir, '错题库'))) pkgArgs.push('--cards-root', join(dir, '错题库'));
           const wr = await Promise.resolve(runPy(pkgArgs, dir));
           /* 成功判定：脚本正常退出 + 个人练习目录里确有文档 + 清单存在（清单可能写在 practice/manifest.json 或 个人练习/manifest.json） */
@@ -6821,8 +6840,10 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
                 const variantsReady = existsSync(join(dir, 'variants.json'));
         /* 练习生成成功后，重建一次报告/Excel，让「练习清单」与链接生效 */
         if (weakOk) { try { r = exec(rArgs); okRep = r.ok && existsSync(docx) && existsSync(xlsx); } catch { /* 忽略 */ } }
-        const allOk = okRep && weakOk;   /* 报告 + 补弱练习都成功才算全部完成；缺变式时如实报错，不再假装完成 */
-        a = saveRec(data, cls, examName, dir, dirName, allP, steps, allOk ? 'done' : 'failed');
+        const practiceOptional = !paperFiles.length;   /* 新用户没传原卷：跳过练习不影响已生成的报告/答题卡 */
+        const allOk = okRep && (weakOk || practiceOptional);   /* 有原卷仍要求补弱练习成功；缺变式时如实报错，不再假装完成 */
+        a = saveRec(data, cls, examName, dir, dirName, allF, steps, allOk ? 'done' : 'failed');
+        try { a.answerCount = sheetCount; } catch { /* 忽略 */ }
         /* 结束即自动同步：整体学情（最新分析）、班级名单、错题库、诊断趋势——页面无需刷新即可看到 */
         let synced = { ok: false };
         try {
@@ -6846,7 +6867,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           save(fresh);
         } catch { /* 忽略 */ }
         const failDetail = ((steps.find((x) => x.status === 'fail') || {}).detail || '');
-        json(res, 200, { ok: allOk, reportOk: okRep, practiceOk: weakOk, waiting: false, variantsReady, analysis: a, steps, reason: allOk ? '' : (failDetail || (okRep ? '部分步骤未完成' : '报告未生成')), elapsed: Math.round((Date.now() - t0) / 1000) });
+        json(res, 200, { ok: allOk, reportOk: okRep, practiceOk: weakOk || practiceOptional, waiting: false, variantsReady, analysis: a, steps, reason: allOk ? '' : (failDetail || (okRep ? '部分步骤未完成' : '报告未生成')), elapsed: Math.round((Date.now() - t0) / 1000) });
       } catch (e) {
         const msg = String((e && e.message) || e);
         try { appendFileSync(join(root(), 'teaching', 'my-workbench', 'analysis', 'job-errors.log'), nowIso() + ' rebuild-run: ' + String((e && e.stack) || e) + '\n'); } catch { /* 忽略 */ }

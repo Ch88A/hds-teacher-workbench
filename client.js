@@ -4336,7 +4336,7 @@ window.__ModuleLoader__.load({
             if (!stop && r0 && r0.ok && !r0.running && r0.found && r0.analysis) {
               const res0 = wbRecRes(r0.analysis);
               const lastRes = WBA.last && WBA.last.result;
-              const sig = (x) => (x && x.ok ? '1' : '0') + '|' + ((x && x.steps) || []).map((s0) => s0.key + ':' + s0.status).join(',');
+              const sig = (x) => (x && x.ok ? '1' : '0') + '|' + ((x && x.analysis && x.analysis.answerCount) || 0) + '|' + ((x && x.steps) || []).map((s0) => s0.key + ':' + s0.status).join(',');
               const same = !!(lastRes && lastRes.analysis && res0.analysis && lastRes.analysis.id === res0.analysis.id && sig(lastRes) === sig(res0));
               if (!same) {
                 const pFail = res0.steps.find((x) => x.key === 'practice' && x.status === 'fail') || null;
@@ -4394,7 +4394,7 @@ window.__ModuleLoader__.load({
           reportOk: !!(statusOk && (!repStep || repStep.status !== 'fail')),
           practiceOk: !pFail,
           reason: fail0 ? ((fail0.label ? fail0.label + '：' : '') + String(fail0.detail || '')) : '',
-          analysis: { id: an.id, classId: an.classId || '', className: an.className || '', examName: an.examName, date: an.date || an.createdAt, dir: an.dir },
+          analysis: { id: an.id, classId: an.classId || '', className: an.className || '', examName: an.examName, date: an.date || an.createdAt, dir: an.dir, answerCount: Number((an && an.answerCount) || 0) },
           steps: st0,
         };
       }
@@ -4635,7 +4635,7 @@ window.__ModuleLoader__.load({
         setSteps(r.steps || []); setResult(r);
         const cidOut = (r.analysis && r.analysis.classId) || (cls && cls.id) || '';
         let m0 = '';
-        if (r.ok) m0 = '分析完成（' + Math.round((Date.now() - startedAt) / 1000) + ' 秒）';
+        if (r.ok) { const sk0 = (r.steps || []).find((x) => x.status === 'skip'); m0 = '分析完成（' + Math.round((Date.now() - startedAt) / 1000) + ' 秒）' + (sk0 && sk0.detail ? '；' + String(sk0.detail).slice(0, 120) : ''); }
         else if (r.reportOk) m0 = '报告已生成，但补弱练习未生成：' + String((r.reason || '').slice(0, 180) || '请查看分析进度');
         else m0 = '分析失败：' + ((r && r.reason) || '未知原因');
         setMsg(m0);
@@ -4698,7 +4698,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'wb-btn ghost', onClick: onBack }, '← 返回'),
           h('h1', null, '班级成绩分析'),
           h('span', { className: 'grow' }),
-          h('span', { className: 'wb-note' }, 'v1.9.15 / rebuild-4'),
+          h('span', { className: 'wb-note' }, 'v' + ((data && data.version) || '?') + ((data && data.hostVersion) ? ' · 后台 v' + data.hostVersion : '')),
         ),
         (qtAsk && !qtLogged) ? h('div', { className: 'wb-panel', style: { marginBottom: '10px' } },
           h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '6px' } }, '登录七天网络'),
@@ -4763,12 +4763,13 @@ window.__ModuleLoader__.load({
           h('b', { style: { fontSize: '13px' } }, '分析进度'),
           h('div', { style: { marginTop: '8px', fontSize: '12.5px', lineHeight: 2, color: '#4a5058' } },
             steps.length ? steps.map((st, i) => h('div', { key: st.key || i, style: { color: st.status === 'fail' ? '#b4232c' : undefined } },
-              (i + 1) + '. ' + st.label + '　' + (st.status === 'done' ? '✓' : st.status === 'fail' ? '✗ ' + (st.detail || '') : st.status === 'doing' ? '进行中…' : '等待') + (st.status === 'done' && st.detail ? '（' + st.detail + '）' : '')))
+              (i + 1) + '. ' + st.label + '　' + (st.status === 'done' ? '✓' : st.status === 'fail' ? '✗ ' + (st.detail || '') : st.status === 'doing' ? '进行中…' : st.status === 'skip' ? '跳过' : '等待') + (st.status === 'done' && st.detail ? '（' + st.detail + '）' : '') + (st.status === 'skip' && st.detail ? '（' + st.detail + '）' : '')))
               : h('div', null, '正在执行…'),
             busy && !steps.length ? h('div', { className: 'wb-note' }, '已用 ' + Math.max(0, Math.round((now - t0) / 1000)) + ' 秒，请勿关闭页面') : null),
           result && result.analysis ? h('div', { className: 'wb-actions', style: { marginTop: '8px' } },
             h('button', { type: 'button', className: 'wb-btn primary', onClick: () => openPath(result.analysis.dir + '\\数学成绩诊断报告.docx') }, '打开 Word 报告'),
             h('button', { type: 'button', className: 'wb-btn', onClick: () => openPath(result.analysis.dir + '\\数学成绩诊断数据.xlsx') }, '打开 Excel'),
+            (Number(result.analysis.answerCount || 0) > 0 ? h('button', { type: 'button', className: 'wb-btn', onClick: () => openPath(result.analysis.dir + '\\sheets', true) }, '查看答题卡（' + result.analysis.answerCount + ' 张）') : null),
             h('button', { type: 'button', className: 'wb-btn ghost', onClick: () => openPath(result.analysis.dir, true) }, '在文件夹中打开'),
             h('button', { type: 'button', className: 'wb-btn ghost', onClick: () => openPath(String(result.analysis.dir || '').replace(/[ \t]+$/, '').replace(/ \\/g, '\\') + '\\practice\\个人练习', true) }, '查看每人练习目录'),
             ((result.practiceOk === false || steps.some((x) => x.key === 'practice' && x.status === 'fail')) ? h('button', { type: 'button', className: 'wb-btn', disabled: rebuilding, onClick: rebuildPractice }, rebuilding ? '正在生成补弱练习…' : '重新生成补弱练习') : null)) : null,
