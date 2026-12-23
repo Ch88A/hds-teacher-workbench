@@ -1,6 +1,6 @@
 {
   "name": "hds-teacher-workbench",
-  "version": "2.4.3",
+  "version": "2.4.4",
   "private": false,
   "type": "module",
   "engines": {
@@ -29,7 +29,6 @@
     "README.md",
     "SECURITY.md",
     "shuoti_ai_deck.py",
-    "lesson-template.docx",
     "build_retest_paper.py",
     "docx_to_pdf.ps1",
     "make_weakness_practice.py",

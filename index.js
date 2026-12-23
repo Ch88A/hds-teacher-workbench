@@ -1071,6 +1071,43 @@ function wbMigrateVaultFiles(rootDir) {
  */
 const WB_PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
 const WB_AVATAR_DIR = join(WB_PLUGIN_DIR, 'assets', 'avatars');
+
+/* 教案模板按需下载：2.5MB 的 docx 占旧安装包 70%，不随每次更新下发；第一次用教案工坊时下载并缓存到工作区。 */
+const WB_LESSON_TEMPLATE_SIZE = 2632070;
+const WB_LESSON_TEMPLATE_SHA256 = 'b7a32456b35fd174acf1f84e4817a8cad8d785916d542d909730f406faee7393';
+const wbLessonTemplatePending = new Map();
+async function wbEnsureLessonTemplate(rootDir) {
+  const cache = join(rootDir, 'teaching', 'my-workbench', 'lesson-template.docx');
+  const good = (p) => {
+    try { return existsSync(p) && statSync(p).size === WB_LESSON_TEMPLATE_SIZE && createHash('sha256').update(readFileSync(p)).digest('hex') === WB_LESSON_TEMPLATE_SHA256; } catch { return false; }
+  };
+  if (good(cache)) return cache;
+  const bundled = join(WB_PLUGIN_DIR, 'lesson-template.docx');
+  if (good(bundled)) return bundled;
+  const old = wbLessonTemplatePending.get(cache); if (old) return old;
+  const p = (async () => {
+    const base = 'https://raw.githubusercontent.com/' + UPDATE_REPO + '/v' + PLUGIN_VERSION + '/lesson-template.docx';
+    const urls = ['https://gh-proxy.com/' + base, base];
+    let last = '';
+    for (const u of urls) {
+      try {
+        const r = await fetch(u, { redirect: 'follow', signal: AbortSignal.timeout(60000), headers: { 'User-Agent': 'my-workbench/' + PLUGIN_VERSION } });
+        if (!r.ok) { last = 'HTTP ' + r.status; continue; }
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length !== WB_LESSON_TEMPLATE_SIZE || createHash('sha256').update(buf).digest('hex') !== WB_LESSON_TEMPLATE_SHA256) { last = 'SHA-256 校验失败'; continue; }
+        mkdirSync(dirname(cache), { recursive: true });
+        const tmp = cache + '.tmp-' + Date.now();
+        writeFileSync(tmp, buf, { mode: 0o600 });
+        try { rmSync(cache, { force: true }); } catch { /* 忽略 */ }
+        renameSync(tmp, cache);
+        return cache;
+      } catch (e) { last = String((e && e.message) || e).slice(0, 100); }
+    }
+    throw new Error('教案模板下载失败：' + (last || '网络不可用'));
+  })();
+  wbLessonTemplatePending.set(cache, p);
+  try { return await p; } finally { wbLessonTemplatePending.delete(cache); }
+}
 /* 市场安装副本位于 profile/node_modules，不在 <工作区>/my-workbench。插件自带脚本必须用自身目录定位。 */
 function ensureBundledSkills(rootDir) {
   try {
@@ -2172,7 +2209,7 @@ function winOCRImage(filePath, workDir) {
 
 /* 把 OCR 的文字框按横纵坐标还原成课表 rows（不依赖第三方 OCR）。 */
 function ocrTableRowsFromWords(ocr) {
-  const norm = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, '');
+  const norm = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, '').replace(/曰/g, '日');
   const W = ((ocr && Array.isArray(ocr.words)) ? ocr.words : []).map((w0) => ({ t: norm(w0.t), x: Number(w0.x) || 0, y: Number(w0.y) || 0, w: Number(w0.w) || 0, h: Number(w0.h) || 0 })).filter((w0) => w0.t);
   const wdOf = (s) => { const m = /(?:周|星期|礼拜)([一二三四五六日天1-7])/.exec(norm(s)); if (!m) return 0; const ch = m[1]; let z = '一二三四五六日天'.indexOf(ch); if (z < 0 && ch >= '1' && ch <= '7') z = Number(ch) - 1; return z >= 0 ? (z % 7) + 1 : 0; };
   const cands = W.map((w0) => ({ w: w0, wd: wdOf(w0.t), yc: w0.y + w0.h / 2 })).filter((z) => z.wd > 0 && z.w === z.w);
@@ -2183,7 +2220,45 @@ function ocrTableRowsFromWords(ocr) {
   const hdr = Object.keys(byDay).map((k) => byDay[k]).sort((a, b) => (a.w.x + a.w.w / 2) - (b.w.x + b.w.w / 2));
   if (hdr.length < 2) return [];
   const hy = Math.min.apply(null, hdr.map((z) => z.w.y));
-  const centers = hdr.map((z) => z.w.x + z.w.w / 2);
+  let centers = hdr.map((z) => z.w.x + z.w.w / 2);
+  /* 网格线定列：OCR 返回了竖线中心 cols。表头某天（尤其周日）漏识别但下方仍有课时，
+     用网格列中心补回该列，不让整列课被吞；只在表头全部对得上网格线时启用。 */
+  try {
+    const rawCols = (Array.isArray(ocr && ocr.cols) ? ocr.cols : []).map(Number).filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+    const gc = [];
+    for (let gi = 0; gi + 1 < rawCols.length; gi += 1) if (rawCols[gi + 1] - rawCols[gi] > 20) gc.push((rawCols[gi] + rawCols[gi + 1]) / 2);
+    const dc = gc.slice(1); /* 第一列是节次/时间标签列，其余才是星期列 */
+    if (dc.length > hdr.length && dc.length <= 7) {
+      const knownAt = new Array(dc.length).fill(0); let gOK = true;
+      for (let hi = 0; hi < hdr.length; hi += 1) {
+        let bi = -1;
+        for (let gi = 0; gi < dc.length; gi += 1) if (bi < 0 || Math.abs(dc[gi] - centers[hi]) < Math.abs(dc[bi] - centers[hi])) bi = gi;
+        if (bi < 0 || knownAt[bi] || Math.abs(dc[bi] - centers[hi]) > 45) { gOK = false; break; }
+        knownAt[bi] = hdr[hi].wd;
+      }
+      const fillArr = []; let fillOK = gOK; const usedDays = new Set(knownAt.filter(Boolean));
+      for (let ui = 0; ui < dc.length && fillOK; ui += 1) {
+        if (knownAt[ui]) continue;
+        let pi = ui - 1; while (pi >= 0 && !knownAt[pi]) pi -= 1;
+        let ni = ui + 1; while (ni < dc.length && !knownAt[ni]) ni += 1;
+        let cand = 0;
+        if (pi >= 0) cand = knownAt[pi] + (ui - pi);
+        else if (ni < dc.length) cand = knownAt[ni] - (ni - ui);
+        if (!cand || cand < 1 || cand > 7 || usedDays.has(cand)) fillOK = false;
+        else if (ni < dc.length && cand >= knownAt[ni]) fillOK = false;
+        else if (pi >= 0 && cand <= knownAt[pi]) fillOK = false;
+        else { fillArr.push([ui, cand]); usedDays.add(cand); }
+      }
+      if (fillOK) {
+        for (const [ui, cand] of fillArr) {
+          const cx0 = dc[ui]; const dw = '一二三四五六日'[cand - 1];
+          hdr.push({ wd: cand, w: { t: '周' + dw, x: cx0 - 10, y: hy, w: 20, h: 10 }, inferred: true });
+        }
+        hdr.sort((a, b) => (a.w.x + a.w.w / 2) - (b.w.x + b.w.w / 2));
+        centers = hdr.map((z) => z.w.x + z.w.w / 2);
+      }
+    }
+  } catch (e0) { /* 网格列推断失败：退回表头定列 */ }
   const leftEdge = hdr[0].w.x - 12;
   const gap = centers.length > 1 ? Math.abs(centers[1] - centers[0]) : 200;
   const hdrSet = new Set(hdr.map((z) => z.w));
@@ -2237,7 +2312,6 @@ function findPylibs(startDir) {
     }
   } catch { /* 忽略 */ }
   try { cands.push(join(process.cwd(), 'pylibs')); } catch { /* 忽略 */ }
-  cands.push('D:\\DeepSeek_workspace\\pylibs');
   let firstExist = '';
   for (const c0 of cands) { try { if (!c0 || !existsSync(c0)) continue; if (existsSync(join(c0, 'rapidocr_onnxruntime'))) return c0; if (!firstExist) firstExist = c0; } catch { /* 忽略 */ } }
   return firstExist;
@@ -2406,7 +2480,7 @@ function namesFromOcr(ocr) {
 const SKILL_SCRIPTS = (() => {
   const cands = [
     join(process.cwd(), '.agents', 'skills', 'junior-math-score-diagnosis', 'scripts'),
-    'D:/DeepSeek_workspace/.agents/skills/junior-math-score-diagnosis/scripts',
+    join(WB_PLUGIN_DIR, 'assets', 'skills', 'junior-math-score-diagnosis', 'scripts'),
   ];
   for (const c of cands) { try { if (existsSync(c)) return c; } catch { /* 忽略 */ } }
   return cands[1];
@@ -2419,9 +2493,8 @@ function runPy(args, cwd, env) {
         cwd, stdio: ['ignore', 'pipe', 'pipe'], timeout: 280000, encoding: 'utf8',
         env: (function () {
           const base = process.env;
-          /* 新用户没有全局 pylibs：优先使用 <工作区>/pylibs（首次分析会自动准备在此），
-             其次才是旧开发者机器的固定位置。所有子调用（包括自动裁图/OCR）都能用它。 */
-          const pys = [WB_ROOT ? join(WB_ROOT, 'pylibs') : '', cwd ? findPylibs(cwd) : '', join(process.cwd(), 'pylibs'), 'D:\\DeepSeek_workspace\\pylibs'];
+          /* 只用当前工作区的 pylibs（首次分析会自动准备在这里），不再包含开发机的绝对路径。 */
+          const pys = [WB_ROOT ? join(WB_ROOT, 'pylibs') : '', cwd ? findPylibs(cwd) : '', join(process.cwd(), 'pylibs')];
           const uniq = Array.from(new Set(pys.filter((x) => x && existsSync(x))));
           const pp = [...uniq, base.PYTHONPATH].filter(Boolean).join(';');
           return { ...base, PYTHONPATH: pp, ...(env || {}) };
@@ -3034,6 +3107,7 @@ export function apply(ctx) {
         latestVersion: tag.replace(/^v/i, ''), latestTag: tag,
         updateUrl: /^https:\/\/github\.com\//.test(hu) ? hu : fallbackUrl,
         publishedAt: String(j.published_at || ''), checkedAtMs: Date.now(), checkStatus: 'ok',
+        assets: (Array.isArray(j.assets) ? j.assets : []).map((a) => ({ name: String(a && a.name || ''), size: Number(a && a.size) || 0, url: /^https:\/\/github\.com\//.test(String(a && a.browser_download_url || '')) ? String(a.browser_download_url) : '', digest: String(a && a.digest || '') })).filter((a) => a.name && a.url),
       };
     } finally { clearTimeout(tm); }
   }
@@ -3056,6 +3130,156 @@ export function apply(ctx) {
     })();
     return wbUpdateInFlight;
   }
+  /* ---------- 更新门：一键下载、显示进度、自动热安装并自动刷新 ---------- */
+  let wbAutoState = null;
+  let wbAutoRunning = false;
+  let wbAutoAbort = null;
+  let wbAutoTimer = null;
+  const wbAutoStateFile = () => join(root(), 'teaching', 'my-workbench', '.auto-update.json');
+  const wbAutoRead = () => {
+    /* 每次先读盘：热安装期间旧模块还在写这份状态，新加载的模块不能一直用自己缓存的旧进度。 */
+    try { const j = JSON.parse(readFileSync(wbAutoStateFile(), 'utf8')); if (j && typeof j === 'object') wbAutoState = j; } catch { /* 还没有升级记录，保留内存状态或 idle */ }
+    if (!wbAutoState) wbAutoState = { ok: true, state: 'idle' };
+    return wbAutoState;
+  };
+  const wbAutoWrite = (patch) => {
+    wbAutoState = Object.assign({ ok: true, state: 'idle' }, wbAutoRead(), patch || {});
+    try { wbAtomicWrite(wbAutoStateFile(), JSON.stringify(wbAutoState)); } catch { /* 升级状态写不了不阻断下载 */ }
+    return wbAutoState;
+  };
+  const wbAutoPublic = () => Object.assign({}, wbAutoRead(), { ok: true, currentVersion: PLUGIN_VERSION });
+  const wbAutoSources = (url) => {
+    const a = [];
+    if (/^https:\/\/github\.com\//.test(url)) a.push({ url: 'https://gh-proxy.com/' + url, route: '国内加速线路' });
+    a.push({ url, route: 'GitHub 官方线路' });
+    return a;
+  };
+  const wbAutoFileSha = (file) => { try { return createHash('sha256').update(readFileSync(file)).digest('hex'); } catch { return ''; } };
+  const wbAutoPruneDownloads = (dir, keepName) => {
+    try { for (const f of readdirSync(dir)) if (/^hds-teacher-workbench-.*\.tgz$/i.test(f) && f !== keepName) rmSync(join(dir, f), { force: true }); } catch { /* 忽略 */ }
+  };
+  const wbAutoPickAsset = (st) => {
+    const arr = (st && Array.isArray(st.assets)) ? st.assets : [];
+    const want = 'hds-teacher-workbench-' + String((st && st.latestVersion) || '') + '.tgz';
+    return arr.find((a) => a && a.name === want && /^https:\/\/github\.com\//.test(String(a.url || '')))
+      || arr.find((a) => a && a.name === 'hds-teacher-workbench.tgz' && /^https:\/\/github\.com\//.test(String(a.url || '')))
+      || null;
+  };
+  async function wbAutoInstallUpdate(file, version) {
+    const pm = svcOf(ctx, 'pluginManager');
+    if (!pm || typeof pm.listBundles !== 'function' || typeof pm.removeBundle !== 'function' || typeof pm.installBundle !== 'function') throw new Error('当前 DSH 没有可用的插件管理服务，无法自动安装');
+    let list = [];
+    try { list = await pm.listBundles({}); } catch { list = []; }
+    if (!Array.isArray(list)) list = Array.isArray(list && list.entries) ? list.entries : [];
+    const owned = list.filter((b) => b && b.installed && (b.name === 'hds-teacher-workbench' || (Array.isArray(b.rows) && b.rows.some((r) => r && r.moduleName === 'hds-teacher-workbench'))));
+    const ours = owned.find((b) => b.enabled) || owned[0];
+    if (!ours) throw new Error('没有在 DSH 中找到当前工作台插件，无法自动安装');
+    if (!ours.removable) throw new Error('当前工作台插件不允许自动替换（' + String(ours.readOnlyReason || 'readonly') + '），请手动更新');
+    const previousSource = String(ours.source || '');
+    const previousVersion = String(ours.version || '');
+    let removed = false;
+    try {
+      wbAutoWrite({ state: 'installing', phase: 'removing', message: '正在停用旧版并准备安装 ' + version + '…', bundleName: ours.name, previousVersion, previousSource, error: '' });
+      const rm = await pm.removeBundle(ours.name);
+      if (rm && rm.error) throw new Error('停用旧版失败：' + (rm.error.diagnostic || rm.error.code || 'unknown'));
+      removed = true;
+      wbAutoWrite({ state: 'installing', phase: 'installing', message: '正在安装 v' + version + '…' });
+      const ins = await pm.installBundle(file, { requestId: 'mywb-auto-' + Date.now().toString(36), expected: { name: 'hds-teacher-workbench', version } });
+      const app = String((ins && ins.application) || '');
+      if (app === 'failed' || app === 'cancelled' || (ins && ins.error)) throw new Error('安装失败：' + ((ins && ins.error && (ins.error.diagnostic || ins.error.code)) || app || 'unknown'));
+      if (app === 'restart-required') {
+        wbAutoWrite({ state: 'restart-required', message: '新版本 ' + version + ' 已安装，但 DSH 需要完全退出再重新打开才会生效（只刷新页面不生效）。', application: app });
+        return;
+      }
+      wbAutoWrite({ state: 'done', phase: 'done', message: '已升级到 v' + version + '，正在刷新…', application: app || 'applied', installedVersion: String((ins && ins.version) || version) });
+    } catch (e) {
+      let rec = '';
+      if (removed && previousSource) {
+        try {
+          await pm.installBundle(previousSource, { requestId: 'mywb-restore-' + Date.now().toString(36), expected: { name: 'hds-teacher-workbench', version: previousVersion } });
+          rec = '已尝试恢复旧版。';
+        } catch (e2) { rec = '恢复旧版也失败：' + String((e2 && e2.message) || e2).slice(0, 150); }
+      }
+      throw new Error(String((e && e.message) || e) + (rec ? '（' + rec + '）' : ''));
+    }
+  }
+  async function wbAutoUpdateRun() {
+    try {
+      const check = await wbCheckUpdate(true);
+      const pub = updatePublicState(check);
+      if (!pub.mustUpdate) {
+        wbAutoWrite({ state: 'done', message: '当前已是最新版本，无需更新。', latestVersion: pub.latestVersion || PLUGIN_VERSION, completedAt: nowIso() });
+        return;
+      }
+      const asset = wbAutoPickAsset(check);
+      if (!asset) throw new Error('发布中没有找到可下载的安装包（hds-teacher-workbench-' + pub.latestVersion + '.tgz）');
+      const wantSha = String(asset.digest || '').replace(/^sha256:/i, '').toLowerCase();
+      const dir = join(root(), 'teaching', 'my-workbench', 'updates'); mkdirSync(dir, { recursive: true });
+      const safeName = basename(asset.name).replace(/[^\w.\-]+/g, '_');
+      const file = join(dir, safeName);
+      /* 上次已经完整下载过（例如安装步骤失败重试）：哈希一致就直接本地安装，不再重新下载。 */
+      try {
+        if (existsSync(file) && statSync(file).size >= 50000) {
+          const csize = statSync(file).size; const csha = wbAutoFileSha(file);
+          if ((!Number(asset.size) || csize === Number(asset.size)) && (!wantSha || csha === wantSha)) {
+            wbAutoWrite({ state: 'installing', phase: 'installing', latestVersion: pub.latestVersion, currentVersion: pub.currentVersion, downloaded: csize, total: csize, percent: 100, filePath: file, fileName: safeName, sha256: csha, route: '本地缓存', message: '已找到完整安装包，跳过下载，正在安装 v' + pub.latestVersion + '…', error: '' });
+            await wbAutoInstallUpdate(file, pub.latestVersion);
+            wbAutoPruneDownloads(dir, safeName);
+            return;
+          }
+        }
+      } catch { /* 缓存不可用就重新下载 */ }
+      wbAutoWrite({ state: 'downloading', phase: 'download', latestVersion: pub.latestVersion, currentVersion: pub.currentVersion, assetName: asset.name, total: Number(asset.size) || 0, downloaded: 0, percent: 0, message: '正在下载 v' + pub.latestVersion + '…', error: '', startedAt: nowIso(), route: '' });
+      const ac = new AbortController(); wbAutoAbort = ac;
+      wbAutoTimer = setTimeout(() => { try { ac.abort(); } catch { /* 忽略 */ } }, 10 * 60 * 1000);
+      /* 优先走国内 GitHub 加速镜像；镜像失败或 30 秒不走完会回退到 GitHub 官方线路。全程只信官方 GitHub API 给出的 asset.digest（SHA-256），镜像被换包会校验失败。 */
+      const sources = wbAutoSources(asset.url); const sourceErr = [];
+      let chunksOut = null; let gotN = 0; let gotSha = '';
+      for (let si = 0; si < sources.length; si += 1) {
+        const src = sources[si];
+        const limit = si < sources.length - 1 ? 30000 : 9 * 60 * 1000;
+        try {
+          let sig = ac.signal;
+          try { if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') sig = AbortSignal.any([ac.signal, AbortSignal.timeout(limit)]); } catch { /* 用外层信号 */ }
+          const rr = await fetch(src.url, { redirect: 'follow', signal: sig, headers: { Accept: 'application/octet-stream', 'User-Agent': 'my-workbench/' + PLUGIN_VERSION, 'Accept-Encoding': 'identity' } });
+          if (!rr.ok) { sourceErr.push(src.route + ' HTTP ' + rr.status); try { await rr.body.cancel(); } catch { /* 忽略 */ } continue; }
+          wbAutoWrite({ route: src.route, message: '正在下载 v' + pub.latestVersion + '（' + src.route + '）…', downloaded: 0, percent: 0 });
+          const total = Number(asset.size) || Number(rr.headers.get('content-length')) || 0;
+          const chunks = []; const hasher = createHash('sha256'); let got = 0; let last = 0;
+          if (rr.body && typeof rr.body.getReader === 'function') {
+            const reader = rr.body.getReader();
+            while (true) {
+              const r = await reader.read(); if (r.done) break;
+              const buf = Buffer.from(r.value); chunks.push(buf); got += buf.length; hasher.update(buf);
+              const now = Date.now();
+              if (now - last > 200) { last = now; wbAutoWrite({ state: 'downloading', downloaded: got, total, percent: total ? Math.min(100, Math.round(got / total * 100)) : 0 }); }
+            }
+          } else {
+            const buf = Buffer.from(await rr.arrayBuffer()); chunks.push(buf); got = buf.length; hasher.update(buf);
+          }
+          chunksOut = chunks; gotN = got; gotSha = hasher.digest('hex');
+          break;
+        } catch (e) {
+          if (ac.signal.aborted) throw new Error('下载超时或已取消');
+          sourceErr.push(src.route + '：' + String((e && e.message) || e).slice(0, 100));
+        }
+      }
+      if (!chunksOut) throw new Error('下载失败：' + (sourceErr.join('；') || '没有可用下载线路'));
+      clearTimeout(wbAutoTimer); wbAutoTimer = null; wbAutoAbort = null;
+      const total = Number(asset.size) || gotN;
+      if (total && gotN !== total) throw new Error('下载不完整：收到 ' + gotN + ' / ' + total + ' 字节');
+      if (wantSha && gotSha !== wantSha) throw new Error('安装包校验失败（SHA-256 不一致），已停止安装');
+      if (gotN < 50000) throw new Error('下载的安装包异常（只有 ' + gotN + ' 字节）');
+      writeFileSync(file, Buffer.concat(chunksOut), { mode: 0o600 });
+      wbAutoWrite({ state: 'installing', phase: 'installing', latestVersion: pub.latestVersion, currentVersion: pub.currentVersion, downloaded: gotN, total: gotN, percent: 100, filePath: file, fileName: safeName, sha256: gotSha, message: '下载完成，正在安装 v' + pub.latestVersion + '…', error: '' });
+      await wbAutoInstallUpdate(file, pub.latestVersion);
+      wbAutoPruneDownloads(dir, safeName);
+    } catch (e) {
+      if (wbAutoTimer) { try { clearTimeout(wbAutoTimer); } catch { /* 忽略 */ } wbAutoTimer = null; }
+      if (wbAutoAbort) { try { wbAutoAbort.abort(); } catch { /* 忽略 */ } wbAutoAbort = null; }
+      wbAutoWrite({ state: 'error', message: '自动更新没有完成', error: String((e && e.message) || e).slice(0, 300) });
+    }
+  }
   try { WB_ROOT = root(); } catch (e) { /* 忽略 */ }
   try { writeFileSync(join(root(), 'teaching', 'my-workbench', '.last-apply.json'), JSON.stringify({ at: nowIso(), hostVersion: HOST_VERSION, avatars: TEACHER_AVATARS.length }), 'utf8'); } catch { /* 启动标记不可写不影响使用 */ }
   try { ensureBundledSkills(root()); } catch { /* 自带技能复制失败不阻断启动 */ }
@@ -3067,7 +3291,7 @@ export function apply(ctx) {
     const ws = svcOf(ctx, 'webServer');
     if (!ws || typeof ws.register !== 'function') { log('webServer 不可用'); return; }
     const disposers = [];
-    const licenseExempt = new Set(['/my-workbench/api/license/status', '/my-workbench/api/license/activate', '/my-workbench/api/data', '/my-workbench/api/update/status']);
+    const licenseExempt = new Set(['/my-workbench/api/license/status', '/my-workbench/api/license/activate', '/my-workbench/api/data', '/my-workbench/api/update/status', '/my-workbench/api/update/auto', '/my-workbench/api/update/auto/status']);
     const add = (path, methods, handler) => disposers.push(ws.register({
       kind: 'exact',
       path,
@@ -3115,6 +3339,26 @@ export function apply(ctx) {
       } catch (e) {
         /* 任何异常都不能锁死工作台：按“暂时无法检查”放行。 */
         json(res, 200, { ok: true, currentVersion: PLUGIN_VERSION, latestVersion: '', latestTag: '', updateUrl: 'https://github.com/' + UPDATE_REPO + '/releases/latest', publishedAt: '', checkedAt: '', checkStatus: 'offline', outdated: false, mustUpdate: false, canContinue: true, grace: true, reason: '暂时无法连接更新服务，已允许继续使用当前版本。' });
+      }
+    });
+
+    /* 一键更新：点按钮后本页内下载 → 进度 → DSH 插件管理器热安装 → 自动刷新。 */
+    add('/my-workbench/api/update/auto/status', ['GET'], async (req, res) => {
+      try { json(res, 200, wbAutoPublic()); }
+      catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
+    });
+    add('/my-workbench/api/update/auto', ['POST'], async (req, res) => {
+      try {
+        if (wbAutoRunning) { json(res, 200, Object.assign({ started: false, busy: true }, wbAutoPublic())); return; }
+        wbAutoRunning = true;
+        wbAutoWrite({ state: 'checking', phase: 'check', message: '正在确认最新版本…', error: '', latestVersion: '', checkedFor: '', downloaded: 0, total: 0, percent: 0, startedAt: nowIso() });
+        json(res, 200, Object.assign({ started: true }, wbAutoPublic()));
+        setTimeout(() => {
+          wbAutoUpdateRun().catch((e) => { try { wbAutoWrite({ state: 'error', message: '自动更新没有完成', error: String((e && e.message) || e).slice(0, 300) }); } catch { /* 忽略 */ } }).finally(() => { wbAutoRunning = false; });
+        }, 30);
+      } catch (e) {
+        wbAutoRunning = false;
+        json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) });
       }
     });
 
@@ -3266,7 +3510,7 @@ try:
         lines.sort()
         # 把 OCR 文字拼回课表：表头“星期/周X”定列，左侧时间范围行定行
         import re as _re
-        hdr = [t for t in lines if _re.match(r'^(周|星期)[一二三四五六日天]$', t[2].strip())]
+        hdr = [t for t in lines if _re.search(r'(?:周|星期|礼拜)\s*[一二三四五六日天1-7]', t[2].replace('曰', '日'))]
         if len(hdr) >= 2:
             hdr.sort(key=lambda z: z[1])
             anchors = [(z[1], z[2].strip()) for z in hdr]
@@ -3287,7 +3531,7 @@ try:
                 label = ''
                 for q in left:
                     if q is t or not (t[0] - 46 <= q[0] <= t[0] + 12): continue
-                    mm = _re.search(r'([1-8])\s*节', q[2])
+                    mm = _re.search(r'([1-9]\d?)\s*节', q[2])
                     if mm: label = '第' + mm.group(1) + '节'
                     if '晚自习' in q[2]: label = '晚自习'
                 tm = '%02d:%02d~%02d:%02d' % (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)))
@@ -3307,7 +3551,7 @@ try:
                         if not (prev_y <= t[0] < next_y): continue
                         tx = t[2].strip()
                         if '午休' in tx or tx in ('上午', '下午', '星期', '节次'): continue
-                        if T_RE.search(tx) or _re.search(r'^[1-8]\s*节$', tx) or '晚自习' == tx: continue
+                        if T_RE.search(tx) or _re.search(r'^[1-9]\d?\s*节$', tx) or '晚自习' == tx: continue
                         k = _col(t[1]) + 1
                         cells[k] = (cells[k] + ' ' + tx).strip() if cells[k] else tx
                     rows.append(cells)
@@ -4671,9 +4915,11 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       const b = await readJson(req);
       const tplRaw = String(b.tpl || '');
       const ppt = String(b.ppt || '');
-      const tpl = (tplRaw && existsSync(tplRaw))
-        ? tplRaw
-        : join(WB_PLUGIN_DIR, 'lesson-template.docx');
+      let tpl = (tplRaw && existsSync(tplRaw)) ? tplRaw : '';
+      if (!tpl) {
+        try { tpl = await wbEnsureLessonTemplate(root()); }
+        catch (e) { json(res, 200, { ok: false, reason: '内置教案模板尚未下载成功：' + String((e && e.message) || e).slice(0, 120) }); return; }
+      }
       if (!tpl || !existsSync(tpl)) { json(res, 200, { ok: false, reason: '找不到教案模板（内置模板缺失）' }); return; }
       if (!ppt || !existsSync(ppt)) { json(res, 200, { ok: false, reason: '还没上传课件 PPT' }); return; }
       const { data } = readData(root());
@@ -5425,28 +5671,11 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         '人教版', '北师大版', '沪科版', '华东师大版', '苏科版', '浙教版',
         '湘教版', '冀教版', '青岛版', '北京版', '鲁教版', '沪教版',
       ];
-      const map = [
-        ['人民教育出版社', '人教版'], ['北京师范大学出版社', '北师大版'],
-        ['上海科学技术出版社', '沪科版'], ['华东师范大学出版社', '华东师大版'],
-        ['江苏凤凰科学技术出版社', '苏科版'], ['浙江教育出版社', '浙教版'],
-        ['湖南教育出版社', '湘教版'], ['河北教育出版社', '冀教版'],
-        ['青岛出版社', '青岛版'], ['北京出版社', '北京版'],
-        ['山东教育出版社', '鲁教版'], ['上海教育出版社', '沪教版'],
-      ];
-      let versions = [];
-      let source = 'builtin';
-      let note = '教育部官网目录页没取到（多为 PDF / 需要翻页），先按常用版本列出。';
-      try {
-        const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 2500);
-        const r = await fetch('http://www.moe.gov.cn/jyb_sjzl/sjzl_zcfg/zcfg_jyxzfg/', { signal: ctrl.signal, headers: { 'user-agent': 'Mozilla/5.0 DSH-MyWorkbench' } });
-        clearTimeout(t);
-        const html = r.ok ? await r.text() : '';
-        const hit = [];
-        for (const [pub, ver] of map) if (html.indexOf(pub) >= 0) hit.push(ver);
-        if (hit.length) { versions = Array.from(new Set(hit)); source = 'moe'; note = '来自教育部官网公开目录页。'; }
-      } catch { /* 取不到就退化 */ }
-      if (!versions.length) versions = builtin;
+;
+      /* 旧版会 HTTP 访问教育部目录页；实测该页不含出版社文本（PDF/翻页），取不到任何版本，还触发静态扫描的“未加密连接”。改为纯内置常用版本，不再发这条请求。 */
+      const versions = builtin;
+      const source = 'builtin';
+      const note = '常用教材版本（可下拉选择，也可手填版本名；以学校实际使用的版本为准）。';
       const payload = { subject, grade, versions, source, note, checkedAt: nowIso() };
       textbookCache = { at: Date.now(), payload };
       json(res, 200, { ok: true, ...payload });
@@ -8332,5 +8561,5 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   log('已加载 ' + JSON.stringify(done));
 }
 
-export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions, ocrTableRowsFromWords, winOCRImage, ocrImage, wbExtractVariantJson, wbFilterVariantItems, wbVariantItemValid, wbVariantDirectPrompt, wbVariantImagesForUnits, wbDirectVariantPart, wbStreamVariantText, wbVariantDirectRoute, ensureAnalysisCropsForRetry };
+export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions, ocrTableRowsFromWords, winOCRImage, ocrImage, wbExtractVariantJson, wbFilterVariantItems, wbVariantItemValid, wbVariantDirectPrompt, wbVariantImagesForUnits, wbDirectVariantPart, wbStreamVariantText, wbVariantDirectRoute, ensureAnalysisCropsForRetry, wbEnsureLessonTemplate };
 export default { apply, inject, name };

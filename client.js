@@ -14,6 +14,7 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useCallback, useRef } = React;
     let WB_ANIM = true;
     let WB_LAST_CLICK = null;
+    let WB_TIMETABLE_DIRTY = false; /* CourseTablePanel 未保存草稿标记；PanelApp 切页前用 */
 
     function appUrl(rel) {
       const path = String(rel || '').replace(/^\/+/, '');
@@ -1930,8 +1931,10 @@ window.__ModuleLoader__.load({
 
     function HomeView({ data, actions, visitKey }) {
       const [ctData, setCtData] = useState(null);
+      const ctSeqRef = useRef(0); /* 只接受最新一次课表拉取；保存广播/后一次刷新会让在途旧响应作废，避免旧课表盖回新课表 */
       const reloadCt = useCallback(async () => {
-        try { const r = await getJSON('course/data'); setCtData(r && r.data ? r.data : null); } catch (e) { /* 忽略 */ }
+        const seq0 = ctSeqRef.current + 1; ctSeqRef.current = seq0;
+        try { const r = await getJSON('course/data'); if (seq0 === ctSeqRef.current) setCtData(r && r.data ? r.data : null); } catch (e) { /* 忽略 */ }
       }, []);
       useEffect(() => {
         reloadCt();
@@ -1943,7 +1946,7 @@ window.__ModuleLoader__.load({
       }, [visitKey, reloadCt]);
       /* 课程表页保存后立即广播给首页：不用刷新/重进，今日课程同步更新。 */
       useEffect(() => {
-        const onCourseUpd = (e) => { if (e && e.detail) setCtData(e.detail); };
+        const onCourseUpd = (e) => { ctSeqRef.current += 1; if (e && e.detail) setCtData(e.detail); };
         try { window.addEventListener('wb-course-table-updated', onCourseUpd); } catch (e0) { /* 忽略 */ }
         return () => { try { window.removeEventListener('wb-course-table-updated', onCourseUpd); } catch (e0) { /* 忽略 */ } };
       }, []);
@@ -2060,11 +2063,12 @@ window.__ModuleLoader__.load({
       const wxHours = (wx && Array.isArray(wx.hourly)) ? wx.hourly.slice(0, 3) : [];
       const wxRange = (o0) => (o0 && o0.min != null && o0.max != null) ? (Math.round(o0.min) + '~' + Math.round(o0.max) + '°C') : '—';
       const refreshWeather = async () => {
-        if (wxBusy) return;
+        const ctReload = reloadCt(); /* 先开始刷新课表：即使天气正在刷新，也不让这次点击失效 */
+        if (wxBusy) { await ctReload; return; }
         setWxBusy(true);
         try {
           /* 这个刷新按钮不仅刷新天气，也同步 today 课程和主数据（用户一直误以为它只刷新天气）。 */
-          await Promise.all([loadWeather(true), reloadCt(), (async () => { try { if (typeof actions.syncNow === 'function') await actions.syncNow(); } catch (e) { /* 忽略 */ } })()]);
+          await Promise.all([loadWeather(true), ctReload, (async () => { try { if (typeof actions.syncNow === 'function') await actions.syncNow(); } catch (e) { /* 忽略 */ } })()]);
         } finally { setTimeout(() => setWxBusy(false), 420); }
       };
       const wxFeels = wxNow.feelsLike != null ? Math.round(Number(wxNow.feelsLike)) : null;
@@ -3803,7 +3807,7 @@ window.__ModuleLoader__.load({
             let bin = '';
             for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
             const r = await postJSON('course/import', { name: file.name, data: btoa(bin) });
-            if (r && r.rows && r.rows.length) { setImportRows(r.rows); setMsg('已识别出 ' + r.rows.length + ' 行' + (r.kind === 'ocr' ? '（图片/PDF OCR，请仔细核对，必要时手动改）' : '') + '，请在校对框修正后生成课表'); }
+            if (r && r.rows && r.rows.length) { setImportRows(r.rows); setMsg('已识别出 ' + r.rows.length + ' 行' + (r.kind === 'ocr' ? '（图片/PDF OCR，请重点核对早读时间、上午/下午节数和周日列）' : '') + '，请在校对框修正后生成课表'); }
             else setMsg('没识别出内容：' + ((r && r.reason) || '文件里没有可用文字'));
           } catch (e) { setMsg('识别失败：' + String((e && e.message) || e)); }
           return;
@@ -3839,7 +3843,7 @@ window.__ModuleLoader__.load({
           const cols = [];
           const seen = {};
           for (let j = 0; j < rows[i].length; j += 1) {
-            const s = String(rows[i][j] == null ? '' : rows[i][j]).normalize('NFKC').replace(/\s+/g, '');
+            const s = String(rows[i][j] == null ? '' : rows[i][j]).normalize('NFKC').replace(/\s+/g, '').replace(/曰/g, '日');
             const m = /(?:周|星期|礼拜)\s*([一二三四五六日天1-7])/.exec(s);
             if (!m) continue;
             let w = '一二三四五六日天'.indexOf(m[1]);
@@ -3852,6 +3856,62 @@ window.__ModuleLoader__.load({
           if (cols.length >= 2 && (!best || cols.length > best.cols.length)) best = { index: i, cols };
         }
         return best;
+      }
+      /* 导入前的预检：只读地分析 textarea 当前内容，返回用户能一眼确认的“外观体检”。真正覆盖仍由 applyImport 做全部硬校验。 */
+      function inspectImportRows(rows) {
+        if (!Array.isArray(rows) || !rows.length) return { ok: false, error: '没有可导入的内容' };
+        const hd = importHeader(rows);
+        if (!hd || !hd.cols || !hd.cols.length) return { ok: false, error: '没有找到周一…周日这一行表头' };
+        const days = Array.from(new Set(hd.cols.map((c) => c.w))).sort((a, b) => a - b);
+        const body = rows.slice(hd.index + 1).filter((r) => r && r.some((c) => String(c == null ? '' : c).trim()));
+        if (!body.length) return { ok: false, error: '找到表头了，但下面没有课程行' };
+        const timeRx = /(\d{1,2})\s*[:：]\s*(\d{2})\s*[–—−~～一至到-]+\s*(\d{1,2})\s*[:：]\s*(\d{2})/;
+        const readTime = (s) => {
+          const tm = timeRx.exec(s);
+          if (tm) { const h1 = Number(tm[1]), m1 = Number(tm[2]), h2 = Number(tm[3]), m2 = Number(tm[4]); if (h1 > 23 || h2 > 23 || m1 > 59 || m2 > 59) return [-1, -1]; return [h1 * 60 + m1, h2 * 60 + m2]; }
+          const ts = String(s || '').match(/(?:[01]?\d|2[0-3])\s*[:：]\s*[0-5]\d/g) || [];
+          if (ts.length >= 2) { const p0 = ts[0].split(/[:：]/).map(Number), p1 = ts[1].split(/[:：]/).map(Number); return [p0[0] * 60 + p0[1], p1[0] * 60 + p1[1]]; }
+          return [-1, -1];
+        };
+        let regular = 0, morning = 0, afternoon = 0, evening = 0, early = 0, eve = 0, missing = 0;
+        let firstRegularStart = Infinity, earlyStart = Infinity;
+        for (const r of body) {
+          const first = String(r[0] || '').normalize('NFKC').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+          let [st, en] = readTime(first);
+          if (st >= 0 && en >= 0 && en < st && st - en <= 240) { const sw = st; st = en; en = sw; }
+          if (!(st >= 0 && en > st)) missing += 1;
+          const isEarly = /早读|早自习|晨读/.test(first);
+          const isEve = /晚自习|晚修|夜自修/.test(first);
+          const otherSpecial = /午读|午练|午自习|大课间|课间操/.test(first);
+          if (isEarly) { early += 1; if (st >= 0) earlyStart = Math.min(earlyStart, st); continue; }
+          if (isEve) { eve += 1; continue; }
+          if (otherSpecial) continue;
+          regular += 1;
+          if (st >= 0) firstRegularStart = Math.min(firstRegularStart, st);
+          const sec = /上午/.test(first) ? 'm' : (/下午/.test(first) ? 'a' : (/晚上/.test(first) ? 'e' : (st >= 0 ? (st < 12 * 60 ? 'm' : (st < 18 * 60 ? 'a' : 'e')) : 'm')));
+          if (sec === 'm') morning += 1; else if (sec === 'a') afternoon += 1; else evening += 1;
+        }
+        const badEarly = early > 0 && earlyStart < Infinity && firstRegularStart < Infinity && earlyStart >= firstRegularStart;
+        const warnings = [];
+        if (missing) warnings.push(missing + ' 行没有识别到完整时间');
+        if (badEarly) warnings.push('早读时间不早于第一节，可能识别错了');
+        if (days.indexOf(7) < 0) warnings.push('没有识别到周日列');
+        const dayTxt = days.map((w) => '周' + '一二三四五六日'[w - 1]).join('、');
+        let summary = '上课日：' + dayTxt + '（' + days.length + ' 天）；正课 ' + regular + ' 节（上午 ' + morning + '、下午 ' + afternoon + (evening ? '、晚上 ' + evening : '') + '）';
+        summary += early ? '；早读 ' + early + ' 行' : '；未发现早读';
+        summary += eve ? '；晚自习 ' + eve + ' 行（不计正课）' : '；未发现晚自习';
+        return { ok: true, days, regular, morning, afternoon, evening, early, eve, missing, badEarly, warnings, summary, blocked: missing > 0 || badEarly };
+      }
+      function addImportDay(w) {
+        if (!importRows) return;
+        const hd = importHeader(importRows); if (!hd) { setMsg('先把表头行补成“节次 周一 周二…”再添加星期列'); return; }
+        if (hd.cols.some((c) => c.w === w)) return;
+        const rows = importRows.map((r) => (Array.isArray(r) ? r.slice() : [String(r == null ? '' : r)]));
+        const pos = Math.max.apply(null, hd.cols.map((c) => c.j)) + 1;
+        for (const r of rows) { while (r.length < pos) r.push(''); r.splice(pos, 0, ''); }
+        rows[hd.index][pos] = '周' + '一二三四五六日'[w - 1];
+        setImportRows(rows);
+        setMsg('已在表头补上“周' + '一二三四五六日'[w - 1] + '”列，请在新列填课程后确认。');
       }
       function applyImport() {
         const rows = importRows || []; if (rows.length < 2) { setImportRows(null); return; }
@@ -3866,7 +3926,7 @@ window.__ModuleLoader__.load({
         /* OCR/手输常见：早读 08:00-07:50（起止颠倒）、8:00--8:40（多横线）、两个时间之间没有横线。统一整理成分钟数。 */
         const readRange = (s) => {
           const tm = timeRx.exec(s);
-          if (tm) return [Number(tm[1]) * 60 + Number(tm[2]), Number(tm[3]) * 60 + Number(tm[4])];
+          if (tm) { const h1 = Number(tm[1]), m1 = Number(tm[2]), h2 = Number(tm[3]), m2 = Number(tm[4]); if (h1 > 23 || h2 > 23 || m1 > 59 || m2 > 59) return [-1, -1]; return [h1 * 60 + m1, h2 * 60 + m2]; }
           const ts = String(s || '').match(/(?:[01]?\d|2[0-3])\s*[:：]\s*[0-5]\d/g) || [];
           if (ts.length >= 2) { const p0 = ts[0].split(/[:：]/).map(Number); const p1 = ts[1].split(/[:：]/).map(Number); return [p0[0] * 60 + p0[1], p1[0] * 60 + p1[1]]; }
           return [-1, -1];
@@ -3908,8 +3968,21 @@ window.__ModuleLoader__.load({
           regularNo += 1; it.label = '第' + regularNo + '节';
         });
         const days = Array.from(new Set(cols.map((c) => c.w))).sort((a, b) => a - b);
+        /* 时间/早读校验：识别不到就停下来让用户在校对框补，不再悄悄用旧时间/默认 08:00 顶上。 */
+        const badTime = cleaned.filter((it) => !(it.startMin >= 0 && it.endMin >= 0 && it.endMin > it.startMin));
+        if (badTime.length) {
+          const badList = badTime.map((it) => String(it.r0[0] || '').replace(/\s+/g, ' ').trim().slice(0, 24) || ('第' + (it.orig + 1) + '行'));
+          setMsg('有 ' + badTime.length + ' 行没有识别到完整时间：' + badList.slice(0, 3).join('、') + '。请在上面的「识别结果确认」里把节次时间补成 HH:MM-HH:MM（例如：早读 07:10-07:40、第1节 08:00-08:40）后再点“覆盖当前课表”。');
+          return;
+        }
+        const earlyRow = cleaned.find((it) => canonicalSpecial(it.label) === '早读');
+        const firstRegular = cleaned.find((it) => !canonicalSpecial(it.label));
+        if (earlyRow && firstRegular && earlyRow.startMin >= firstRegular.startMin) {
+          setMsg('早读时间 ' + pad(Math.floor(earlyRow.startMin / 60)) + ':' + pad(earlyRow.startMin % 60) + ' 不早于第一节，可能识别错了。请在「识别结果确认」里核对早读时间后再导入。');
+          return;
+        }
         pushHist();
-        setD((dd) => {
+        const nd = setD((dd) => {
           const oldPeriods = dd.periods || [];
           const periods = cleaned.map((it, i) => {
             const old = oldPeriods[i] || {};
@@ -3936,7 +4009,19 @@ window.__ModuleLoader__.load({
           return { ...dd, weekdays: days, periods, courses };
         });
         const revFixed = cleaned.filter((it) => it.swapped).length;
-        setImportRows(null); setMsg('已识别 ' + cols.length + ' 天、' + cleaned.length + ' 行，生成 ' + importCount + ' 门课' + (revFixed ? '；已自动纠正 ' + revFixed + ' 处起止颠倒的时间（如 早读 07:50–08:00）' : '') + '。请确认下方课表后点保存（可 Ctrl+Z 撤销）');
+        const ndp = (nd && nd.periods) || [];
+        const regs = ndp.filter((p) => !canonicalSpecial(p.label));
+        const mornN = regs.filter((p) => p.section === 'morning').length;
+        const aftN = regs.filter((p) => p.section === 'afternoon').length;
+        const earlyN = ndp.filter((p) => canonicalSpecial(p.label) === '早读').length;
+        const eveN = ndp.filter((p) => canonicalSpecial(p.label) === '晚自习').length;
+        const dayNames = days.map((w) => '周' + '一二三四五六日'[w - 1]).join('、');
+        let sum = '；上课日：' + dayNames + '（' + days.length + ' 天）';
+        sum += '；正课 ' + regs.length + ' 节（上午 ' + mornN + '、下午 ' + aftN + (mornN + aftN < regs.length ? '、晚上 ' + (regs.length - mornN - aftN) : '') + '）';
+        sum += earlyN ? '，早读 ' + earlyN + ' 行' : '，未发现早读';
+        sum += eveN ? '，晚自习 ' + eveN + ' 行（不计正课）' : '，未发现晚自习';
+        if (days.indexOf(7) < 0) sum += '；没有识别到周日列';
+        setImportRows(null); setMsg('已识别 ' + cols.length + ' 天、' + cleaned.length + ' 行，生成 ' + importCount + ' 门课' + (revFixed ? '；已自动纠正 ' + revFixed + ' 处起止颠倒的时间（如 早读 07:50–08:00）' : '') + sum + '。请确认下方课表后点保存（可 Ctrl+Z 撤销）');
       }
 
       function startWizard() {
@@ -3999,6 +4084,21 @@ window.__ModuleLoader__.load({
       }
 
       const d = draft || data;
+      /* 草稿 vs 已保存数据：标题/学期开始/周几/节次/课程/提醒任一改动都算未保存，离开前确认。 */
+      const timetableDirty = (() => {
+        try {
+          if (!draft || !data) return false;
+          const sig = (o, tt, ts) => JSON.stringify([o.periods || [], o.courses || [], o.weekdays || [], o.reminder || null, tt || '', ts || '']);
+          return sig(draft, title, termStart) !== sig(data, data.title || '我的课程表', data.termStart || '');
+        } catch (e) { return false; }
+      })();
+      useEffect(() => { WB_TIMETABLE_DIRTY = !!timetableDirty; return () => { WB_TIMETABLE_DIRTY = false; }; }, [timetableDirty]);
+      useEffect(() => {
+        if (!timetableDirty) return undefined;
+        const onBeforeUnload = (e) => { e.preventDefault(); e.returnValue = ''; };
+        window.addEventListener('beforeunload', onBeforeUnload);
+        return () => window.removeEventListener('beforeunload', onBeforeUnload);
+      }, [timetableDirty]);
       const wds = (d.weekdays || [1, 2, 3, 4, 5]);
       const periods = d.periods || [];
       const courses = d.courses || [];
@@ -4110,10 +4210,13 @@ window.__ModuleLoader__.load({
 
       const btnS = { padding: '5px 11px', borderRadius: 8, border: '1px solid #d9dde3', background: '#fff', cursor: 'pointer', fontSize: 13, color: '#1f2329' };
       const btnP = { padding: '5px 14px', borderRadius: 8, border: 0, background: '#12808A', color: '#fff', cursor: 'pointer', fontSize: 13, fontWeight: 600 };
+      const importPreview = importRows ? inspectImportRows(importRows) : null;
+      const missingImportDays = importPreview && importPreview.ok ? [1, 2, 3, 4, 5, 6, 7].filter((w) => importPreview.days.indexOf(w) < 0) : [];
       return h('div', { onMouseUp: cellMouseUp, style: { padding: '12px 16px 8px', color: 'var(--dsw-alias-text-primary, #1f2329)' } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
           h('h2', { style: { margin: 0, fontSize: 18, fontWeight: 700 } }, d.title || '课程表'),
           h('span', { style: { color: '#8f959e', fontSize: 12 } }, weekly()),
+          timetableDirty ? h('span', { style: { fontSize: 12, color: '#9a6700', background: '#FEF3C7', border: '1px solid #FDE68A', borderRadius: 999, padding: '2px 8px' } }, '有未保存的修改') : null,
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginLeft: 8 } },
             ALLCLS.map((nm) => h('span', { key: nm, style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, color: '#4a5058' } },
               h('i', { style: { display: 'inline-block', width: 10, height: 10, borderRadius: 3, background: classColors[nm] || (courses.find((z) => z.className === nm) || {}).color || classColor(nm) } }), nm))),
@@ -4147,14 +4250,23 @@ window.__ModuleLoader__.load({
                 catch (e) { setMsg('发送失败：' + String((e && e.message) || e)); }
               } }, '发送微信测试'))),
           h('div', { style: { marginTop: 8, color: '#6b7280', fontSize: 12 } }, '说明：桌面通知只在 DSH 打开时生效（窗口最小化也可以），关掉 DSH 不会补发。'),
-          h('div', { style: { marginTop: 6, color: '#b4232c', fontSize: 12 } }, '微信公众号推送：当前版本未接入服务号后台（需要 AppID/AppSecret/模板 ID/用户 openid 及公网服务器），暂不可用，已自动退化为仅桌面提醒。'),
+          h('div', { style: { marginTop: 6, color: '#6b7280', fontSize: 12 } }, '微信推送：以上 Server酱 SendKey 是可用的（由 Server酱 转发到微信，需要先到 sct.ftqq.com 申请）；没填 SendKey 就只发桌面通知。'),
           edit ? h('div', { style: { marginTop: 8 } }, h('button', { onClick: clearAll }, '清空课表')) : null) : null,
         importRows ? h('div', { style: { border: '1px solid #e5e7eb', borderRadius: 10, padding: 12, marginBottom: 10 } },
           h('div', { style: { fontWeight: 600, marginBottom: 6 } }, '识别结果确认（可回到文本编辑后再导入）'),
           h('textarea', { value: importRows.map((r) => r.join('\t')).join('\n'), onChange: (e) => setImportRows(e.target.value.split(/\r?\n/).map((l) => l.split(/\t|,|;|，/).map((x) => x.trim()))), rows: 8, style: { width: '100%', fontSize: 12.5, lineHeight: 1.6, fontFamily: 'inherit', padding: 8, borderRadius: 8, border: '1px solid #d9dde3', boxSizing: 'border-box' } }),
-          h('div', { style: { fontSize: 12, color: '#6b7280', marginTop: 4 } }, '每行一节；表头行写“节次  周一  周二 …”，可在任意一行（不必第一行）。用 Tab 或逗号分隔，可直接改。'),
+          importPreview ? (importPreview.ok ? h('div', { style: { marginTop: 8, padding: '8px 10px', borderRadius: 8, background: importPreview.blocked ? '#FEF2F2' : '#F0F8F8', border: '1px solid ' + (importPreview.blocked ? '#FECACA' : '#B9DEDF'), fontSize: 12.5, lineHeight: 1.75, color: '#334155' } },
+            h('div', { style: { fontWeight: 600, color: importPreview.blocked ? '#b4232c' : '#0F5C65' } }, '识别预检'),
+            h('div', { style: { marginTop: 3 } }, importPreview.summary),
+            importPreview.warnings.length ? h('div', { style: { marginTop: 4, color: importPreview.blocked ? '#b4232c' : '#9a6700' } }, '需要确认：' + importPreview.warnings.join('；')) : null,
+            importPreview.blocked ? h('div', { style: { marginTop: 4, color: '#b4232c' } }, '先在上面的文本框里修正这些时间问题，再点“确认无误，覆盖当前课表”。') : null,
+            missingImportDays.length ? h('div', { style: { marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 } },
+              h('span', { style: { color: '#6b7280' } }, '缺星期列可补：'),
+              missingImportDays.map((w) => h('button', { key: w, type: 'button', onClick: () => addImportDay(w), style: { padding: '4px 8px', border: '1px solid #d9dde3', borderRadius: 7, background: '#fff', color: '#1f2329', cursor: 'pointer', fontSize: 12 } }, '＋周' + '一二三四五六日'[w - 1]))) : null
+          ) : h('div', { style: { marginTop: 8, color: '#b4232c', fontSize: 12.5 } }, importPreview.error || '预检未通过')) : null,
+          h('div', { style: { fontSize: 12, color: '#6b7280', marginTop: 4 } }, '推荐格式：表头写全有课的星期（含周日，不能漏）；第一列每行写「早读 07:10-07:40」「第1节 08:00-08:40」「晚自习 17:50-21:00」。每行一节，用 Tab 或逗号分隔，可直接改。系统会先统计上课日、上午/下午各几节、早读和晚自习；早读、晚自习不计入正课。'),
           h('div', { style: { marginTop: 8, display: 'flex', gap: 8 } },
-            h('button', { onClick: applyImport }, '覆盖当前课表'),
+            h('button', { disabled: !importPreview || !importPreview.ok || importPreview.blocked, onClick: applyImport }, '确认无误，覆盖当前课表'),
             h('button', { onClick: () => setImportRows(null) }, '取消'))) : null,
         h('div', { style: { overflowX: 'auto', background: '#f1f5f9', borderRadius: 12, padding: 6, border: '1px solid #1f2937', boxShadow: '0 4px 18px rgba(15,23,42,.06)' } },
           h('table', { style: { width: '100%', borderCollapse: 'separate', borderSpacing: '3px 3px', fontSize: 13, tableLayout: 'fixed' } },
@@ -6417,13 +6529,13 @@ window.__ModuleLoader__.load({
       const [subject, setSubject] = useState(p.subject || '数学');
       const [textbook, setTextbook] = useState(p.textbook || '');
       const [versions, setVersions] = useState(BUILTIN_VERSIONS);
-      const [note, setNote] = useState('先列出常用版本，正在核对教育部官网目录…');
+      const [note, setNote] = useState('常用教材版本（可下拉选择，也可手填版本名）。');
       const [busy, setBusy] = useState(false);
       const [school, setSchool] = useState(p.school || '');
       const [classDialog, setClassDialog] = useState(false);
 
       const loadVersions = useCallback(async (subj, gr) => {
-        setNote('正在核对教育部官网目录…');
+        setNote('正在读取教材版本…');
         try {
           const r = await actions.getRaw('textbooks?subject=' + encodeURIComponent(subj) + '&grade=' + encodeURIComponent(gr));
           if (r && r.ok && r.versions && r.versions.length) {
@@ -6847,25 +6959,81 @@ window.__ModuleLoader__.load({
       const latest = (info && info.latestVersion) || '';
       const url = (info && info.updateUrl) || 'https://github.com/Ch88A/hds-teacher-workbench/releases/latest';
       const checkedAt = info && info.checkedAt ? new Date(info.checkedAt).toLocaleString() : '';
+      const [job, setJob] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const reloadOnce = useRef(false);
+      /* 升级后台服务在换新版插件并刷新后台时会短暂离开：轮询失败继续等，不把本地进度清掉。 */
+      useEffect(() => {
+        let alive = true;
+        const tick = async () => {
+          try { const r = await getJSON('update/auto/status'); if (alive && r && r.ok) setJob(r); } catch (e) { /* 安装中后台短暂不可达，继续等 */ }
+        };
+        tick();
+        const t = setInterval(tick, 600);
+        return () => { alive = false; clearInterval(t); };
+      }, []);
+      const shownJob = job && (!job.latestVersion || job.latestVersion === latest) ? job : null;
+      const state = shownJob ? String(shownJob.state || 'idle') : 'idle';
+      const isActive = state === 'checking' || state === 'downloading' || state === 'installing';
+      const waitingRestart = state === 'restart-required';
+      const pct = shownJob && Number(shownJob.total) > 0 ? Math.max(0, Math.min(100, Math.round(Number(shownJob.downloaded || 0) / Number(shownJob.total) * 100))) : Math.max(0, Math.min(100, Number(shownJob && shownJob.percent) || 0));
+      const mb = shownJob && shownJob.downloaded != null ? (Number(shownJob.downloaded) / 1048576).toFixed(2) : '0.00';
+      const totalMb = shownJob && Number(shownJob.total) > 0 ? (Number(shownJob.total) / 1048576).toFixed(2) : '';
+      /* 自动安装成功、后台刷新后自动重载这一页；用 sessionStorage 防止新版本还没加载时循环刷新。 */
+      useEffect(() => {
+        if (!shownJob || shownJob.state !== 'done' || shownJob.latestVersion !== latest) return undefined;
+        const key = 'mywb.autoUpdate.reloaded.' + latest;
+        try { if (window.sessionStorage.getItem(key) === '1') return undefined; window.sessionStorage.setItem(key, '1'); } catch (e) { if (reloadOnce.current) return undefined; reloadOnce.current = true; }
+        const t = setTimeout(() => { try { window.location.reload(); } catch (e) { /* 忽略 */ } }, 1200);
+        return () => clearTimeout(t);
+      }, [job && job.state, job && job.latestVersion, latest]);
+      const startDownload = async () => {
+        if (busy || isActive) return;
+        setBusy(true);
+        try { const r = await postJSON('update/auto', {}); if (r && r.ok) setJob(r); }
+        catch (e) { setJob({ state: 'error', error: String((e && e.message) || e), message: '自动更新没有完成', latestVersion: latest }); }
+        finally { setBusy(false); }
+      };
+      const prog = h('div', { className: 'wb-update-progress', style: { marginTop: '14px', padding: '12px 14px', borderRadius: '12px', background: '#F0F8F8', border: '1px solid #B9DEDF' } },
+        h('div', { style: { fontSize: '13px', fontWeight: 600, color: '#0F5C65', marginBottom: '6px' } }, state === 'checking' ? '正在确认最新版本…' : (state === 'downloading' ? ('正在下载 v' + latest + ' · ' + pct + '%' + (shownJob && shownJob.route ? ' · ' + shownJob.route : '')) : (state === 'installing' ? ('正在安装 v' + latest + '…') : (state === 'done' ? '升级完成，正在刷新…' : (state === 'restart-required' ? '新版本已安装，等待重启' : '上次自动更新没有完成'))))),
+        state === 'downloading' ? h('div', { style: { height: '12px', borderRadius: '999px', background: '#D8ECEC', overflow: 'hidden', marginBottom: '6px' } },
+          h('div', { className: 'wb-update-progress-bar', style: { width: pct + '%', height: '100%', borderRadius: '999px', background: '#12808A', transition: 'width .2s ease' } })) : null,
+        state === 'downloading' ? h('div', { className: 'wb-note', style: { marginTop: 0 } }, mb + (totalMb ? ' / ' + totalMb : '') + ' MB' + (totalMb ? '' : '（下载中）')) : null,
+        state === 'installing' ? h('div', { className: 'wb-note', style: { marginTop: 0 } }, '安装包已下载并校验通过（' + (mb || '0.00') + ' MB），正在自动替换并加载新版。安装期间请不要关闭 DSH。') : null,
+        state === 'restart-required' ? h('div', null, h('div', { className: 'wb-note', style: { marginTop: 0 } }, shownJob.message || '请关闭并重新打开 DSH 后使用新版。'), h('div', { style: { fontSize: 12.5, color: '#475569', marginTop: '6px', lineHeight: 1.8 } }, '步骤：① 完全退出 DSH（可在任务栏通知区域也退出）；② 重新打开 DSH。只刷新本页不会生效。旧版已停用，数据仍在本机。')) : null,
+        state === 'error' ? h('div', { style: { fontSize: '12.5px', color: '#b4232c', lineHeight: 1.7 } },
+          String(shownJob.error || shownJob.message || '自动更新没有完成'),
+          h('div', { style: { marginTop: '6px' } }, h('a', { href: url, target: '_blank', rel: 'noreferrer', style: { color: '#12808A' } }, '手动打开更新页面下载安装包'))) : null,
+      );
       return h('div', { className: 'wb', style: { display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: '24px', boxSizing: 'border-box' } },
         h('div', { style: { maxWidth: '640px', width: '100%', background: '#fff', border: '1px solid #e7ebf0', borderRadius: '18px', padding: '28px 30px', boxShadow: '0 12px 38px rgba(15,23,42,.14)' } },
           h('div', { style: { fontSize: '34px', lineHeight: 1, marginBottom: '12px' } }, '🔄'),
           h('h1', { style: { margin: '0 0 8px', fontSize: '22px', color: '#1F3B57' } }, '需要更新教师工作台'),
           h('p', { style: { margin: '0 0 14px', fontSize: '14px', lineHeight: 1.8, color: '#475569' } }, '当前版本 v' + cur + ' 已过旧，最新版本是 v' + latest + '。请先更新，避免旧版的数据同步问题继续影响使用。'),
           h('div', { style: { background: '#F5F8FC', border: '1px solid #DDE7F0', borderRadius: '12px', padding: '12px 14px', fontSize: '12.5px', lineHeight: 1.9, color: '#334155' } },
-            h('div', null, '1. 打开下方更新页面，下载最新的 my-workbench-' + latest + '.tgz 安装包。'),
-            h('div', null, '2. 在 DSH 插件页用新包重新安装/更新，然后重新打开工作台。'),
+            h('div', null, '1. 点「下载最新版」，本页会直接下载 hds-teacher-workbench-' + latest + '.tgz 安装包并显示下载进度，不再跳转。'),
+            h('div', null, '2. 下载完成后会自动安装升级，DSH 会自动加载新版后台并刷新本页，无需手动重装。'),
             h('div', null, '3. 本机已有班级、成绩、错题库等本地数据不会因更新丢失。')),
           h('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '18px' } },
-            h('a', { href: url, target: '_blank', rel: 'noreferrer', className: 'wb-btn primary', style: { textDecoration: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' } }, '打开更新页面，下载新版'),
-            h('button', { type: 'button', className: 'wb-btn', disabled: checking, onClick: onRetry }, checking ? '正在重新检查…' : '重新检查更新')),
-          h('div', { className: 'wb-note', style: { marginTop: '14px' } }, '如果一直无法下载，请确认网络可访问 GitHub；当前版本已明确过旧，重新检查成功前需要先更新。'),
+            h('button', { type: 'button', className: 'wb-btn primary', disabled: busy || isActive || waitingRestart, onClick: startDownload }, waitingRestart ? '等待重启 DSH' : (busy || state === 'checking' ? '正在检查更新…' : (state === 'downloading' ? ('下载中 ' + pct + '%') : (state === 'installing' ? '正在安装…' : (state === 'done' ? '升级完成，正在刷新…' : '下载最新版'))))),
+            h('button', { type: 'button', className: 'wb-btn', disabled: checking || busy || isActive, onClick: onRetry }, checking ? '正在重新检查…' : '重新检查更新')),
+          state !== 'idle' && state !== 'done' && state !== 'restart-required' ? prog : (state === 'restart-required' ? prog : null),
+          h('div', { className: 'wb-note', style: { marginTop: '14px' } }, state === 'done' ? '升级完成，页面即将自动刷新。' : (waitingRestart ? '新版本已经装好：请完全退出 DSH（不是只刷新页面，也不是只关闭工作台），重新打开 DSH 后就会使用新版。' : '如果下载失败，请确认网络可访问 GitHub；当前版本已明确过旧，重新检查成功前需要先更新。')),
           checkedAt ? h('div', { className: 'wb-note', style: { marginTop: '6px' } }, '检查时间：' + checkedAt + ' · 当前 v' + cur + ' → 最新 v' + latest) : null));
     }
 
     function PanelApp() {
       const [data, setData] = useState(null);
-      const [view, setView] = useState({ name: 'home' });
+      const [view, setViewRaw] = useState({ name: 'home' });
+      /* 课程表有未保存草稿时，切页/回首页前先确认，避免编辑悄悄丢失。 */
+      const setView = (v) => {
+        try {
+          if (WB_TIMETABLE_DIRTY && view && view.name === 'course' && !(v && v.name === 'course')) {
+            if (!window.confirm('课程表有未保存的修改，离开后会丢失。仍要离开吗？')) return;
+          }
+        } catch (e) { /* 忽略 */ }
+        setViewRaw(v);
+      };
       const [homeVisit, setHomeVisit] = useState(0);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
