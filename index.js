@@ -71,9 +71,9 @@ const inject = ['tools', 'systemPrompt'];
 
 const PALETTE = ['#4C7DF0', '#12A594', '#E0733B', '#8B5CF6', '#D64557', '#2E9E5B', '#B58900', '#0E8FB8'];
 /** 后台版本号：前台据此判断是否需要重启 DSH */
-const HOST_VERSION = '1.9.21';
-const BUILD_TAG = 'student-overview-1';
-const STUDENT_API_VERSION = 3;
+const HOST_VERSION = '1.9.23';
+const BUILD_TAG = 'student-fields-1';
+const STUDENT_API_VERSION = 4;
 const UPDATE_REPO = 'Ch88A/hds-teacher-workbench';
 const UPDATE_TTL_MS = 6 * 60 * 60 * 1000;
 let PLUGIN_VERSION = '2.0.6';
@@ -1113,23 +1113,23 @@ function normalizeAvatar(v, subject) {
 }
 
 /* ---------------- 学生个人信息：字段白名单、校验与生命周期 ---------------- */
-const STUDENT_PROFILE_CORE_FIELDS = ['rollStatus', 'rollNo', 'idCard', 'gender', 'boarding', 'smallTable', 'address', 'guardian', 'guardianPhone', 'father', 'fatherPhone', 'mother', 'motherPhone', 'familySituation', 'cardHolder', 'bankCard'];
+const STUDENT_PROFILE_CORE_FIELDS = ['gender', 'idCard', 'leftBehind', 'rollStatus', 'rollNo', 'boarding', 'smallTable', 'address', 'familySituation', 'father', 'fatherPhone', 'fatherIdCard', 'mother', 'motherPhone', 'motherIdCard', 'guardian', 'guardianPhone', 'cardHolder', 'bankCard'];
 const STUDENT_SMALLTABLE_FIELDS = ['smallTableName', 'smallTableAddress', 'smallTableFloor'];
-const STUDENT_PROFILE_EXTRA_FIELDS = ['studentNo', 'birthDate', 'note'];
+const STUDENT_PROFILE_EXTRA_FIELDS = ['birthDate', 'note'];
 const STUDENT_PROFILE_FIELDS = STUDENT_PROFILE_CORE_FIELDS.concat(STUDENT_SMALLTABLE_FIELDS, STUDENT_PROFILE_EXTRA_FIELDS);
 const STUDENT_PHONE_FIELDS = ['guardianPhone', 'fatherPhone', 'motherPhone'];
 const STUDENT_PROFILE_LIMITS = {
-  rollStatus: 40, rollNo: 40, idCard: 18, gender: 8, boarding: 8, smallTable: 8, smallTableName: 60,
+  rollStatus: 40, rollNo: 40, idCard: 18, gender: 8, leftBehind: 8, boarding: 8, smallTable: 8, smallTableName: 60,
   smallTableAddress: 200, smallTableFloor: 40, address: 200, guardian: 40, guardianPhone: 40,
-  father: 40, fatherPhone: 40, mother: 40, motherPhone: 40, familySituation: 500, cardHolder: 50,
-  bankCard: 40, studentNo: 32, birthDate: 10, note: 500,
+  father: 40, fatherPhone: 40, fatherIdCard: 18, mother: 40, motherPhone: 40, motherIdCard: 18, familySituation: 500, cardHolder: 50,
+  bankCard: 40, birthDate: 10, note: 500,
 };
 const STUDENT_PROFILE_LABELS = {
-  rollStatus: '学籍', rollNo: '学籍号', idCard: '身份证号', gender: '性别', boarding: '是否住宿', smallTable: '是否住小饭桌',
+  rollStatus: '学籍', rollNo: '学籍号', idCard: '身份证号', gender: '性别', leftBehind: '是否留守儿童', boarding: '是否住宿', smallTable: '是否住小饭桌',
   smallTableName: '小饭桌名称', smallTableAddress: '小饭桌地址', smallTableFloor: '住宿楼层', address: '家庭地址',
-  guardian: '监护人', guardianPhone: '监护人手机号', father: '父亲', fatherPhone: '父亲电话', mother: '母亲',
-  motherPhone: '母亲电话', familySituation: '家庭情况', cardHolder: '持卡人', bankCard: '银行卡账号',
-  studentNo: '学号', birthDate: '出生日期', note: '备注',
+  guardian: '监护人', guardianPhone: '监护人手机号', father: '父亲', fatherPhone: '父亲电话', fatherIdCard: '父亲身份证号', mother: '母亲',
+  motherPhone: '母亲电话', motherIdCard: '母亲身份证号', familySituation: '家庭情况', cardHolder: '持卡人', bankCard: '银行卡账号',
+  birthDate: '出生日期', note: '备注',
 };
 function cleanStudentText(v, max, multiline) {
   let s = (typeof v === 'string' || typeof v === 'number') ? String(v) : '';
@@ -1172,6 +1172,7 @@ function cleanStoredStudentFields(p) {
     rollNo: cleanStudentText(src.rollNo, STUDENT_PROFILE_LIMITS.rollNo, false),
     idCard: normalizeStudentIdCard(src.idCard),
     gender,
+    leftBehind: yesNo(src.leftBehind),
     boarding: yesNo(src.boarding),
     smallTable,
     smallTableName: smallTable === '是' ? cleanStudentText(src.smallTableName, STUDENT_PROFILE_LIMITS.smallTableName, false) : '',
@@ -1182,17 +1183,18 @@ function cleanStoredStudentFields(p) {
     guardianPhone: cleanStudentText(src.guardianPhone != null ? src.guardianPhone : src.phone, STUDENT_PROFILE_LIMITS.guardianPhone, false),
     father: cleanStudentText(src.father, STUDENT_PROFILE_LIMITS.father, false),
     fatherPhone: cleanStudentText(src.fatherPhone, STUDENT_PROFILE_LIMITS.fatherPhone, false),
+    fatherIdCard: normalizeStudentIdCard(src.fatherIdCard),
     mother: cleanStudentText(src.mother, STUDENT_PROFILE_LIMITS.mother, false),
     motherPhone: cleanStudentText(src.motherPhone, STUDENT_PROFILE_LIMITS.motherPhone, false),
+    motherIdCard: normalizeStudentIdCard(src.motherIdCard),
     familySituation: cleanStudentText(src.familySituation, STUDENT_PROFILE_LIMITS.familySituation, true),
     cardHolder: cleanStudentText(src.cardHolder, STUDENT_PROFILE_LIMITS.cardHolder, false),
     bankCard: normalizeStudentBankCard(src.bankCard != null ? src.bankCard : src.bankCardNo),
-    studentNo: cleanStudentText(src.studentNo, STUDENT_PROFILE_LIMITS.studentNo, false),
     birthDate: validStudentBirthDate(bd) ? bd : '',
     note: cleanStudentText(src.note, STUDENT_PROFILE_LIMITS.note, true),
   };
 }
-/* 核心字段共 16 项；选择「住小饭桌」时再加上名称 / 地址 / 楼层 3 项。 */
+/* 核心字段共 19 项；选择「住小饭桌」时再加上名称 / 地址 / 楼层 3 项。 */
 function studentProfileProgress(p) {
   const x = p || {};
   const keys = STUDENT_PROFILE_CORE_FIELDS.concat(x.smallTable === '是' ? STUDENT_SMALLTABLE_FIELDS : []);
@@ -1210,12 +1212,12 @@ function buildStudentProfileFields(body, existing) {
   if (g && g !== '男' && g !== '女') return { ok: false, reason: '性别只能选「男」「女」或留空' };
   const out = { gender: g };
   const enumPick = (k) => cleanStudentText(pick(k), 8, false);
-  for (const k of ['boarding', 'smallTable']) {
+  for (const k of ['leftBehind', 'boarding', 'smallTable']) {
     const v = enumPick(k);
     if (v && v !== '是' && v !== '否') return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '只能选「是」「否」或留空' };
     out[k] = v;
   }
-  const textKeys = ['rollStatus', 'rollNo', 'guardian', 'father', 'mother', 'address', 'smallTableName', 'smallTableAddress', 'smallTableFloor', 'familySituation', 'cardHolder', 'studentNo', 'note'];
+  const textKeys = ['rollStatus', 'rollNo', 'guardian', 'father', 'mother', 'address', 'smallTableName', 'smallTableAddress', 'smallTableFloor', 'familySituation', 'cardHolder', 'note'];
   for (const k of textKeys) {
     const v = pick(k);
     if (v != null && typeof v !== 'string' && typeof v !== 'number') return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '格式不正确' };
@@ -1238,6 +1240,15 @@ function buildStudentProfileFields(body, existing) {
   const idCard = normalizeStudentIdCard(idText);
   if (idCard && !validStudentIdCard(idCard)) return { ok: false, reason: '身份证号格式或校验位不正确（应为 18 位居民身份证号）' };
   out.idCard = idCard;
+  for (const k of ['fatherIdCard', 'motherIdCard']) {
+    const pidRaw = pick(k);
+    if (pidRaw != null && typeof pidRaw !== 'string' && typeof pidRaw !== 'number') return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '格式不正确' };
+    const pidText = (pidRaw == null ? '' : String(pidRaw)).replace(/\s+/g, '');
+    if (pidText.length > 18) return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '不能多于 18 位（没有可填「无」）' };
+    const pid = normalizeStudentIdCard(pidText);
+    if (pid && pid !== '无' && !validStudentIdCard(pid)) return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '格式或校验位不正确（应为 18 位居民身份证号；没有可填「无」）' };
+    out[k] = pid;
+  }
   const bankRaw = pick('bankCard');
   if (bankRaw != null && typeof bankRaw !== 'string' && typeof bankRaw !== 'number') return { ok: false, reason: '银行卡账号格式不正确' };
   const bankText = bankRaw == null ? '' : String(bankRaw);
@@ -1308,13 +1319,17 @@ function studentProfileBrief(cls, name, p) {
   const yes = (v) => v === '是' ? '是' : v === '否' ? '否' : '未填写';
   const pair = (label, key) => x[key] ? (label + ' ' + x[key]) : '';
   const bits = [];
-  bits.push(pair('学籍', 'rollStatus')); bits.push(pair('学籍号', 'rollNo')); bits.push(pair('身份证号', 'idCard')); bits.push(pair('性别', 'gender'));
+  bits.push(pair('性别', 'gender')); bits.push(pair('出生日期', 'birthDate')); bits.push(pair('身份证号', 'idCard'));
+  bits.push('是否留守儿童 ' + yes(x.leftBehind));
+  bits.push(pair('学籍', 'rollStatus')); bits.push(pair('学籍号', 'rollNo'));
   bits.push('是否住宿 ' + yes(x.boarding));
   bits.push('是否住小饭桌 ' + yes(x.smallTable) + (x.smallTable === '是' ? '（' + [x.smallTableName, x.smallTableAddress, x.smallTableFloor].filter(Boolean).join('，') + '）' : ''));
-  bits.push(pair('家庭地址', 'address')); bits.push(pair('监护人', 'guardian')); bits.push(pair('监护人手机号', 'guardianPhone'));
-  bits.push(pair('父亲', 'father')); bits.push(pair('父亲电话', 'fatherPhone')); bits.push(pair('母亲', 'mother')); bits.push(pair('母亲电话', 'motherPhone'));
-  bits.push(pair('家庭情况', 'familySituation')); bits.push(pair('持卡人', 'cardHolder')); bits.push(pair('银行卡账号', 'bankCard'));
-  bits.push(pair('学号', 'studentNo')); bits.push(pair('出生日期', 'birthDate')); bits.push(x.note ? ('备注 ' + x.note.replace(/\n/g, ' / ')) : '');
+  bits.push(pair('家庭地址', 'address')); bits.push(pair('家庭情况', 'familySituation'));
+  bits.push(pair('父亲', 'father')); bits.push(pair('父亲电话', 'fatherPhone')); bits.push(pair('父亲身份证号', 'fatherIdCard'));
+  bits.push(pair('母亲', 'mother')); bits.push(pair('母亲电话', 'motherPhone')); bits.push(pair('母亲身份证号', 'motherIdCard'));
+  bits.push(pair('监护人', 'guardian')); bits.push(pair('监护人手机号', 'guardianPhone'));
+  bits.push(pair('持卡人', 'cardHolder')); bits.push(pair('银行卡账号', 'bankCard'));
+  bits.push(x.note ? ('备注 ' + x.note.replace(/\n/g, ' / ')) : '');
   const body = bits.filter(Boolean).join('；');
   return (cls.name + '｜' + name + '｜已填 ' + prog.filled + '/' + prog.total + ' 项' + (prog.complete ? '（资料齐全）' : '') + (body ? '\n' + body : '\n（还没有填写个人信息）'));
 }
@@ -2167,7 +2182,7 @@ function ocrTableRowsFromWords(ocr) {
   const leftEdge = hdr[0].w.x - 12;
   const gap = centers.length > 1 ? Math.abs(centers[1] - centers[0]) : 200;
   const hdrSet = new Set(hdr.map((z) => z.w));
-  const T_RE = /(\d{1,2})[:：](\d{2})\s*[~～—–—−\-一至到]\s*(\d{1,2})[:：](\d{2})/;
+  const T_RE = /(\d{1,2})\s*[:：]\s*(\d{2})\s*[~～—–—−一至到-]+\s*(\d{1,2})\s*[:：]\s*(\d{2})/;
   const left = W.filter((w0) => w0.x < leftEdge && w0.y > hy + 30 && w0.y < hy + 4096).sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2));
   let anchors = left.filter((w0) => T_RE.test(w0.t)).map((w0) => ({ line: w0, y: w0.y, yc: w0.y + w0.h / 2 }));
   anchors.sort((a, b) => a.y - b.y);
@@ -2180,7 +2195,8 @@ function ocrTableRowsFromWords(ocr) {
     let label = ''; const sm = specialRe.exec(tx); if (sm) label = sm[0].replace('早自习', '早读').replace('晚修', '晚自习');
     if (!label) { const nm = /(?:第)?([0-9一二三四五六七八九十]{1,3})节/.exec(tx); if (nm) { const nv = wbNumToken(nm[1]); if (nv) label = '第' + nv + '节'; } }
     const sec = /上午/.test(tx) ? '上午' : (/下午/.test(tx) ? '下午' : (/晚上|晚自习|晚修/.test(tx) ? '晚上' : ''));
-    const m = T_RE.exec(a.line.t); const tm = m ? ((m[1].length < 2 ? '0' + m[1] : m[1]) + ':' + m[2] + '~' + (m[3].length < 2 ? '0' + m[3] : m[3]) + ':' + m[4]) : a.line.t;
+    const m = T_RE.exec(a.line.t); let tm = a.line.t;
+    if (m) { let st0 = Number(m[1]) * 60 + Number(m[2]); let en0 = Number(m[3]) * 60 + Number(m[4]); if (en0 < st0 && st0 - en0 <= 240) { const sw0 = st0; st0 = en0; en0 = sw0; } tm = String(Math.floor(st0 / 60)).padStart(2, '0') + ':' + String(st0 % 60).padStart(2, '0') + '~' + String(Math.floor(en0 / 60)).padStart(2, '0') + ':' + String(en0 % 60).padStart(2, '0'); }
     return [sec, label, tm].filter(Boolean).join(' ');
   };
   const rows = [['节次/时间'].concat(hdr.map((z) => '周' + '一二三四五六日'[z.wd - 1]))];
@@ -2644,6 +2660,30 @@ const STUDENT_OVERVIEW_COLUMNS = [
     "width": 12
   },
   {
+    "key": "gender",
+    "label": "性别",
+    "group": "基本信息",
+    "width": 8
+  },
+  {
+    "key": "birthDate",
+    "label": "出生日期",
+    "group": "基本信息",
+    "width": 13
+  },
+  {
+    "key": "idCard",
+    "label": "身份证号",
+    "group": "基本信息",
+    "width": 23
+  },
+  {
+    "key": "leftBehind",
+    "label": "是否留守儿童",
+    "group": "基本信息",
+    "width": 15
+  },
+  {
     "key": "rollStatus",
     "label": "学籍",
     "group": "学籍信息",
@@ -2654,30 +2694,6 @@ const STUDENT_OVERVIEW_COLUMNS = [
     "label": "学籍号",
     "group": "学籍信息",
     "width": 22
-  },
-  {
-    "key": "studentNo",
-    "label": "学号",
-    "group": "学籍信息",
-    "width": 9
-  },
-  {
-    "key": "gender",
-    "label": "性别",
-    "group": "学籍信息",
-    "width": 8
-  },
-  {
-    "key": "birthDate",
-    "label": "出生日期",
-    "group": "学籍信息",
-    "width": 13
-  },
-  {
-    "key": "idCard",
-    "label": "身份证号",
-    "group": "学籍信息",
-    "width": 23
   },
   {
     "key": "boarding",
@@ -2718,16 +2734,11 @@ const STUDENT_OVERVIEW_COLUMNS = [
     "wide": true
   },
   {
-    "key": "guardian",
-    "label": "监护人",
+    "key": "familySituation",
+    "label": "家庭情况",
     "group": "家庭与监护",
-    "width": 11
-  },
-  {
-    "key": "guardianPhone",
-    "label": "监护人手机号",
-    "group": "家庭与监护",
-    "width": 16
+    "width": 24,
+    "wide": true
   },
   {
     "key": "father",
@@ -2742,6 +2753,12 @@ const STUDENT_OVERVIEW_COLUMNS = [
     "width": 16
   },
   {
+    "key": "fatherIdCard",
+    "label": "父亲身份证号",
+    "group": "家庭与监护",
+    "width": 23
+  },
+  {
     "key": "mother",
     "label": "母亲",
     "group": "家庭与监护",
@@ -2754,11 +2771,22 @@ const STUDENT_OVERVIEW_COLUMNS = [
     "width": 16
   },
   {
-    "key": "familySituation",
-    "label": "家庭情况",
+    "key": "motherIdCard",
+    "label": "母亲身份证号",
     "group": "家庭与监护",
-    "width": 24,
-    "wide": true
+    "width": 23
+  },
+  {
+    "key": "guardian",
+    "label": "监护人",
+    "group": "家庭与监护",
+    "width": 11
+  },
+  {
+    "key": "guardianPhone",
+    "label": "监护人手机号",
+    "group": "家庭与监护",
+    "width": 18
   },
   {
     "key": "cardHolder",
@@ -2788,7 +2816,7 @@ const STUDENT_OVERVIEW_COLUMNS = [
 ];
 
 /* 学生信息总览 Excel 生成器：openpyxl，标题/分组表头/筛选/冻结窗格/下拉选项，输出后可用 WPS 直接编辑 */
-const STUDENT_OVERVIEW_PY = "import sys, json, math\nfrom openpyxl import Workbook\nfrom openpyxl.styles import Font, Alignment, PatternFill, Border, Side\nfrom openpyxl.utils import get_column_letter\nfrom openpyxl.worksheet.datavalidation import DataValidation\n\nspec = json.load(open(sys.argv[1], encoding='utf-8'))\nout = sys.argv[2]\ncols = spec['columns']\nrows = spec['rows']\nncol = len(cols)\nlast = 4 + len(rows)\nwb = Workbook()\nws = wb.active\nws.title = spec.get('sheet', '学生信息总览')[:31]\nFONT_CN = '微软雅黑'\nthin = Side(style='thin', color='D6E4E6')\nborder = Border(left=thin, right=thin, top=thin, bottom=thin)\n\ndef disp_len(s):\n    return sum(2 if ord(ch) > 127 else 1 for ch in str(s or ''))\n\n# 标题\nws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncol)\nc = ws.cell(row=1, column=1, value=spec['title'])\nc.font = Font(name=FONT_CN, size=18, bold=True, color='FFFFFF')\nc.fill = PatternFill('solid', fgColor='0E6E76')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[1].height = 36\nws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=ncol)\nc = ws.cell(row=2, column=1, value=spec['subtitle'])\nc.font = Font(name=FONT_CN, size=10, color='44666B')\nc.fill = PatternFill('solid', fgColor='EDF7F6')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[2].height = 22\n\n# 分组表头\ncolors = {'学生':'D8ECEA','学籍信息':'DBE9F8','住宿情况':'FBEFD9','家庭与监护':'E0F2E8','银行卡':'EEE7FA','其他':'EEF1F4','填写情况':'FDE8E1'}\ng0 = 1\nwhile g0 <= ncol:\n    g1 = g0\n    while g1 + 1 <= ncol and cols[g1]['group'] == cols[g0 - 1]['group']:\n        g1 += 1\n    ws.merge_cells(start_row=3, start_column=g0, end_row=3, end_column=g1)\n    c = ws.cell(row=3, column=g0, value=cols[g0 - 1]['group'])\n    c.font = Font(name=FONT_CN, size=10, bold=True, color='234D53')\n    c.fill = PatternFill('solid', fgColor=colors.get(cols[g0 - 1]['group'], 'E7F4F3'))\n    c.alignment = Alignment(horizontal='center', vertical='center')\n    for cc in range(g0, g1 + 1):\n        ws.cell(row=3, column=cc).border = border\n    g0 = g1 + 1\nws.row_dimensions[3].height = 22\n\n# 列标题\nfor j, col in enumerate(cols, 1):\n    c = ws.cell(row=4, column=j, value=col['label'])\n    c.font = Font(name=FONT_CN, size=10, bold=True, color='1B4B50')\n    c.fill = PatternFill('solid', fgColor='F4FAF9')\n    c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)\n    c.border = border\n    ws.column_dimensions[get_column_letter(j)].width = col.get('width', 12)\nws.row_dimensions[4].height = 28\n\nfor i, row in enumerate(rows):\n    r = 5 + i\n    fill = PatternFill('solid', fgColor=('F8FBFB' if i % 2 == 0 else 'FFFFFF'))\n    lines_needed = 1\n    for j, val in enumerate(row, 1):\n        c = ws.cell(row=r, column=j, value=val)\n        c.font = Font(name=FONT_CN, size=10, color='22353A')\n        c.fill = fill\n        c.border = border\n        c.number_format = '@'\n        wide = bool(cols[j - 1].get('wide'))\n        c.alignment = Alignment(horizontal=('left' if wide else 'center'), vertical='center', wrap_text=wide)\n        if wide and val:\n            w = max(4, cols[j - 1].get('width', 12))\n            n = sum(max(1, math.ceil(disp_len(part) / w)) for part in str(val).splitlines() or [''])\n            lines_needed = max(lines_needed, n)\n    ws.row_dimensions[r].height = max(22, lines_needed * 14 + 8)\n    if str(row[-1]) == '资料齐全':\n        ws.cell(row=r, column=ncol).font = Font(name=FONT_CN, size=10, color='0B725D', bold=True)\n    elif str(row[-1]) == '待填写':\n        ws.cell(row=r, column=ncol).font = Font(name=FONT_CN, size=10, color='A66A2C')\n\n# 筛选 & 冻结（序号、姓名两列及前四行表头始终可见）\nws.auto_filter.ref = f'A4:{get_column_letter(ncol)}{last}'\nws.freeze_panes = 'C5'\n\n# 下拉选项（在 Excel / WPS 里可直接选择）\nkey_to_letter = {col['key']: get_column_letter(j) for j, col in enumerate(cols, 1)}\nfor key, formula in [('gender', '\"男,女\"'), ('boarding', '\"是,否\"'), ('smallTable', '\"是,否\"')]:\n    if key in key_to_letter and rows:\n        dv = DataValidation(type='list', formula1=formula, allow_blank=True)\n        dv.error = '请选择下拉选项'\n        dv.errorTitle = '输入有误'\n        ws.add_data_validation(dv)\n        dv.add(f'{key_to_letter[key]}5:{key_to_letter[key]}{last}')\n\n# 页脚说明\nfooter = last + 2\nws.merge_cells(start_row=footer, start_column=1, end_row=footer, end_column=ncol)\nc = ws.cell(row=footer, column=1, value='说明：本表由 HDS 教师工作台导出，可直接在 WPS 表格中编辑；修改本表只保存在此文件，不会自动回写工作台。')\nc.font = Font(name=FONT_CN, size=9, color='7A8C91')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[footer].height = 20\nws.sheet_view.showGridLines = False\nws.page_setup.orientation = 'landscape'\nws.sheet_properties.pageSetUpPr.fitToPage = True\nws.page_setup.fitToWidth = 1\nws.page_setup.fitToHeight = 0\nws.print_title_rows = '1:4'\nwb.save(out)\nprint(len(rows))\n";
+const STUDENT_OVERVIEW_PY = "import sys, json, math\nfrom openpyxl import Workbook\nfrom openpyxl.styles import Font, Alignment, PatternFill, Border, Side\nfrom openpyxl.utils import get_column_letter\nfrom openpyxl.worksheet.datavalidation import DataValidation\n\nspec = json.load(open(sys.argv[1], encoding='utf-8'))\nout = sys.argv[2]\ncols = spec['columns']\nrows = spec['rows']\nncol = len(cols)\nlast = 4 + len(rows)\nwb = Workbook()\nws = wb.active\nws.title = spec.get('sheet', '学生信息总览')[:31]\nFONT_CN = '微软雅黑'\nthin = Side(style='thin', color='D6E4E6')\nborder = Border(left=thin, right=thin, top=thin, bottom=thin)\n\ndef disp_len(s):\n    return sum(2 if ord(ch) > 127 else 1 for ch in str(s or ''))\n\n# 标题\nws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncol)\nc = ws.cell(row=1, column=1, value=spec['title'])\nc.font = Font(name=FONT_CN, size=18, bold=True, color='FFFFFF')\nc.fill = PatternFill('solid', fgColor='0E6E76')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[1].height = 36\nws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=ncol)\nc = ws.cell(row=2, column=1, value=spec['subtitle'])\nc.font = Font(name=FONT_CN, size=10, color='44666B')\nc.fill = PatternFill('solid', fgColor='EDF7F6')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[2].height = 22\n\n# 分组表头\ncolors = {'学生':'D8ECEA','基本信息':'D3EFE8','学籍信息':'DBE9F8','住宿情况':'FBEFD9','家庭与监护':'E0F2E8','银行卡':'EEE7FA','其他':'EEF1F4','填写情况':'FDE8E1'}\ng0 = 1\nwhile g0 <= ncol:\n    g1 = g0\n    while g1 + 1 <= ncol and cols[g1]['group'] == cols[g0 - 1]['group']:\n        g1 += 1\n    ws.merge_cells(start_row=3, start_column=g0, end_row=3, end_column=g1)\n    c = ws.cell(row=3, column=g0, value=cols[g0 - 1]['group'])\n    c.font = Font(name=FONT_CN, size=10, bold=True, color='234D53')\n    c.fill = PatternFill('solid', fgColor=colors.get(cols[g0 - 1]['group'], 'E7F4F3'))\n    c.alignment = Alignment(horizontal='center', vertical='center')\n    for cc in range(g0, g1 + 1):\n        ws.cell(row=3, column=cc).border = border\n    g0 = g1 + 1\nws.row_dimensions[3].height = 22\n\n# 列标题\nfor j, col in enumerate(cols, 1):\n    c = ws.cell(row=4, column=j, value=col['label'])\n    c.font = Font(name=FONT_CN, size=10, bold=True, color='1B4B50')\n    c.fill = PatternFill('solid', fgColor='F4FAF9')\n    c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)\n    c.border = border\n    ws.column_dimensions[get_column_letter(j)].width = col.get('width', 12)\nws.row_dimensions[4].height = 28\n\nfor i, row in enumerate(rows):\n    r = 5 + i\n    fill = PatternFill('solid', fgColor=('F8FBFB' if i % 2 == 0 else 'FFFFFF'))\n    lines_needed = 1\n    for j, val in enumerate(row, 1):\n        c = ws.cell(row=r, column=j, value=val)\n        c.font = Font(name=FONT_CN, size=10, color='22353A')\n        c.fill = fill\n        c.border = border\n        c.number_format = '@'\n        wide = bool(cols[j - 1].get('wide'))\n        c.alignment = Alignment(horizontal=('left' if wide else 'center'), vertical='center', wrap_text=wide)\n        if wide and val:\n            w = max(4, cols[j - 1].get('width', 12))\n            n = sum(max(1, math.ceil(disp_len(part) / w)) for part in str(val).splitlines() or [''])\n            lines_needed = max(lines_needed, n)\n    ws.row_dimensions[r].height = max(22, lines_needed * 14 + 8)\n    if str(row[-1]) == '资料齐全':\n        ws.cell(row=r, column=ncol).font = Font(name=FONT_CN, size=10, color='0B725D', bold=True)\n    elif str(row[-1]) == '待填写':\n        ws.cell(row=r, column=ncol).font = Font(name=FONT_CN, size=10, color='A66A2C')\n\n# 筛选 & 冻结（序号、姓名两列及前四行表头始终可见）\nws.auto_filter.ref = f'A4:{get_column_letter(ncol)}{last}'\nws.freeze_panes = 'C5'\n\n# 下拉选项（在 Excel / WPS 里可直接选择）\nkey_to_letter = {col['key']: get_column_letter(j) for j, col in enumerate(cols, 1)}\nfor key, formula in [('gender', '\"男,女\"'), ('leftBehind', '\"是,否\"'), ('boarding', '\"是,否\"'), ('smallTable', '\"是,否\"')]:\n    if key in key_to_letter and rows:\n        dv = DataValidation(type='list', formula1=formula, allow_blank=True)\n        dv.error = '请选择下拉选项'\n        dv.errorTitle = '输入有误'\n        ws.add_data_validation(dv)\n        dv.add(f'{key_to_letter[key]}5:{key_to_letter[key]}{last}')\n\n# 页脚说明\nfooter = last + 2\nws.merge_cells(start_row=footer, start_column=1, end_row=footer, end_column=ncol)\nc = ws.cell(row=footer, column=1, value='说明：本表由 HDS 教师工作台导出，可直接在 WPS 表格中编辑；修改本表只保存在此文件，不会自动回写工作台。')\nc.font = Font(name=FONT_CN, size=9, color='7A8C91')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[footer].height = 20\nws.sheet_view.showGridLines = False\nws.page_setup.orientation = 'landscape'\nws.sheet_properties.pageSetUpPr.fitToPage = True\nws.page_setup.fitToWidth = 1\nws.page_setup.fitToHeight = 0\nws.print_title_rows = '1:4'\nwb.save(out)\nprint(len(rows))\n";
 
 /** 读诊断 xlsx 的「诊断总表」前 80 行 */
 function readDiagnosisTable(xlsxPath, workDir) {
@@ -7968,7 +7996,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
 
     toolsSvc.register({
       name: 'wb_student_get',
-      description: 'HDS教师工作台·查学生个人信息：给 className 列该班每个学生的填写情况（已填/齐全/待填写）；再给 studentName 返回该生完整档案：学籍、学籍号、身份证号、性别、是否住宿、是否住小饭桌（名称/地址/楼层）、家庭地址、监护人、监护人手机号、父亲、父亲电话、母亲、母亲电话、家庭情况、持卡人、银行卡账号、学号、出生日期、备注。不给 className 列出各班已建档人数。',
+      description: 'HDS教师工作台·查学生个人信息：给 className 列该班每个学生的填写情况（已填/齐全/待填写）；再给 studentName 返回该生完整档案：性别、出生日期、身份证号、是否留守儿童、学籍、学籍号、是否住宿、是否住小饭桌（名称/地址/楼层）、家庭地址、家庭情况、父亲、父亲电话、父亲身份证号、母亲、母亲电话、母亲身份证号、监护人、监护人手机号、持卡人、银行卡账号、备注。不给 className 列出各班已建档人数。',
       parameters: {
         type: 'object',
         properties: {
@@ -8011,7 +8039,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
 
     toolsSvc.register({
       name: 'wb_student_save',
-      description: 'HDS教师工作台·记学生个人信息：className、studentName 必填。字段：学籍 rollStatus、学籍号 rollNo、身份证号 idCard、性别 gender（男/女）、是否住宿 boarding（是/否）、是否住小饭桌 smallTable（是/否）、小饭桌名称 smallTableName、地址 smallTableAddress、住宿楼层 smallTableFloor、家庭地址 address、监护人 guardian、监护人手机号 guardianPhone、父亲 father、父亲电话 fatherPhone、母亲 mother、母亲电话 motherPhone、家庭情况 familySituation、持卡人 cardHolder、银行卡账号 bankCard、学号 studentNo、出生日期 birthDate（YYYY-MM-DD）、备注 note。只改传入的字段，空字符串清空；全部清空会移除资料。选 smallTable=是 时须带三项小饭桌信息。',
+      description: 'HDS教师工作台·记学生个人信息：className、studentName 必填。字段：性别 gender（男/女）、出生日期 birthDate（YYYY-MM-DD）、身份证号 idCard、是否留守儿童 leftBehind（是/否）、学籍 rollStatus、学籍号 rollNo、是否住宿 boarding（是/否）、是否住小饭桌 smallTable（是/否）、小饭桌名称 smallTableName、地址 smallTableAddress、住宿楼层 smallTableFloor、家庭地址 address、家庭情况 familySituation、父亲 father、父亲电话 fatherPhone、父亲身份证号 fatherIdCard、母亲 mother、母亲电话 motherPhone、母亲身份证号 motherIdCard、监护人 guardian、监护人手机号 guardianPhone、持卡人 cardHolder、银行卡账号 bankCard、备注 note。只改传入的字段，空字符串清空；父亲/母亲身份证号没有可填「无」；全部清空会移除资料。选 smallTable=是 时须带三项小饭桌信息。',
       parameters: {
         type: 'object',
         properties: {
@@ -8021,6 +8049,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           rollNo: { type: 'string', description: '学籍号' },
           idCard: { type: 'string', description: '18 位居民身份证号（校验位合法）；可留空' },
           gender: { type: 'string', description: '男、女或留空' },
+          leftBehind: { type: 'string', description: '是否留守儿童：是、否或留空' },
           boarding: { type: 'string', description: '是否住宿：是、否或留空' },
           smallTable: { type: 'string', description: '是否住小饭桌：是、否或留空' },
           smallTableName: { type: 'string', description: '小饭桌名称（smallTable=是 时必填）' },
@@ -8032,12 +8061,13 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           phone: { type: 'string', description: '旧字段别名，等同 guardianPhone' },
           father: { type: 'string', description: '父亲姓名' },
           fatherPhone: { type: 'string', description: '父亲电话' },
+          fatherIdCard: { type: 'string', description: '父亲身份证号（18 位；没有可填「无」）' },
           mother: { type: 'string', description: '母亲姓名' },
           motherPhone: { type: 'string', description: '母亲电话' },
+          motherIdCard: { type: 'string', description: '母亲身份证号（18 位；没有可填「无」）' },
           familySituation: { type: 'string', description: '家庭情况' },
           cardHolder: { type: 'string', description: '持卡人' },
           bankCard: { type: 'string', description: '银行卡账号（12-19 位数字）' },
-          studentNo: { type: 'string', description: '学号（旧版扩展字段，可选）' },
           birthDate: { type: 'string', description: '出生日期 YYYY-MM-DD，可选' },
           note: { type: 'string', description: '备注（旧版扩展字段，可选）' },
         },
