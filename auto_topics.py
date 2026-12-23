@@ -59,6 +59,10 @@ def main():
         items.append({'no': no, 'full': it.get('full'), 'type': typ, 'topic': topic})
     out = {'exam': {'name': (scores.get('exam') or {}).get('name') or ''}, 'items': items}
     json.dump(out, open(out_f, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    try:
+        json.dump(text, open(os.path.join(os.path.dirname(os.path.abspath(out_f)), 'ocr-text.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    except Exception:
+        pass
     print('auto topics', len(items))
 
 if __name__ == '__main__':

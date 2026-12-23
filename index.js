@@ -71,11 +71,12 @@ const inject = ['tools', 'systemPrompt'];
 
 const PALETTE = ['#4C7DF0', '#12A594', '#E0733B', '#8B5CF6', '#D64557', '#2E9E5B', '#B58900', '#0E8FB8'];
 /** 后台版本号：前台据此判断是否需要重启 DSH */
-const HOST_VERSION = '1.9.16';
-const BUILD_TAG = 'update-gate-1';
+const HOST_VERSION = '1.9.21';
+const BUILD_TAG = 'student-overview-1';
+const STUDENT_API_VERSION = 3;
 const UPDATE_REPO = 'Ch88A/hds-teacher-workbench';
 const UPDATE_TTL_MS = 6 * 60 * 60 * 1000;
-let PLUGIN_VERSION = '2.0.4';
+let PLUGIN_VERSION = '2.0.6';
 try { PLUGIN_VERSION = String(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || PLUGIN_VERSION); } catch { /* 保留内置版本号 */ }
 function wbVersionParts(v) {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(String(v || '').trim());
@@ -133,9 +134,12 @@ function saveRec(data, cls, examName, dir, dirName, files, steps, status) {
 function summarizePracticeOut(out) {
   try {
     const t = String(out || '');
-    const m = t.match(/第[^\s:：]+题缺(?:原题裁图|变式)/g) || [];
-    const uniq = Array.from(new Set(m.map((x) => x.replace(/缺原题裁图$/, '').replace(/缺变式$/, ''))));
-    if (uniq.length) return '缺变式（或原题裁图）：' + uniq.join('、');
+    const morig = t.match(/第[^\s:：]+题缺原题裁图/g) || [];
+    const mvar = t.match(/第[^\s:：]+题缺变式/g) || [];
+    const uniqO = Array.from(new Set(morig.map((x) => x.replace(/缺原题裁图$/, ''))));
+    const uniqV = Array.from(new Set(mvar.map((x) => x.replace(/缺变式$/, ''))));
+    if (uniqO.length) return '原题裁图未生成：' + uniqO.join('、') + '（可点“重新生成补弱练习”自动重裁）';
+    if (uniqV.length) return '还缺变式：' + uniqV.join('、');
     return t.replace(/\s+/g, ' ').trim().slice(0, 220);
   } catch { return ''; }
 }
@@ -287,6 +291,147 @@ function cleanupVariantParts(dir) {
   try { for (const f of readdirSync(dir)) if (/^variants-(part|retry)-.*\.json$/.test(f)) { try { rmSync(join(dir, f), { force: true }); } catch { /* 忽略 */ } } } catch { /* 忽略 */ }
 }
 
+/* ---------------- 直接模型快速出同构变式（比完整 Agent 会话快得多；失败自动回退旧会话流程） ---------------- */
+function wbVariantDirectRoute(ctx) {
+  try {
+    const llm = svcOf(ctx, 'llm'); if (!llm || typeof llm.stream !== 'function') return null;
+    let sel = null; try { sel = svcOf(ctx, 'agentDefaultModel')?.currentSelection?.(); } catch { sel = null; }
+    if (!sel || !sel.provider || !sel.model) return null;
+    return { llm, provider: String(sel.provider), model: String(sel.model), reasoningEffort: sel.reasoningEffort || '' };
+  } catch { return null; }
+}
+function wbVariantImagesForUnits(dir, units) {
+  const out = [];
+  for (const u of units) {
+    const r = [];
+    const cp = join(dir, 'crops', 'q' + u.no + '.png');
+    if (existsSync(cp)) r.push(cp);
+    else if (u.subs.length > 1) { for (const n of u.subs) { const q = join(dir, 'crops', 'q' + n + '.png'); if (existsSync(q)) r.push(q); } }
+    for (const p of r) out.push({ no: String(u.no), path: p });
+  }
+  return out;
+}
+function wbVariantDirectPrompt(dir, examName, className, units, imgs) {
+  const ocr = (function () { try { return JSON.parse(readFileSync(join(dir, 'ocr-text.json'), 'utf8')); } catch { return {}; } })();
+  const lostCount = {};
+  for (const st of ((missingVariantUnits(dir).dg || {}).students || [])) for (const L of (st.lost_items || [])) { if (Number(L.lost || 0) > 0) { const k = String(L.no); lostCount[k] = (lostCount[k] || 0) + 1; } }
+  const unitsTxt = [];
+  for (const u of units) {
+    const subTxt = u.subs.length > 1 ? ('（合并计分块：必须分别给出题号 ' + u.subs.join('、') + ' 各 1 道变式）') : '';
+    const im = imgs.map((x, i) => x.no === String(u.no) ? ('图' + (i + 1)) : '').filter(Boolean).join('、');
+    const ot = String(ocr[u.no] || '').replace(/\s+/g, ' ').slice(0, 650);
+    unitsTxt.push('【第' + u.no + '题】' + (u.type || '') + '｜' + (u.full || 0) + '分｜考点：' + (u.topic || '') + '｜失分人数 ' + (lostCount[u.no] || 0) + subTxt + (im ? '｜参考原图：' + im : '') + '\nOCR文字：' + (ot || '（无OCR文字，请直接看随附原题图）'));
+  }
+  const fmt = '{"exam":"' + String(examName || '').replace(/"/g, '\\"') + '","items":{"1":[{"type":"选择","full":4,"level":"A","for_question":"1","topic":"…","stem":"完整变式题干…","options":[{"key":"A","text":"…"},{"key":"B","text":"…"},{"key":"C","text":"…"},{"key":"D","text":"…"}],"answer":"A","analysis":"逐步解析…"}],"11":[{"type":"填空","full":5,"level":"B","for_question":"11","topic":"…","stem":"…","options":[],"answer":"…","analysis":"…"}]}}';
+  const lines = [
+    '你是严谨的初中数学命题老师。请为以下每个失分题号各出 1 道同构变式。只输出一个合法 JSON 对象：不要 Markdown 代码围栏，不要解释，不要聊天。',
+    '【考试】' + (examName || '本次考试') + '　【班级】' + className,
+    imgs.length ? ('【随附原题裁图】共 ' + imgs.length + ' 张，按顺序：' + imgs.map((x, i) => '图' + (i + 1) + '=第' + x.no + '题').join('；') + '。请逐张读图，题干/图形以原图为准。') : '【注意】本次没有随附裁图，只能依据 OCR 文字；若信息不足不要凭空编造。',
+    '【你负责覆盖的题号】' + Array.from(new Set(units.flatMap((u) => u.subs))).join('、'),
+    ...unitsTxt,
+    '【输出 JSON 格式】' + fmt,
+    '【硬性要求】',
+    '1. items 的键只放你负责的题号；每道题必须是数组且至少 1 个对象，不能漏题（合并题块的每个小题号都要有）。',
+    '2. 同题型、同考点、同结构、同分值，只换数据或设问，不抄原题；数字好算，答案必须唯一且可验证。',
+    '3. 选择题 options 必须恰好 A、B、C、D 四个对象；填空题 options 写 []；解答题 options 写 []。',
+    '4. 每个对象都要有 type/full/topic/stem/options/answer/analysis；answer 不能写略，analysis 要有实质步骤且自己算一遍验算。',
+    '5. 若原题含图，要把变式所需的图形关系在题干或用文字条件写完整，不能写“如图”依赖原图；题目需自洽。',
+    '6. 解析用中文、简洁但完整。现在直接输出 JSON。'
+  ];
+  return lines.join('\n');
+}
+function wbExtractVariantJson(text) {
+  let t = String(text || '').trim().replace(/^\uFEFF/, '');
+  t = t.replace(/^```[a-zA-Z0-9_-]*\s*/, '').replace(/\s*```\s*$/, '').trim();
+  const tries = [t];
+  const a = t.indexOf('{'); const b = t.lastIndexOf('}');
+  if (a >= 0 && b > a) tries.push(t.slice(a, b + 1));
+  for (const s0 of tries) {
+    for (const s1 of [s0, s0.replace(/,\s*([}\]])/g, '$1')]) {
+      try { const j = JSON.parse(s1); if (j && typeof j === 'object') return j; } catch { /* 继续 */ }
+    }
+  }
+  return null;
+}
+function wbVariantItemValid(v, u, n) {
+  try {
+    if (!v || typeof v !== 'object') return false;
+    const st = String(v.stem || '').trim(); const ans = String(v.answer || '').trim(); const ana = String(v.analysis || '').trim();
+    if (st.length < 8 || !ans || ans.length > 300 || /^(略|见解析|见答案|无|不会)$/.test(ans)) return false;
+    if (ana.length < 8 || /^(略|见解析|见答案)$/.test(ana)) return false;
+    const typ = String(v.type || u.type || '');
+    if (/选择/.test(typ)) {
+      const op = Array.isArray(v.options) ? v.options : [];
+      if (op.length < 4) return false;
+      if (!op.every((o) => o && String(o.key || '').trim() && String(o.text || '').trim())) return false;
+      if (!/[A-Da-d]/.test(ans)) return false;
+    }
+    if (Number(v.full) && Number(u.full) && Number(v.full) !== Number(u.full) && !String(u.no).includes('-')) return false;
+    return true;
+  } catch { return false; }
+}
+function wbFilterVariantItems(obj, units) {
+  const src = (obj && obj.items && typeof obj.items === 'object') ? obj.items : {};
+  const out = {}; const missing = []; const invalid = [];
+  for (const u of units) for (const n0 of u.subs) {
+    const arr = Array.isArray(src[n0]) ? src[n0] : [];
+    const good = [];
+    for (let v of arr) {
+      if (!v || typeof v !== 'object') continue;
+      v = { ...v, type: v.type || u.type || '', full: v.full || u.full || 0, for_question: v.for_question || n0, topic: v.topic || u.topic || '' };
+      if (wbVariantItemValid(v, u, n0)) good.push(v); else invalid.push(String(n0));
+    }
+    if (good.length) out[n0] = good.slice(0, 2); else missing.push(String(n0));
+  }
+  return { items: out, missing, invalid };
+}
+async function wbStreamVariantText(ctx, route, content, timeoutMs) {
+  const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), timeoutMs);
+  let text = ''; let finish = null;
+  try {
+    const reqObj = { provider: route.provider, model: route.model, messages: [{ role: 'user', content }], maxTokens: 16000, signal: ac.signal };
+    if (route.reasoningEffort) reqObj.reasoningEffort = route.reasoningEffort;
+    for await (const ch of route.llm.stream(reqObj)) {
+      if (!ch) continue;
+      if (ch.type === 'text-delta') text += ch.text || '';
+      else if (ch.type === 'block-end' && ch.block && ch.block.type === 'text' && !text) text += ch.block.text || '';
+      else if (ch.type === 'finish') finish = ch.reason;
+    }
+  } catch (e) { return { ok: false, reason: '模型连接失败：' + String((e && e.message) || e).slice(0, 140) }; }
+  finally { clearTimeout(tm); }
+  if (ac.signal.aborted) return { ok: false, reason: '直接生成超时（' + Math.round(timeoutMs / 1000) + ' 秒）' };
+  if (!finish || finish.kind !== 'stop') return { ok: false, reason: '模型返回未完成：' + String(finish && finish.kind || '无结束标记') };
+  if (!String(text).trim()) return { ok: false, reason: '模型没有返回文字' };
+  return { ok: true, text };
+}
+async function wbDirectVariantPart(ctx, dir, examName, className, units, outName, route) {
+  try {
+    let info = null; try { info = await route.llm.resolveModelInfo(route.provider, route.model); } catch { info = null; }
+    const eff = { ...route };
+    /* 没有显式选推理强度时，配题这步用模型的 low 档降延迟；严格验收+失败回退会话保证质量。 */
+    if (!eff.reasoningEffort && info && info.reasoning && Array.isArray(info.reasoning.efforts) && info.reasoning.efforts.some((e) => e.id === 'low')) eff.reasoningEffort = 'low';
+    const imgs = wbVariantImagesForUnits(dir, units);
+    let content = [{ type: 'text', text: wbVariantDirectPrompt(dir, examName, className, units, imgs) }];
+    let attached = 0;
+    try {
+      const att = svcOf(ctx, 'attachments');
+      const allowImg = !!(info && Array.isArray(info.inputModalities) && info.inputModalities.includes('image'));
+      if (allowImg && att && typeof att.saveImages === 'function' && imgs.length) {
+        const refs = await att.saveImages(imgs.map((x) => ({ data: new Uint8Array(readFileSync(x.path)), mediaType: 'image/png', name: '原题-' + x.no + '.png' })));
+        content = content.concat(refs.map((r) => ({ type: 'image', attachment: r }))); attached = refs.length;
+      }
+    } catch { attached = 0; /* 附件不可用则退回纯OCR文字，另走会话兜底 */ }
+    let sr = await wbStreamVariantText(ctx, eff, content, 120000);
+    if (!sr.ok && attached && !/超时/.test(String(sr.reason || ''))) { try { sr = await wbStreamVariantText(ctx, eff, [{ type: 'text', text: wbVariantDirectPrompt(dir, examName, className, units, []) }], 80000); } catch { /* 下面报错 */ } }
+    if (!sr.ok) return { ok: false, reason: sr.reason };
+    const obj = wbExtractVariantJson(sr.text);
+    if (!obj) return { ok: false, reason: '模型返回的JSON无法解析', text: String(sr.text).slice(0, 600) };
+    const flt = wbFilterVariantItems(obj, units);
+    if (!Object.keys(flt.items).length) return { ok: false, reason: '模型返回的变式缺字段或不合格（' + (flt.invalid.slice(0, 8).join('、') || '题号不符') + '；缺' + flt.missing.slice(0, 10).join('、') + '）', text: String(sr.text).slice(0, 600) };
+    writeFileSync(join(dir, outName), JSON.stringify({ exam: examName || '', items: flt.items }, null, 1), 'utf8');
+    return { ok: true, items: flt.items, missing: flt.missing };
+  } catch (e) { return { ok: false, reason: String((e && e.message) || e).slice(0, 160) }; }
+}
 function buildVariantPrompt(dir, examName, className, units, outName) {
   const ocr = (function () { try { return JSON.parse(readFileSync(join(dir, 'ocr-text.json'), 'utf8')); } catch { return {}; } })();
   const lostCount = {};
@@ -328,9 +473,29 @@ async function launchVariants(ctx, dir, examName, className, markFn) {
     if (VAR_JOBS.has(dir)) return { ok: true, started: true, already: true, miss: m0.miss };
     const cwd = resolve(dir, '..', '..', '..', '..');   /* <工作区>/teaching/my-workbench/analysis/<本次> → 上 4 级 = 工作区 */
     const units = m0.miss.slice();
-    const groups = units.length <= 4 ? [units] : [units.slice(0, Math.ceil(units.length / 2)), units.slice(Math.ceil(units.length / 2))];
-    const job = { createdAt: Date.now(), lastAttemptAt: 0, retries: 0, parts: [], cwd, examName: examName || '', className: className || '' };
+    const job = { createdAt: Date.now(), lastAttemptAt: 0, retries: 0, parts: [], cwd, examName: examName || '', className: className || '', mode: 'session', directPending: 0 };
     VAR_JOBS.set(dir, job);
+    /* 快路径：直接调用当前账号的 LLM（只读裁图+OCR，不需要开完整 Agent 会话/工具循环），约1分钟内；不合格或有缺漏会自动回退旧的会话补齐。 */
+    const route = wbVariantDirectRoute(ctx);
+    if (route) {
+      job.mode = 'llm';
+      const nG = Math.max(1, Math.min(6, Math.ceil(units.length / 3)));
+      const size = Math.ceil(units.length / nG);
+      const groupsD = []; for (let i = 0; i < units.length; i += size) groupsD.push(units.slice(i, i + size));
+      for (let gi = 0; gi < groupsD.length; gi += 1) {
+        const outName = 'variants-part-' + (gi + 1) + '.json';
+        const part = { file: outName, units: groupsD[gi].map((u) => u.no), startedAt: Date.now(), sessionId: '', ok: true, reason: '', direct: true, done: false };
+        job.parts.push(part); job.directPending += 1;
+        Promise.resolve().then(() => wbDirectVariantPart(ctx, dir, examName, className, groupsD[gi], outName, route)).then((r) => {
+          part.done = true; part.ok = !!(r && r.ok); part.reason = String((r && r.reason) || '');
+          if (r && r.ok) { try { writeMergedVariants(dir, examName); } catch { /* 忽略 */ } }
+          else { try { appendFileSync(join(dir, 'variants-direct-errors.log'), new Date().toISOString() + ' 组' + (gi + 1) + ' [' + groupsD[gi].map((u) => u.no).join(',') + '] ' + part.reason + (r && r.text ? '\n返回片段: ' + r.text : '') + '\n', 'utf8'); } catch { /* 忽略 */ } }
+        }).catch((e) => { part.done = true; part.ok = false; part.reason = String((e && e.message) || e).slice(0, 140); }).finally(() => { job.directPending -= 1; try { writeMergedVariants(dir, examName); } catch { /* 忽略 */ } });
+      }
+      if (markFn) markFn('variants', '生成同构变式', 'doing', '已直接启动 ' + groupsD.length + ' 组 AI 并行生成 ' + units.length + ' 个单元的同构变式（通常 1 分钟内；缺漏会自动切换会话补齐）…');
+      return { ok: true, started: true, miss: m0.miss, direct: true };
+    }
+    const groups = units.length <= 4 ? [units] : [units.slice(0, Math.ceil(units.length / 2)), units.slice(Math.ceil(units.length / 2))];
     const errs = [];
     for (let gi = 0; gi < groups.length; gi += 1) {
       const part = await startVariantPart(ctx, dir, job, examName, className, groups[gi], 'variants-part-' + (gi + 1) + '.json');
@@ -359,7 +524,11 @@ async function launchVariants(ctx, dir, examName, className, markFn) {
 async function ensureVariants(ctx, dir, examName, className, markFn) {
   try {
     const m0 = missingVariantUnits(dir);
-    if (!m0.miss.length) { VAR_LAST_ERR.delete(dir); return { ok: true, miss: [] }; }
+    if (!m0.miss.length) {
+      /* 提前全部完成时也清理任务与中间part，避免残留VAR_JOBS影响同一目录以后重试。 */
+      const j0 = VAR_JOBS.get(dir); if (j0) { try { writeMergedVariants(dir, examName); cleanupVariantParts(dir); } catch { /* 忽略 */ } VAR_JOBS.delete(dir); }
+      VAR_LAST_ERR.delete(dir); return { ok: true, miss: [] };
+    }
     if (!VAR_JOBS.has(dir)) {
       const lp = await launchVariants(ctx, dir, examName, className, markFn);
       if (!lp.ok) return { ok: false, miss: m0.miss, reason: lp.reason || '无法自动开启变式会话' };
@@ -376,6 +545,16 @@ async function ensureVariants(ctx, dir, examName, className, markFn) {
         VAR_JOBS.delete(dir);
         VAR_LAST_ERR.delete(dir);
         return { ok: true, miss: [] };
+      }
+      if (job.mode === 'llm' && job.directPending === 0) {
+        /* 快路径已全部返回但仍有缺漏：只把剩余题号交给完整会话保底，已合格的变式保留。 */
+        job.mode = 'session'; job.retries = 0; job.lastAttemptAt = Date.now();
+        const left = m1.miss.slice();
+        const g2 = left.length <= 4 ? [left] : [left.slice(0, Math.ceil(left.length / 2)), left.slice(Math.ceil(left.length / 2))];
+        if (markFn) markFn('variants', '生成同构变式', 'doing', '直接生成仍有 ' + left.length + ' 个单元缺漏，已自动切换完整 AI 会话补齐（已合格的保留）…');
+        for (let gi = 0; gi < g2.length; gi += 1) await startVariantPart(ctx, dir, job, examName, className, g2[gi], 'variants-retry-0' + (g2.length > 1 ? '-' + (gi + 1) : '') + '.json');
+        job.lastAttemptAt = Date.now();
+        continue;
       }
       const nowT = Date.now();
       const lastLaunch = job.parts.reduce((mx, p) => Math.max(mx, Number(p.startedAt) || 0), job.lastAttemptAt || 0);
@@ -934,9 +1113,24 @@ function normalizeAvatar(v, subject) {
 }
 
 /* ---------------- 学生个人信息：字段白名单、校验与生命周期 ---------------- */
-const STUDENT_PROFILE_FIELDS = ['gender', 'studentNo', 'birthDate', 'guardian', 'phone', 'address', 'note'];
-const STUDENT_PROFILE_LIMITS = { studentNo: 32, guardian: 60, phone: 40, address: 160, note: 500 };
-const STUDENT_PROFILE_LABELS = { studentNo: '学号', guardian: '监护人', phone: '联系电话', address: '家庭住址', note: '备注' };
+const STUDENT_PROFILE_CORE_FIELDS = ['rollStatus', 'rollNo', 'idCard', 'gender', 'boarding', 'smallTable', 'address', 'guardian', 'guardianPhone', 'father', 'fatherPhone', 'mother', 'motherPhone', 'familySituation', 'cardHolder', 'bankCard'];
+const STUDENT_SMALLTABLE_FIELDS = ['smallTableName', 'smallTableAddress', 'smallTableFloor'];
+const STUDENT_PROFILE_EXTRA_FIELDS = ['studentNo', 'birthDate', 'note'];
+const STUDENT_PROFILE_FIELDS = STUDENT_PROFILE_CORE_FIELDS.concat(STUDENT_SMALLTABLE_FIELDS, STUDENT_PROFILE_EXTRA_FIELDS);
+const STUDENT_PHONE_FIELDS = ['guardianPhone', 'fatherPhone', 'motherPhone'];
+const STUDENT_PROFILE_LIMITS = {
+  rollStatus: 40, rollNo: 40, idCard: 18, gender: 8, boarding: 8, smallTable: 8, smallTableName: 60,
+  smallTableAddress: 200, smallTableFloor: 40, address: 200, guardian: 40, guardianPhone: 40,
+  father: 40, fatherPhone: 40, mother: 40, motherPhone: 40, familySituation: 500, cardHolder: 50,
+  bankCard: 40, studentNo: 32, birthDate: 10, note: 500,
+};
+const STUDENT_PROFILE_LABELS = {
+  rollStatus: '学籍', rollNo: '学籍号', idCard: '身份证号', gender: '性别', boarding: '是否住宿', smallTable: '是否住小饭桌',
+  smallTableName: '小饭桌名称', smallTableAddress: '小饭桌地址', smallTableFloor: '住宿楼层', address: '家庭地址',
+  guardian: '监护人', guardianPhone: '监护人手机号', father: '父亲', fatherPhone: '父亲电话', mother: '母亲',
+  motherPhone: '母亲电话', familySituation: '家庭情况', cardHolder: '持卡人', bankCard: '银行卡账号',
+  studentNo: '学号', birthDate: '出生日期', note: '备注',
+};
 function cleanStudentText(v, max, multiline) {
   let s = (typeof v === 'string' || typeof v === 'number') ? String(v) : '';
   s = s.replace(/\r\n?/g, '\n');
@@ -953,43 +1147,136 @@ function validStudentBirthDate(s) {
   const dt = new Date(Date.UTC(y, mo - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
 }
+function validStudentIdCard(s) {
+  const v = String(s || '').toUpperCase();
+  if (!/^[1-9]\d{5}(18|19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[0-9X]$/.test(v)) return false;
+  const y = Number(v.slice(6, 10)), mo = Number(v.slice(10, 12)), d = Number(v.slice(12, 14));
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return false;
+  const weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+  const codes = '10X98765432';
+  let sum = 0; for (let i = 0; i < 17; i += 1) sum += Number(v[i]) * weights[i];
+  return codes[sum % 11] === v[17];
+}
+function normalizeStudentIdCard(v) { return cleanStudentText(v, 18, false).replace(/\s+/g, '').toUpperCase(); }
+function normalizeStudentBankCard(v) { return cleanStudentText(v, STUDENT_PROFILE_LIMITS.bankCard, false).replace(/[\s-]/g, ''); }
+function validStudentPhone(s) { const d = String(s || '').replace(/\D/g, ''); return d.length >= 7 && d.length <= 20; }
 function cleanStoredStudentFields(p) {
   const src = p || {};
   const gender = ['男', '女'].indexOf(String(src.gender || '').trim()) >= 0 ? String(src.gender).trim() : '';
   const bd = String(src.birthDate || '').trim();
+  const yesNo = (v) => (['是', '否'].indexOf(String(v || '').trim()) >= 0 ? String(v).trim() : '');
+  const smallTable = yesNo(src.smallTable);
   return {
+    rollStatus: cleanStudentText(src.rollStatus, STUDENT_PROFILE_LIMITS.rollStatus, false),
+    rollNo: cleanStudentText(src.rollNo, STUDENT_PROFILE_LIMITS.rollNo, false),
+    idCard: normalizeStudentIdCard(src.idCard),
     gender,
+    boarding: yesNo(src.boarding),
+    smallTable,
+    smallTableName: smallTable === '是' ? cleanStudentText(src.smallTableName, STUDENT_PROFILE_LIMITS.smallTableName, false) : '',
+    smallTableAddress: smallTable === '是' ? cleanStudentText(src.smallTableAddress, STUDENT_PROFILE_LIMITS.smallTableAddress, false) : '',
+    smallTableFloor: smallTable === '是' ? cleanStudentText(src.smallTableFloor, STUDENT_PROFILE_LIMITS.smallTableFloor, false) : '',
+    address: cleanStudentText(src.address, STUDENT_PROFILE_LIMITS.address, false),
+    guardian: cleanStudentText(src.guardian, STUDENT_PROFILE_LIMITS.guardian, false),
+    guardianPhone: cleanStudentText(src.guardianPhone != null ? src.guardianPhone : src.phone, STUDENT_PROFILE_LIMITS.guardianPhone, false),
+    father: cleanStudentText(src.father, STUDENT_PROFILE_LIMITS.father, false),
+    fatherPhone: cleanStudentText(src.fatherPhone, STUDENT_PROFILE_LIMITS.fatherPhone, false),
+    mother: cleanStudentText(src.mother, STUDENT_PROFILE_LIMITS.mother, false),
+    motherPhone: cleanStudentText(src.motherPhone, STUDENT_PROFILE_LIMITS.motherPhone, false),
+    familySituation: cleanStudentText(src.familySituation, STUDENT_PROFILE_LIMITS.familySituation, true),
+    cardHolder: cleanStudentText(src.cardHolder, STUDENT_PROFILE_LIMITS.cardHolder, false),
+    bankCard: normalizeStudentBankCard(src.bankCard != null ? src.bankCard : src.bankCardNo),
     studentNo: cleanStudentText(src.studentNo, STUDENT_PROFILE_LIMITS.studentNo, false),
     birthDate: validStudentBirthDate(bd) ? bd : '',
-    guardian: cleanStudentText(src.guardian, STUDENT_PROFILE_LIMITS.guardian, false),
-    phone: cleanStudentText(src.phone, STUDENT_PROFILE_LIMITS.phone, false),
-    address: cleanStudentText(src.address, STUDENT_PROFILE_LIMITS.address, false),
     note: cleanStudentText(src.note, STUDENT_PROFILE_LIMITS.note, true),
   };
 }
-function countStudentProfileFields(p) { const x = p || {}; return STUDENT_PROFILE_FIELDS.filter((k) => !!String(x[k] || '').trim()).length; }
-/* 只更新请求里出现的字段：面板整表提交可清空单项，AI 工具可以只补一个字段。 */
+/* 核心字段共 16 项；选择「住小饭桌」时再加上名称 / 地址 / 楼层 3 项。 */
+function studentProfileProgress(p) {
+  const x = p || {};
+  const keys = STUDENT_PROFILE_CORE_FIELDS.concat(x.smallTable === '是' ? STUDENT_SMALLTABLE_FIELDS : []);
+  const filled = keys.filter((k) => !!String(x[k] || '').trim()).length;
+  return { filled, total: keys.length, complete: keys.length > 0 && filled === keys.length };
+}
+function countStudentProfileFields(p) { return studentProfileProgress(p).filled; }
+function hasStudentProfileData(p) { const x = p || {}; return STUDENT_PROFILE_FIELDS.some((k) => !!String(x[k] || '').trim()); }
+/* 只更新请求里出现的字段：面板整表提交可清空单项，AI 工具可以只补一个字段；旧字段 phone 仍映射为 guardianPhone。 */
 function buildStudentProfileFields(body, existing) {
   const b = body || {}, old = existing || {};
-  const pick = (k) => (Object.prototype.hasOwnProperty.call(b, k) ? b[k] : old[k]);
+  const has = (k) => Object.prototype.hasOwnProperty.call(b, k);
+  const pick = (k) => (has(k) ? b[k] : old[k]);
   const g = cleanStudentText(pick('gender'), 8, false);
   if (g && g !== '男' && g !== '女') return { ok: false, reason: '性别只能选「男」「女」或留空' };
   const out = { gender: g };
-  for (const k of ['studentNo', 'guardian', 'phone', 'address', 'note']) {
+  const enumPick = (k) => cleanStudentText(pick(k), 8, false);
+  for (const k of ['boarding', 'smallTable']) {
+    const v = enumPick(k);
+    if (v && v !== '是' && v !== '否') return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '只能选「是」「否」或留空' };
+    out[k] = v;
+  }
+  const textKeys = ['rollStatus', 'rollNo', 'guardian', 'father', 'mother', 'address', 'smallTableName', 'smallTableAddress', 'smallTableFloor', 'familySituation', 'cardHolder', 'studentNo', 'note'];
+  for (const k of textKeys) {
     const v = pick(k);
     if (v != null && typeof v !== 'string' && typeof v !== 'number') return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '格式不正确' };
-    let s = (v == null ? '' : String(v)).replace(/\r\n?/g, '\n');
+    const s = (v == null ? '' : String(v)).replace(/\r\n?/g, '\n');
     if (s.length > STUDENT_PROFILE_LIMITS[k]) return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '最多 ' + STUDENT_PROFILE_LIMITS[k] + ' 个字' };
-    out[k] = cleanStudentText(s, STUDENT_PROFILE_LIMITS[k], k === 'note');
+    out[k] = cleanStudentText(s, STUDENT_PROFILE_LIMITS[k], k === 'note' || k === 'familySituation');
   }
+  for (const k of STUDENT_PHONE_FIELDS) {
+    const v = (k === 'guardianPhone' && has('guardianPhone')) ? b.guardianPhone : (k === 'guardianPhone' && !has('guardianPhone') && has('phone')) ? b.phone : pick(k);
+    if (v != null && typeof v !== 'string' && typeof v !== 'number') return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '格式不正确' };
+    const s = (v == null ? '' : String(v)).replace(/\r\n?/g, '\n');
+    if (s.length > STUDENT_PROFILE_LIMITS[k]) return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '最多 ' + STUDENT_PROFILE_LIMITS[k] + ' 个字' };
+    out[k] = cleanStudentText(s, STUDENT_PROFILE_LIMITS[k], false);
+    if (out[k] && !validStudentPhone(out[k])) return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '应为 7–20 位数字（可含 +、-、空格或括号），或留空' };
+  }
+  const idRaw = pick('idCard');
+  if (idRaw != null && typeof idRaw !== 'string' && typeof idRaw !== 'number') return { ok: false, reason: '身份证号格式不正确' };
+  const idText = (idRaw == null ? '' : String(idRaw)).replace(/\s+/g, '');
+  if (idText.length > 18) return { ok: false, reason: '身份证号应为 18 位，不能多于 18 位' };
+  const idCard = normalizeStudentIdCard(idText);
+  if (idCard && !validStudentIdCard(idCard)) return { ok: false, reason: '身份证号格式或校验位不正确（应为 18 位居民身份证号）' };
+  out.idCard = idCard;
+  const bankRaw = pick('bankCard');
+  if (bankRaw != null && typeof bankRaw !== 'string' && typeof bankRaw !== 'number') return { ok: false, reason: '银行卡账号格式不正确' };
+  const bankText = bankRaw == null ? '' : String(bankRaw);
+  if (bankText.length > 40) return { ok: false, reason: '银行卡账号最多 40 个字符' };
+  out.bankCard = normalizeStudentBankCard(bankText);
+  if (out.bankCard && !/^\d{12,19}$/.test(out.bankCard)) return { ok: false, reason: '银行卡账号应为 12–19 位数字，或留空' };
   const bd = String(pick('birthDate') == null ? '' : pick('birthDate')).trim();
   if (bd && !validStudentBirthDate(bd)) return { ok: false, reason: '出生日期格式不正确（应为有效的年-月-日）' };
   out.birthDate = bd;
-  if (out.phone && out.phone.replace(/\D/g, '').length < 5) return { ok: false, reason: '联系电话至少需要 5 位数字，或留空' };
+  if (out.smallTable !== '是') { for (const k of STUDENT_SMALLTABLE_FIELDS) out[k] = ''; }
+  else if (!out.smallTableName || !out.smallTableAddress || !out.smallTableFloor) return { ok: false, reason: '选择了住小饭桌，请完整填写小饭桌名称、地址和住宿楼层' };
   return { ok: true, fields: out };
 }
 function findStudentProfile(data, classId, name) {
   return (data.studentProfiles || []).find((p) => p.classId === classId && p.name === name) || null;
+}
+function createStudentInClass(data, cls, studentName) {
+  if (!cls) return { ok: false, status: 404, reason: '没有找到这个班级' };
+  const sname = cleanStudentText(studentName, 60, false);
+  if (!sname) return { ok: false, status: 400, reason: '请填写学生姓名' };
+  if ((cls.students || []).indexOf(sname) >= 0) return { ok: false, status: 409, reason: '「' + sname + '」已经在 ' + cls.name + ' 的名单里' };
+  cls.students = Array.isArray(cls.students) ? cls.students : [];
+  cls.students.push(sname);
+  return { ok: true, name: sname };
+}
+/* 删除学生：移出班级名单并删除个人档案；历史考试成绩保留，座位表里同名占位清空。 */
+function deleteStudentInData(data, cls, sname0) {
+  if (!cls) return { ok: false, status: 404, reason: '没有找到这个班级' };
+  const sname = String(sname0 || '').trim();
+  if (!sname) return { ok: false, status: 400, reason: '缺少学生姓名' };
+  const before = (cls.students || []).length;
+  cls.students = (cls.students || []).filter((s) => s !== sname);
+  if (cls.students.length === before) return { ok: false, status: 404, reason: '「' + sname + '」不在 ' + cls.name + ' 的名单里' };
+  data.studentProfiles = (data.studentProfiles || []).filter((p) => !(p.classId === cls.id && p.name === sname));
+  try {
+    const seats = data.seats && Array.isArray(data.seats[cls.id]) ? data.seats[cls.id] : [];
+    seats.forEach((st) => { if (st && Array.isArray(st.layout)) st.layout = st.layout.map((row) => (Array.isArray(row) ? row.map((x) => (x === sname ? '' : x)) : row)); });
+  } catch { /* 清理座位占位失败不影响删除 */ }
+  return { ok: true, removed: before - cls.students.length };
 }
 function saveStudentProfileInData(data, cls, studentName, body) {
   const sname = String(studentName || '').trim();
@@ -1002,7 +1289,9 @@ function saveStudentProfileInData(data, cls, studentName, body) {
   const checked = buildStudentProfileFields(body, old);
   if (!checked.ok) return checked;
   const fields = checked.fields;
-  if (!countStudentProfileFields(fields)) {
+  if (!hasStudentProfileData(fields)) {
+    /* 普通保存没有可保存内容时绝不悄悄删档案；只有明确的 clear=true（确认清空）才移除。 */
+    if (!body || body.clear !== true) return { ok: false, code: 'EMPTY_FORM', reason: '没有可保存的内容。若要清空已有资料，请点「清空资料」并确认；若刚更新过工作台，请完全退出 DSH 重开后重试。' };
     if (idx >= 0) data.studentProfiles.splice(idx, 1);
     return { ok: true, removed: true, fields, profile: null };
   }
@@ -1015,15 +1304,19 @@ function saveStudentProfileInData(data, cls, studentName, body) {
 }
 function studentProfileBrief(cls, name, p) {
   const x = p || {};
+  const prog = studentProfileProgress(x);
+  const yes = (v) => v === '是' ? '是' : v === '否' ? '否' : '未填写';
+  const pair = (label, key) => x[key] ? (label + ' ' + x[key]) : '';
   const bits = [];
-  if (x.gender) bits.push(x.gender);
-  if (x.studentNo) bits.push('学号 ' + x.studentNo);
-  if (x.birthDate) bits.push('生日 ' + x.birthDate);
-  if (x.guardian) bits.push('监护人 ' + x.guardian);
-  if (x.phone) bits.push('电话 ' + x.phone);
-  if (x.address) bits.push('住址 ' + x.address);
-  if (x.note) bits.push('备注 ' + x.note.replace(/\n/g, ' / '));
-  return (cls.name + '｜' + name + '｜已填 ' + countStudentProfileFields(x) + '/7 项' + (bits.length ? '\n' + bits.join('；') : '\n（还没有填写个人信息）'));
+  bits.push(pair('学籍', 'rollStatus')); bits.push(pair('学籍号', 'rollNo')); bits.push(pair('身份证号', 'idCard')); bits.push(pair('性别', 'gender'));
+  bits.push('是否住宿 ' + yes(x.boarding));
+  bits.push('是否住小饭桌 ' + yes(x.smallTable) + (x.smallTable === '是' ? '（' + [x.smallTableName, x.smallTableAddress, x.smallTableFloor].filter(Boolean).join('，') + '）' : ''));
+  bits.push(pair('家庭地址', 'address')); bits.push(pair('监护人', 'guardian')); bits.push(pair('监护人手机号', 'guardianPhone'));
+  bits.push(pair('父亲', 'father')); bits.push(pair('父亲电话', 'fatherPhone')); bits.push(pair('母亲', 'mother')); bits.push(pair('母亲电话', 'motherPhone'));
+  bits.push(pair('家庭情况', 'familySituation')); bits.push(pair('持卡人', 'cardHolder')); bits.push(pair('银行卡账号', 'bankCard'));
+  bits.push(pair('学号', 'studentNo')); bits.push(pair('出生日期', 'birthDate')); bits.push(x.note ? ('备注 ' + x.note.replace(/\n/g, ' / ')) : '');
+  const body = bits.filter(Boolean).join('；');
+  return (cls.name + '｜' + name + '｜已填 ' + prog.filled + '/' + prog.total + ' 项' + (prog.complete ? '（资料齐全）' : '') + (body ? '\n' + body : '\n（还没有填写个人信息）'));
 }
 
 function emptyData() {
@@ -1063,7 +1356,7 @@ function normalize(raw) {
       const sname = String(p0.name || p0.studentName || '').trim().slice(0, 60);
       if (!cls || !sname) continue;
       const fields = cleanStoredStudentFields(p0);
-      if (!countStudentProfileFields(fields)) continue;
+      if (!hasStudentProfileData(fields)) continue;
       const rec = {
         id: String(p0.id || newId('sp_')), classId: cls.id, className: cls.name, name: sname, ...fields,
         createdAt: String(p0.createdAt || p0.updatedAt || ''), updatedAt: String(p0.updatedAt || p0.createdAt || ''),
@@ -1521,6 +1814,7 @@ function publicData(root, dOverride) {
     exists,
     hostVersion: HOST_VERSION,
     version: HOST_VERSION,
+    studentApiVersion: STUDENT_API_VERSION,
     license: getLicenseStatus(),
     build: BUILD_TAG,
     error: error || null,
@@ -1818,6 +2112,97 @@ def main():
 
 main()`;
 
+/* Windows 自带 OCR（WinRT）兜底：新用户没装 rapidocr_onnxruntime / winsdk 时，用系统中文 OCR；不上传图片。 */
+const WINOCR_PS1 = "param([Parameter(Mandatory=$true)][string]$Path,[Parameter(Mandatory=$true)][string]$Out)\n$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName System.Runtime.WindowsRuntime\n$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]\n$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]\n$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]\n$meth=[System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1\nfunction AwaitOp($op,$type){ $t=$meth.MakeGenericMethod($type).Invoke($null,@($op)); $t.Wait(-1) | Out-Null; return $t.Result }\n$file=AwaitOp ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])\n$stream=AwaitOp ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n$dec=AwaitOp ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n$bmp=AwaitOp ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\n$engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\nif($null -eq $engine){ throw 'Windows OCR engine not available for current user languages' }\n$res=AwaitOp ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])\n$outLines=@()\nforeach($ln in $res.Lines){ $ws=@(); foreach($wd in $ln.Words){ $b=$wd.BoundingRect; $ws+=@(@{t=$wd.Text;x=$b.X;y=$b.Y;w=$b.Width;h=$b.Height}) }; $outLines+=@{t=$ln.Text;words=$ws} }\n$obj=@{ok=$true;text=$res.Text;lines=$outLines;lang=$engine.RecognizerLanguage.LanguageTag;width=$dec.PixelWidth;height=$dec.PixelHeight}\n$json=$obj | ConvertTo-Json -Depth 8 -Compress\n[IO.File]::WriteAllText($Out,$json,(New-Object Text.UTF8Encoding($false)))";
+const WINOCR_PREP_PY = "from PIL import Image, ImageOps\nimport sys\nimg=Image.open(sys.argv[1]).convert('RGB')\ng=ImageOps.autocontrast(ImageOps.grayscale(img))\ng=ImageOps.expand(g,border=20,fill=255)\nw,h=g.size\nif max(w,h)<2600:\n    g=g.resize((int(w*1.5),int(h*1.5)),Image.LANCZOS)\ng.save(sys.argv[2])\n";
+function winOCRImage(filePath, workDir) {
+  try {
+    const ps1 = join(workDir, 'winocr.ps1'); writeFileSync(ps1, WINOCR_PS1, 'utf8');
+    let imgPath = filePath;
+    try {
+      const prep = join(workDir, 'winocr-prep.py'); writeFileSync(prep, WINOCR_PREP_PY, 'utf8');
+      const enhanced = join(workDir, 'winocr-' + basename(filePath).replace(/[^\w.\-]/g, '_') + '.png');
+      for (const bin of pythonCandidates()) { try { execFileSync(bin, [prep, filePath, enhanced], { stdio: 'ignore', timeout: 20000, windowsHide: true }); if (existsSync(enhanced)) { imgPath = enhanced; break; } } catch { /* 试下一个解释器；失败则 OCR 原图 */ } }
+    } catch { /* 图片增强失败则用原图 */ }
+    const out = join(workDir, 'winocr-' + basename(filePath).replace(/[^\w.\-]/g, '_') + '.json');
+    try { rmSync(out, { force: true }); } catch { /* 忽略 */ }
+    const sysPs = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    for (const exe of [sysPs, 'powershell.exe']) {
+      try { execFileSync(exe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1, String(imgPath).replace(/\//g, '\\'), String(out).replace(/\//g, '\\')], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000, windowsHide: true }); if (existsSync(out)) break; } catch { /* 换 PowerShell；都失败返回 null，不影响其他导入 */ }
+    }
+    if (!existsSync(out)) return null;
+    const j = JSON.parse(readFileSync(out, 'utf8'));
+    if (!j || !j.ok) return null;
+    const strip = (s) => String(s || '').replace(/\s+/g, '');
+    const words = [];
+    for (const ln of (j.lines || [])) {
+      const ws = Array.isArray(ln.words) ? ln.words : [];
+      if (!ws.length) continue;
+      const x0 = Math.min.apply(null, ws.map((w0) => Number(w0.x) || 0));
+      const y0 = Math.min.apply(null, ws.map((w0) => Number(w0.y) || 0));
+      const x1 = Math.max.apply(null, ws.map((w0) => (Number(w0.x) || 0) + (Number(w0.w) || 0)));
+      const y1 = Math.max.apply(null, ws.map((w0) => (Number(w0.y) || 0) + (Number(w0.h) || 0)));
+      const t = strip(ln.t); if (!t) continue;
+      words.push({ t, x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) });
+    }
+    if (!words.length) return null;
+    return { ok: true, engine: 'windows', text: words.map((w0) => w0.t).join('\n'), words, cols: [] };
+  } catch { return null; }
+}
+
+/* 把 OCR 的文字框按横纵坐标还原成课表 rows（不依赖第三方 OCR）。 */
+function ocrTableRowsFromWords(ocr) {
+  const norm = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, '');
+  const W = ((ocr && Array.isArray(ocr.words)) ? ocr.words : []).map((w0) => ({ t: norm(w0.t), x: Number(w0.x) || 0, y: Number(w0.y) || 0, w: Number(w0.w) || 0, h: Number(w0.h) || 0 })).filter((w0) => w0.t);
+  const wdOf = (s) => { const m = /(?:周|星期|礼拜)([一二三四五六日天1-7])/.exec(norm(s)); if (!m) return 0; const ch = m[1]; let z = '一二三四五六日天'.indexOf(ch); if (z < 0 && ch >= '1' && ch <= '7') z = Number(ch) - 1; return z >= 0 ? (z % 7) + 1 : 0; };
+  const cands = W.map((w0) => ({ w: w0, wd: wdOf(w0.t), yc: w0.y + w0.h / 2 })).filter((z) => z.wd > 0 && z.w === z.w);
+  if (cands.length < 2) return [];
+  const topY = Math.min.apply(null, cands.map((z) => z.w.y));
+  const top = cands.filter((z) => z.w.y <= topY + 80);
+  const byDay = {}; for (const z of top) { if (!byDay[z.wd] || z.w.y < byDay[z.wd].w.y) byDay[z.wd] = z; }
+  const hdr = Object.keys(byDay).map((k) => byDay[k]).sort((a, b) => (a.w.x + a.w.w / 2) - (b.w.x + b.w.w / 2));
+  if (hdr.length < 2) return [];
+  const hy = Math.min.apply(null, hdr.map((z) => z.w.y));
+  const centers = hdr.map((z) => z.w.x + z.w.w / 2);
+  const leftEdge = hdr[0].w.x - 12;
+  const gap = centers.length > 1 ? Math.abs(centers[1] - centers[0]) : 200;
+  const hdrSet = new Set(hdr.map((z) => z.w));
+  const T_RE = /(\d{1,2})[:：](\d{2})\s*[~～—–—−\-一至到]\s*(\d{1,2})[:：](\d{2})/;
+  const left = W.filter((w0) => w0.x < leftEdge && w0.y > hy + 30 && w0.y < hy + 4096).sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2));
+  let anchors = left.filter((w0) => T_RE.test(w0.t)).map((w0) => ({ line: w0, y: w0.y, yc: w0.y + w0.h / 2 }));
+  anchors.sort((a, b) => a.y - b.y);
+  anchors = anchors.filter((a, i) => i === 0 || Math.abs(a.y - anchors[i - 1].y) > Math.max(8, a.line.h * 0.6));
+  if (anchors.length < 2) return [];
+  const specialRe = /早读|早自习|晨读|午读|午练|晚自习|晚修|大课间/;
+  const labelFor = (i) => {
+    const a = anchors[i]; const lo = i === 0 ? hy + 50 : (anchors[i - 1].yc + a.yc) / 2; const hi = i + 1 < anchors.length ? (a.yc + anchors[i + 1].yc) / 2 : a.yc + 100;
+    const tx = left.filter((w0) => w0 !== a.line && !T_RE.test(w0.t) && w0.y + w0.h / 2 >= lo && w0.y + w0.h / 2 < hi).sort((p, q) => p.x - q.x || p.y - q.y).map((w0) => w0.t).join('');
+    let label = ''; const sm = specialRe.exec(tx); if (sm) label = sm[0].replace('早自习', '早读').replace('晚修', '晚自习');
+    if (!label) { const nm = /(?:第)?([0-9一二三四五六七八九十]{1,3})节/.exec(tx); if (nm) { const nv = wbNumToken(nm[1]); if (nv) label = '第' + nv + '节'; } }
+    const sec = /上午/.test(tx) ? '上午' : (/下午/.test(tx) ? '下午' : (/晚上|晚自习|晚修/.test(tx) ? '晚上' : ''));
+    const m = T_RE.exec(a.line.t); const tm = m ? ((m[1].length < 2 ? '0' + m[1] : m[1]) + ':' + m[2] + '~' + (m[3].length < 2 ? '0' + m[3] : m[3]) + ':' + m[4]) : a.line.t;
+    return [sec, label, tm].filter(Boolean).join(' ');
+  };
+  const rows = [['节次/时间'].concat(hdr.map((z) => '周' + '一二三四五六日'[z.wd - 1]))];
+  for (let i = 0; i < anchors.length; i += 1) {
+    const a = anchors[i]; const ay = a.yc;
+    const prevY = i > 0 ? (anchors[i - 1].yc + ay) / 2 : hy + 35;
+    const nextY = i + 1 < anchors.length ? (ay + anchors[i + 1].yc) / 2 : ay + 70;
+    const cells = [labelFor(i)]; for (let k = 0; k < hdr.length; k += 1) cells.push('');
+    for (const w0 of W) {
+      if (hdrSet.has(w0)) continue; if (w0 === a.line) continue;
+      const cy = w0.y + w0.h / 2; if (cy <= hy + 35 || cy < prevY || cy >= nextY) continue;
+      const cx = w0.x + w0.w / 2; if (cx < leftEdge || cx > centers[centers.length - 1] + gap / 2) continue;
+      const t = w0.t; if (!t || /^(上午|下午|晚上|午休|节次.?时间|节次时间|星期|周[一二三四五六日天])$/.test(t)) continue;
+      if (T_RE.test(t) || /^第?\d{1,2}节?$/.test(t) || specialRe.test(t)) continue;
+      let best = 0; for (let k = 1; k < centers.length; k += 1) if (Math.abs(cx - centers[k]) < Math.abs(cx - centers[best])) best = k;
+      const col = best + 1; cells[col] = cells[col] ? (cells[col] + ' ' + t).trim() : t;
+    }
+    rows.push(cells);
+  }
+  return rows;
+}
+
 /** 找工作区的 pylibs（RapidOCR 等 OCR 依赖装在这里），供 OCR 子进程 import */
 function findPylibs(startDir) {
   const cands = [];
@@ -1832,8 +2217,96 @@ function findPylibs(startDir) {
   } catch { /* 忽略 */ }
   try { cands.push(join(process.cwd(), 'pylibs')); } catch { /* 忽略 */ }
   cands.push('D:\\DeepSeek_workspace\\pylibs');
-  for (const c0 of cands) { try { if (c0 && existsSync(join(c0, 'rapidocr_onnxruntime')) || (c0 && existsSync(c0))) return c0; } catch { /* 忽略 */ } }
-  return '';
+  let firstExist = '';
+  for (const c0 of cands) { try { if (!c0 || !existsSync(c0)) continue; if (existsSync(join(c0, 'rapidocr_onnxruntime'))) return c0; if (!firstExist) firstExist = c0; } catch { /* 忽略 */ } }
+  return firstExist;
+}
+
+let wbOcrLibsTried = {};       /* root -> true 或上次失败时间戳（2分钟后允许重试） */
+let wbOcrLibsError = '';
+/** 新用户没装 RapidOCR 时，首次图片识别/成绩分析自动补到工作区 pylibs（pip 官方源）。 */
+function ensureRapidOcrLibs(rootDir, workDir) {
+  const key = String(rootDir || '');
+  const prev = wbOcrLibsTried[key]; const now0 = Date.now();
+  if (prev === true) return true;
+  if (typeof prev === 'number' && now0 - prev < 2 * 60 * 1000) return false;
+  wbOcrLibsTried[key] = false; wbOcrLibsError = '';
+  try {
+    let libDir = findPylibs(workDir);
+    if (libDir && existsSync(join(libDir, 'rapidocr_onnxruntime'))) { wbOcrLibsTried[key] = true; return true; }
+    const target = (libDir && existsSync(libDir)) ? libDir : join(rootDir, 'pylibs');
+    try { mkdirSync(target, { recursive: true }); } catch (e0) { wbOcrLibsError = '无法创建工作区 pylibs 目录'; return false; }
+    for (const bin of pythonCandidates()) {
+      try {
+        execFileSync(bin, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-warn-script-location', '--timeout', '20', '--retries', '0', '--target', target, 'rapidocr_onnxruntime'], { stdio: ['ignore', 'ignore', 'ignore'], timeout: 90000, windowsHide: true });
+        if (existsSync(join(target, 'rapidocr_onnxruntime'))) { wbOcrLibsTried[key] = true; return true; }
+      } catch { /* 换下一个 Python；离线时直接交给 Windows OCR 兜底 */ }
+    }
+    wbOcrLibsError = '自动安装 rapidocr_onnxruntime 失败（请检查网络，或稍后重新生成补弱练习重试）';
+  } catch (e1) { wbOcrLibsError = String((e1 && e1.message) || e1).slice(0, 120); }
+  wbOcrLibsTried[key] = Date.now();
+  return false;
+}
+
+/* 重试自愈：成绩分析第一次若缺 OCR 导致没有 crops/q*.png，重新准备依赖并只重做裁题部分，再让调用方重建 originals.json。 */
+function ensureAnalysisCropsForRetry(rootDir, dir, rec, examName) {
+  const wbReadJson0 = (fp, def) => { try { return JSON.parse(readFileSync(fp, 'utf8')); } catch { return def; } };
+  const countCrops = () => { try { return readdirSync(join(dir, 'crops')).filter((f) => /^q.*\.png$/i.test(f)).length; } catch { return 0; } };
+  try {
+    const recFiles = (Array.isArray(rec && rec.files) ? rec.files : []).map((f) => typeof f === 'string' ? f : String((f && f.path) || '')).filter(Boolean);
+    const papers = recFiles.filter((p) => {
+      try { if (!p || !existsSync(p)) return false; const bn = basename(p).toLowerCase(); return bn.indexOf('paper-') === 0 && /\.(pdf|png|jpe?g|webp|bmp)$/i.test(bn); } catch { return false; }
+    });
+    if (!papers.length) return { ok: false, reason: '找不到这次分析的原卷 PDF（请重新上传原卷后点“开始分析”）' };
+    const pdfPaper = papers.find((p) => /\.pdf$/i.test(p) && basename(p).toLowerCase().indexOf('paper-') === 0) || papers.find((p) => /\.pdf$/i.test(p)) || '';
+    const ocrReady = ensureRapidOcrLibs(rootDir, dir);
+    const pagesDir = join(dir, 'pages');
+    const cropsPath = join(dir, 'crops.json');
+    const pagesReady = () => { try { return readdirSync(pagesDir).some((n) => /\.(png|jpg|jpeg)$/i.test(n)); } catch { return false; } };
+    let nCrops = Object.keys(wbReadJson0(cropsPath, {}) || {}).length;
+    let lastPyOut = '';
+    if (pdfPaper) {
+      if (nCrops < 8) {
+        let cr = runPy([join(WB_PLUGIN_DIR, 'pdf_split.py'), pdfPaper, pagesDir, '220', cropsPath], dir);
+        lastPyOut = String(cr && cr.out || '').slice(0, 180);
+        nCrops = Object.keys(wbReadJson0(cropsPath, {}) || {}).length;
+        if (nCrops < 8) {
+          cr = runPy([join(WB_PLUGIN_DIR, 'pdf_ocr_split.py'), pdfPaper, pagesDir, '220', cropsPath], dir);
+          lastPyOut = String(cr && cr.out || '').slice(0, 180) || lastPyOut;
+          nCrops = Object.keys(wbReadJson0(cropsPath, {}) || {}).length;
+        }
+      }
+      if (!pagesReady()) runPy([join(WB_PLUGIN_DIR, 'pdf_split.py'), pdfPaper, pagesDir, '220', ''], dir);
+      if (nCrops < 8) return { ok: false, reason: '原题自动定位失败（' + (ocrReady ? lastPyOut || 'OCR未找到足够题号' : (wbOcrLibsError || 'OCR组件不可用')) + '）' };
+    } else {
+      if (countCrops() > 0) return { ok: true, count: countCrops() };
+      return { ok: false, reason: '原卷是图片，且没有可用的题位坐标；请改传原卷 PDF 后重新分析' };
+    }
+    if (existsSync(cropsPath)) {
+      try {
+        const ck1 = join(rootDir, 'teaching', 'my-workbench', 'crops-lib', String(examName || 'exam').replace(/[\\/:*?"<>|]/g, '_') + '.json');
+        if (!existsSync(ck1)) {
+          const ckeys = Object.keys(wbReadJson0(cropsPath, {}) || {});
+          let mergeList = ckeys.filter((k) => k.indexOf('-') > 0);
+          try { mergeList = mergeList.concat(((wbReadJson0(join(dir, 'scores.json'), {}).items) || []).map((x) => String(x.no)).filter((x) => x.indexOf('-') > 0)); } catch { /* 忽略 */ }
+          mergeList = Array.from(new Set(mergeList));
+          const ac = runPy([join(WB_PLUGIN_DIR, 'auto_crops.py'), pagesDir, cropsPath, ...(mergeList.length ? ['--merge', mergeList.join(',')] : [])], dir);
+          if (ac && ac.ok) { mkdirSync(dirname(ck1), { recursive: true }); copyFileSync(cropsPath, ck1); }
+        }
+      } catch { /* 自动校准失败仍可用文本层/OCR定位坐标裁题 */ }
+    }
+    if (!existsSync(cropsPath)) return { ok: false, reason: '原题坐标文件未生成' };
+    mkdirSync(join(dir, 'crops'), { recursive: true });
+    const rq = runPy([join(WB_PLUGIN_DIR, 'crop_questions.py'), pagesDir, cropsPath, join(dir, 'crops')], dir);
+    if (countCrops() === 0) return { ok: false, reason: '裁图脚本没有产出原题图（' + String(rq && rq.out || '').slice(0, 140) + '）' };
+    try { runPy([join(WB_PLUGIN_DIR, 'crop_qa.py'), pagesDir, cropsPath, join(dir, 'crops-qa.json'), join(dir, 'crops')], dir); } catch { /* 自检可选 */ }
+    try { runPy([join(WB_PLUGIN_DIR, 'crop_mask.py'), pagesDir, cropsPath, join(dir, 'crops')], dir); } catch { /* 遮罩可选 */ }
+    try {
+      const of = join(dir, 'ocr-text.json'); let oc = {}; try { oc = JSON.parse(readFileSync(of, 'utf8')); } catch { oc = {}; }
+      if (!Object.keys(oc || {}).length) runPy([join(WB_PLUGIN_DIR, 'auto_topics.py'), join(dir, 'crops'), join(dir, 'scores.json'), join(dir, 'topics.json')], dir);
+    } catch { /* 题干文本由原图直接核对 */ }
+    return { ok: true, count: countCrops() };
+  } catch (e) { return { ok: false, reason: String((e && e.message) || e).slice(0, 160) }; }
 }
 
 /** 读图 OCR（优先 RapidOCR，winsdk 兜底），返回 {ok, text, words, cols}；失败返回 null */
@@ -1857,6 +2330,9 @@ function ocrImage(filePath, workDir) {
     } catch (e) { errs.push(bin + ': ' + String((e && e.message) || e).slice(0, 90) + ' | stderr=' + String((e && e.stderr) || '').slice(0, 3000)); }
   }
   try { writeFileSync(join(workDir, 'ocr-error.txt'), errs.join('\n'), 'utf8'); } catch { /* 忽略 */ }
+  /* 新用户没装 rapidocr/winsdk 时改用 Windows 自带中文 OCR，不抛 No module named 错误。 */
+  const winOcr = winOCRImage(filePath, workDir);
+  if (winOcr) return winOcr;
   return null;
 }
 
@@ -1922,8 +2398,11 @@ function runPy(args, cwd, env) {
         cwd, stdio: ['ignore', 'pipe', 'pipe'], timeout: 280000, encoding: 'utf8',
         env: (function () {
           const base = process.env;
-          const pys = ['D:\\DeepSeek_workspace\\pylibs', join(process.cwd(), 'pylibs')];
-          const pp = [pys.find((x) => x && existsSync(x)) || '', base.PYTHONPATH].filter(Boolean).join(';');
+          /* 新用户没有全局 pylibs：优先使用 <工作区>/pylibs（首次分析会自动准备在此），
+             其次才是旧开发者机器的固定位置。所有子调用（包括自动裁图/OCR）都能用它。 */
+          const pys = [WB_ROOT ? join(WB_ROOT, 'pylibs') : '', cwd ? findPylibs(cwd) : '', join(process.cwd(), 'pylibs'), 'D:\\DeepSeek_workspace\\pylibs'];
+          const uniq = Array.from(new Set(pys.filter((x) => x && existsSync(x))));
+          const pp = [...uniq, base.PYTHONPATH].filter(Boolean).join(';');
           return { ...base, PYTHONPATH: pp, ...(env || {}) };
         })(),
       });
@@ -2149,6 +2628,167 @@ const FOURRATE_PDF_PY = "import sys, json, re\\nimport pdfplumber\\nout = []\\ns
 const FOURRATE_PY = "import sys, json\\nimport openpyxl\\nwb = openpyxl.load_workbook(sys.argv[1], data_only=True)\\nout = []\\nfor ws in wb.worksheets:\\n    ci = ti = -1\\n    start = -1\\n    for r in range(1, min(ws.max_row, 12) + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if any(\"班级\" == v or v.startswith(\"班级\") for v in vals) and any(\"任课教师\" in v or \"教师\" == v for v in vals):\\n            ci = next((i for i, v in enumerate(vals) if \"班级\" in v), -1)\\n            ti = next((i for i, v in enumerate(vals) if \"任课教师\" in v or v == \"教师\"), -1)\\n            start = r + 1\\n            break\\n    if start < 0:\\n        continue\\n    for r in range(start, ws.max_row + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if ci >= len(vals):\\n            continue\\n        cname = vals[ci]\\n        tname = vals[ti] if ti < len(vals) else \"\"\\n        if not cname or \"全校\" in cname:\\n            continue\\n        if not tname or tname in (\"-\", \"—\"):\\n            continue\\n        out.append({\"className\": cname, \"teacher\": tname})\\n    break\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
 
 const EXPORT_PY = "import sys, json\\nfrom openpyxl import Workbook\\nfrom openpyxl.styles import Font, Alignment, PatternFill\\ndata = json.load(open(sys.argv[1], encoding=\"utf-8\"))\\nwb = Workbook(); ws = wb.active; ws.title = data.get(\"title\", \"scores\")[:31]\\nws.append(data[\"heads\"])\\nfor c in ws[1]:\\n    c.font = Font(bold=True); c.fill = PatternFill(\"solid\", fgColor=\"E6F4F1\"); c.alignment = Alignment(horizontal=\"center\")\\nfor r in data[\"rows\"]: ws.append(r)\\nfor i in range(1, len(data[\"heads\"]) + 1):\\n    ws.column_dimensions[chr(64 + i)].width = 14\\nwb.save(sys.argv[2])\\nprint(len(data[\"rows\"]))";
+
+/* 学生信息总览：导出列定义（顺序 = Excel 总表列顺序，页面总表的字段集合与之一一对应） */
+const STUDENT_OVERVIEW_COLUMNS = [
+  {
+    "key": "_no",
+    "label": "序号",
+    "group": "学生",
+    "width": 6
+  },
+  {
+    "key": "name",
+    "label": "姓名",
+    "group": "学生",
+    "width": 12
+  },
+  {
+    "key": "rollStatus",
+    "label": "学籍",
+    "group": "学籍信息",
+    "width": 10
+  },
+  {
+    "key": "rollNo",
+    "label": "学籍号",
+    "group": "学籍信息",
+    "width": 22
+  },
+  {
+    "key": "studentNo",
+    "label": "学号",
+    "group": "学籍信息",
+    "width": 9
+  },
+  {
+    "key": "gender",
+    "label": "性别",
+    "group": "学籍信息",
+    "width": 8
+  },
+  {
+    "key": "birthDate",
+    "label": "出生日期",
+    "group": "学籍信息",
+    "width": 13
+  },
+  {
+    "key": "idCard",
+    "label": "身份证号",
+    "group": "学籍信息",
+    "width": 23
+  },
+  {
+    "key": "boarding",
+    "label": "是否住宿",
+    "group": "住宿情况",
+    "width": 12
+  },
+  {
+    "key": "smallTable",
+    "label": "是否住小饭桌",
+    "group": "住宿情况",
+    "width": 15
+  },
+  {
+    "key": "smallTableName",
+    "label": "小饭桌名称",
+    "group": "住宿情况",
+    "width": 16
+  },
+  {
+    "key": "smallTableAddress",
+    "label": "小饭桌地址",
+    "group": "住宿情况",
+    "width": 26,
+    "wide": true
+  },
+  {
+    "key": "smallTableFloor",
+    "label": "住宿楼层",
+    "group": "住宿情况",
+    "width": 12
+  },
+  {
+    "key": "address",
+    "label": "家庭地址",
+    "group": "家庭与监护",
+    "width": 26,
+    "wide": true
+  },
+  {
+    "key": "guardian",
+    "label": "监护人",
+    "group": "家庭与监护",
+    "width": 11
+  },
+  {
+    "key": "guardianPhone",
+    "label": "监护人手机号",
+    "group": "家庭与监护",
+    "width": 16
+  },
+  {
+    "key": "father",
+    "label": "父亲",
+    "group": "家庭与监护",
+    "width": 10
+  },
+  {
+    "key": "fatherPhone",
+    "label": "父亲电话",
+    "group": "家庭与监护",
+    "width": 16
+  },
+  {
+    "key": "mother",
+    "label": "母亲",
+    "group": "家庭与监护",
+    "width": 10
+  },
+  {
+    "key": "motherPhone",
+    "label": "母亲电话",
+    "group": "家庭与监护",
+    "width": 16
+  },
+  {
+    "key": "familySituation",
+    "label": "家庭情况",
+    "group": "家庭与监护",
+    "width": 24,
+    "wide": true
+  },
+  {
+    "key": "cardHolder",
+    "label": "持卡人",
+    "group": "银行卡",
+    "width": 11
+  },
+  {
+    "key": "bankCard",
+    "label": "银行卡账号",
+    "group": "银行卡",
+    "width": 23
+  },
+  {
+    "key": "note",
+    "label": "备注",
+    "group": "其他",
+    "width": 24,
+    "wide": true
+  },
+  {
+    "key": "_progress",
+    "label": "建档进度",
+    "group": "填写情况",
+    "width": 12
+  }
+];
+
+/* 学生信息总览 Excel 生成器：openpyxl，标题/分组表头/筛选/冻结窗格/下拉选项，输出后可用 WPS 直接编辑 */
+const STUDENT_OVERVIEW_PY = "import sys, json, math\nfrom openpyxl import Workbook\nfrom openpyxl.styles import Font, Alignment, PatternFill, Border, Side\nfrom openpyxl.utils import get_column_letter\nfrom openpyxl.worksheet.datavalidation import DataValidation\n\nspec = json.load(open(sys.argv[1], encoding='utf-8'))\nout = sys.argv[2]\ncols = spec['columns']\nrows = spec['rows']\nncol = len(cols)\nlast = 4 + len(rows)\nwb = Workbook()\nws = wb.active\nws.title = spec.get('sheet', '学生信息总览')[:31]\nFONT_CN = '微软雅黑'\nthin = Side(style='thin', color='D6E4E6')\nborder = Border(left=thin, right=thin, top=thin, bottom=thin)\n\ndef disp_len(s):\n    return sum(2 if ord(ch) > 127 else 1 for ch in str(s or ''))\n\n# 标题\nws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncol)\nc = ws.cell(row=1, column=1, value=spec['title'])\nc.font = Font(name=FONT_CN, size=18, bold=True, color='FFFFFF')\nc.fill = PatternFill('solid', fgColor='0E6E76')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[1].height = 36\nws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=ncol)\nc = ws.cell(row=2, column=1, value=spec['subtitle'])\nc.font = Font(name=FONT_CN, size=10, color='44666B')\nc.fill = PatternFill('solid', fgColor='EDF7F6')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[2].height = 22\n\n# 分组表头\ncolors = {'学生':'D8ECEA','学籍信息':'DBE9F8','住宿情况':'FBEFD9','家庭与监护':'E0F2E8','银行卡':'EEE7FA','其他':'EEF1F4','填写情况':'FDE8E1'}\ng0 = 1\nwhile g0 <= ncol:\n    g1 = g0\n    while g1 + 1 <= ncol and cols[g1]['group'] == cols[g0 - 1]['group']:\n        g1 += 1\n    ws.merge_cells(start_row=3, start_column=g0, end_row=3, end_column=g1)\n    c = ws.cell(row=3, column=g0, value=cols[g0 - 1]['group'])\n    c.font = Font(name=FONT_CN, size=10, bold=True, color='234D53')\n    c.fill = PatternFill('solid', fgColor=colors.get(cols[g0 - 1]['group'], 'E7F4F3'))\n    c.alignment = Alignment(horizontal='center', vertical='center')\n    for cc in range(g0, g1 + 1):\n        ws.cell(row=3, column=cc).border = border\n    g0 = g1 + 1\nws.row_dimensions[3].height = 22\n\n# 列标题\nfor j, col in enumerate(cols, 1):\n    c = ws.cell(row=4, column=j, value=col['label'])\n    c.font = Font(name=FONT_CN, size=10, bold=True, color='1B4B50')\n    c.fill = PatternFill('solid', fgColor='F4FAF9')\n    c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)\n    c.border = border\n    ws.column_dimensions[get_column_letter(j)].width = col.get('width', 12)\nws.row_dimensions[4].height = 28\n\nfor i, row in enumerate(rows):\n    r = 5 + i\n    fill = PatternFill('solid', fgColor=('F8FBFB' if i % 2 == 0 else 'FFFFFF'))\n    lines_needed = 1\n    for j, val in enumerate(row, 1):\n        c = ws.cell(row=r, column=j, value=val)\n        c.font = Font(name=FONT_CN, size=10, color='22353A')\n        c.fill = fill\n        c.border = border\n        c.number_format = '@'\n        wide = bool(cols[j - 1].get('wide'))\n        c.alignment = Alignment(horizontal=('left' if wide else 'center'), vertical='center', wrap_text=wide)\n        if wide and val:\n            w = max(4, cols[j - 1].get('width', 12))\n            n = sum(max(1, math.ceil(disp_len(part) / w)) for part in str(val).splitlines() or [''])\n            lines_needed = max(lines_needed, n)\n    ws.row_dimensions[r].height = max(22, lines_needed * 14 + 8)\n    if str(row[-1]) == '资料齐全':\n        ws.cell(row=r, column=ncol).font = Font(name=FONT_CN, size=10, color='0B725D', bold=True)\n    elif str(row[-1]) == '待填写':\n        ws.cell(row=r, column=ncol).font = Font(name=FONT_CN, size=10, color='A66A2C')\n\n# 筛选 & 冻结（序号、姓名两列及前四行表头始终可见）\nws.auto_filter.ref = f'A4:{get_column_letter(ncol)}{last}'\nws.freeze_panes = 'C5'\n\n# 下拉选项（在 Excel / WPS 里可直接选择）\nkey_to_letter = {col['key']: get_column_letter(j) for j, col in enumerate(cols, 1)}\nfor key, formula in [('gender', '\"男,女\"'), ('boarding', '\"是,否\"'), ('smallTable', '\"是,否\"')]:\n    if key in key_to_letter and rows:\n        dv = DataValidation(type='list', formula1=formula, allow_blank=True)\n        dv.error = '请选择下拉选项'\n        dv.errorTitle = '输入有误'\n        ws.add_data_validation(dv)\n        dv.add(f'{key_to_letter[key]}5:{key_to_letter[key]}{last}')\n\n# 页脚说明\nfooter = last + 2\nws.merge_cells(start_row=footer, start_column=1, end_row=footer, end_column=ncol)\nc = ws.cell(row=footer, column=1, value='说明：本表由 HDS 教师工作台导出，可直接在 WPS 表格中编辑；修改本表只保存在此文件，不会自动回写工作台。')\nc.font = Font(name=FONT_CN, size=9, color='7A8C91')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[footer].height = 20\nws.sheet_view.showGridLines = False\nws.page_setup.orientation = 'landscape'\nws.sheet_properties.pageSetUpPr.fitToPage = True\nws.page_setup.fitToWidth = 1\nws.page_setup.fitToHeight = 0\nws.print_title_rows = '1:4'\nwb.save(out)\nprint(len(rows))\n";
 
 /** 读诊断 xlsx 的「诊断总表」前 80 行 */
 function readDiagnosisTable(xlsxPath, workDir) {
@@ -2500,7 +3140,24 @@ export function apply(ctx) {
         mkdirSync(work, { recursive: true });
         const fp = join(work, 'imp-' + Date.now() + '-' + name.replace(/[^\w.\-]/g, '_'));
         writeFileSync(fp, buf);
-        if (/\.(csv|txt)$/.test(name)) {
+        /* 图片课表：优先 RapidOCR（若本机装有 pylibs），缺失时用 Windows 自带 OCR 兜底，并按坐标还原行列。 */
+        if (/\.(png|jpe?g|webp|bmp)$/.test(name)) {
+          let ocr = null;
+          try { ocr = ocrImage(fp, work); } catch { ocr = null; }
+          /* 没装 RapidOCR 的新用户：首次尝试自动准备（成功则精度更高）；装不上或离线继续使用上面的 Windows OCR。 */
+          if (!ocr || ocr.engine !== 'rapidocr') {
+            let upgraded = false; try { upgraded = ensureRapidOcrLibs(root(), work); } catch { upgraded = false; }
+            if (upgraded) { try { const o2 = ocrImage(fp, work); if (o2 && o2.engine === 'rapidocr') ocr = o2; } catch { /* 保留 Windows OCR 结果 */ } }
+          }
+          if (ocr && Array.isArray(ocr.words) && ocr.words.length) {
+            const rows = ocrTableRowsFromWords(ocr);
+            if (rows && rows.length >= 2) { json(res, 200, { ok: true, rows, kind: 'ocr', engine: ocr.engine || '' }); return; }
+            json(res, 200, { ok: false, reason: '图片识别出了文字，但没有还原出课表：请确认图片包含“周一…周五”、节次时间和课程格子，并尽量截图更清晰完整。' }); return;
+          }
+          json(res, 200, { ok: false, reason: '图片识别失败：当前电脑的 Windows 中文 OCR 不可用。请安装系统中文语言包，或改用 Excel/CSV 文件导入。' }); return;
+        }
+
+                if (/\.(csv|txt)$/.test(name)) {
           const text = buf.toString('utf8').replace(/^\uFEFF/, '');
           const rows = text.split(/\r?\n/).map((l) => l.split(/[,\t]/).map((c2) => c2.trim())).filter((r) => r.some(Boolean));
           json(res, 200, { ok: true, rows, kind: 'text' });
@@ -3146,6 +3803,32 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           const vg = findGlobalVariant(examName);
           if (vg && existsSync(vg)) copyFileSync(vg, join(dir, 'variants.json'));
         }
+        /* 自愈：老流程若缺原题裁图，点“重新生成补弱练习”时先自动准备 OCR/重新裁原卷，再重建 originals.json。 */
+        try {
+          let dgR = null; try { dgR = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8')); } catch { dgR = null; }
+          const missingCropNos = [];
+          for (const itR of (dgR && dgR.item_stats || [])) {
+            const noR = String(itR.no); if (!existsSync(join(dir, 'crops', 'q' + noR + '.png'))) missingCropNos.push(noR);
+          }
+          if (missingCropNos.length) {
+            const crR = ensureAnalysisCropsForRetry(root(), dir, rec, examName);
+            const still = [];
+            for (const noR of missingCropNos) if (!existsSync(join(dir, 'crops', 'q' + noR + '.png'))) still.push(noR);
+            if (!crR.ok || still.length) {
+              json(res, 200, { ok: false, missing: false, reason: '原题裁图未生成：' + (crR.reason || ('仍缺第' + still.join('、') + '题')) + '（可再次点“重新生成补弱练习”重试）' });
+              return;
+            }
+          }
+          if (dgR && Array.isArray(dgR.item_stats) && dgR.item_stats.length) {
+            let ocr0R = {}; try { ocr0R = JSON.parse(readFileSync(join(dir, 'ocr-text.json'), 'utf8')); } catch { ocr0R = {}; }
+            const orgR = {};
+            for (const itR of dgR.item_stats) {
+              const noR = String(itR.no); const cpR = join(dir, 'crops', 'q' + noR + '.png');
+              orgR[noR] = { type: itR.type || '', full: itR.full || 0, stem: '第 ' + noR + ' 题（原卷原题）', answer: '', analysis: '', figure: existsSync(cpR) ? cpR : '', ocr: String(ocr0R[noR] || '').slice(0, 300) };
+            }
+            writeFileSync(join(dir, 'originals.json'), JSON.stringify({ exam: examName || '', items: orgR }, null, 1), 'utf8');
+          }
+        } catch (eCropR) { json(res, 200, { ok: false, missing: false, reason: '原题裁图修复失败：' + String((eCropR && eCropR.message) || eCropR).slice(0, 150) }); return; }
         /* 变式不齐（缺某些失分单元）时：自动开 AI 会话补齐并等它写完；仍缺则报明缺哪几题 */
         try {
           let mvR = missingVariantUnits(dir);
@@ -3332,7 +4015,83 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       const r = saveStudentProfileInData(data, cls, sname, b);
       if (!r.ok) { json(res, 400, { ok: false, reason: r.reason }); return; }
       save(data);
-      json(res, 200, { ok: true, removed: !!r.removed, profile: r.profile || null, className: cls.name, studentName: sname, filled: countStudentProfileFields(r.fields) });
+      const prog = studentProfileProgress(r.fields || {});
+      json(res, 200, { ok: true, removed: !!r.removed, profile: r.profile || null, className: cls.name, studentName: sname, filled: prog.filled, total: prog.total, complete: !!prog.complete });
+    });
+
+    /* 新增学生：写入班级名单（空档案随列表即时出现）；同名只在本班内禁止。 */
+    add('/my-workbench/api/student/create', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cid = String(b.classId || '').trim();
+      const cname = String(b.className || '').trim();
+      const cls = data.classes.find((c) => c.id === cid) || data.classes.find((c) => c.name === cname);
+      const r = createStudentInClass(data, cls, b.studentName || b.name);
+      if (!r.ok) { json(res, r.status || 400, { ok: false, reason: r.reason }); return; }
+      save(data);
+      json(res, 200, { ok: true, classId: cls.id, className: cls.name, studentName: r.name, count: cls.students.length });
+    });
+
+    /* 删除学生：移出本班名单并删除个人档案；历史成绩保留。 */
+    add('/my-workbench/api/student/delete', ['POST'], async (req, res) => {
+      const b = await readJson(req);
+      const { data } = readData(root());
+      const cid = String(b.classId || '').trim();
+      const cname = String(b.className || '').trim();
+      const cls = data.classes.find((c) => c.id === cid) || data.classes.find((c) => c.name === cname);
+      const r = deleteStudentInData(data, cls, b.studentName || b.name);
+      if (!r.ok) { json(res, r.status || 400, { ok: false, reason: r.reason }); return; }
+      save(data);
+      json(res, 200, { ok: true, classId: cls.id, className: cls.name, studentName: String(b.studentName || b.name || '').trim(), removed: r.removed, count: cls.students.length });
+    });
+
+    /* 学生信息总览导出 Excel：当前班级全部学生（含未建档、未填项留空），带样式，可在 WPS 中直接编辑 */
+    add('/my-workbench/api/student/export', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const cid = String(b.classId || '').trim();
+        const cname = String(b.className || '').trim();
+        const cls = data.classes.find((c) => c.id === cid) || (cname ? data.classes.find((c) => c.name === cname) : null);
+        if (!cls) { json(res, 404, { ok: false, reason: '没有找到这个班级' }); return; }
+        const names = (cls.students || []).slice();
+        if (!names.length) { json(res, 200, { ok: false, reason: '这个班还没有学生，请先新增学生后再下载' }); return; }
+        const pmap = new Map();
+        for (const p of (data.studentProfiles || [])) if (p && p.classId === cls.id && p.name) pmap.set(p.name, p);
+        let built = 0, complete = 0, boarding = 0, smallTable = 0;
+        const rows = names.map((nm, i) => {
+          const p = pmap.get(nm) || {};
+          const prog = studentProfileProgress(p);
+          const has = hasStudentProfileData(p);
+          if (has) built++;
+          if (prog.complete) complete++;
+          if (p.boarding === '是') boarding++;
+          if (p.smallTable === '是') smallTable++;
+          return STUDENT_OVERVIEW_COLUMNS.map((c) => {
+            if (c.key === '_no') return i + 1;
+            if (c.key === 'name') return nm;
+            if (c.key === '_progress') return prog.complete ? '资料齐全' : (has ? (prog.filled + '/' + prog.total) : '待填写');
+            return p[c.key] == null ? '' : String(p[c.key]);
+          });
+        });
+        const now = new Date();
+        const p2 = (n) => String(n).padStart(2, '0');
+        const stamp = '' + now.getFullYear() + p2(now.getMonth() + 1) + p2(now.getDate()) + '-' + p2(now.getHours()) + p2(now.getMinutes()) + p2(now.getSeconds());
+        const timeText = now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate()) + ' ' + p2(now.getHours()) + ':' + p2(now.getMinutes());
+        const work = join(root(), 'teaching', 'my-workbench', 'exports');
+        mkdirSync(work, { recursive: true });
+        const safeCls = String(cls.name || '班级').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40);
+        const fname = '学生信息总览-' + safeCls + '-' + stamp + '.xlsx';
+        const out = join(work, fname);
+        const jp = join(work, 'student-overview-export-' + stamp + '.json');
+        writeFileSync(jp, JSON.stringify({ title: cls.name + ' 学生信息总览', subtitle: '共 ' + names.length + ' 人 · 已建档 ' + built + ' 人 · 资料齐全 ' + complete + ' 人 · 住宿 ' + boarding + ' 人 · 小饭桌 ' + smallTable + ' 人　｜　导出时间：' + timeText, sheet: '学生信息总览', columns: STUDENT_OVERVIEW_COLUMNS, rows }), 'utf8');
+        const pyF = join(work, 'gen_student_overview.py');
+        writeFileSync(pyF, STUDENT_OVERVIEW_PY, 'utf8');
+        const rp = runPy([pyF, jp, out], work);
+        if (!rp.ok || !existsSync(out)) { json(res, 200, { ok: false, reason: '导出失败：' + String(rp.out || '').slice(0, 200) }); return; }
+        try { recordDeliverable(root(), { name: fname, path: out, kind: 'xlsx', source: '学生信息总览' }); } catch { /* 忽略 */ }
+        json(res, 200, { ok: true, path: out, name: fname, count: rows.length, generatedAt: now.toISOString() });
+      } catch (e) { json(res, 500, { ok: false, reason: String((e && e.message) || e).slice(0, 200) }); }
     });
 
     /* 在页面里直接看文件：只放行工作区 teaching/ 下的东西 */
@@ -5594,6 +6353,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           for (const x of allF) if (x && x.path && allP.indexOf(String(x.path)) < 0 && x.kind === 'report') allP.push(String(x.path));
         } catch { /* 忽略 */ }
         const paperFiles = allF.filter((f) => f && f.kind === 'paper').map((f) => String(f.path || '')).filter(Boolean);
+        /* 新用户第一次成绩分析：先自动准备 OCR 依赖（装到 <工作区>/pylibs），否则裁题、自动考点、解析图片全都会静默失败。 */
+        if (paperFiles.length) { try { ensureRapidOcrLibs(root(), dir); } catch { /* 下面会如实报缺少裁图 */ } }
         if (!paperFiles.length) {
           for (const x of allP) if (/\.(pdf|docx)$/i.test(x) && paperFiles.indexOf(x) < 0) paperFiles.push(x);
         }
@@ -7207,7 +7968,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
 
     toolsSvc.register({
       name: 'wb_student_get',
-      description: 'HDS教师工作台·查学生个人信息：给 className 列该班每个学生的填写情况；再给 studentName 返回该生的性别、学号、出生日期、监护人、联系电话、住址、备注。不给 className 列出各班已填人数。',
+      description: 'HDS教师工作台·查学生个人信息：给 className 列该班每个学生的填写情况（已填/齐全/待填写）；再给 studentName 返回该生完整档案：学籍、学籍号、身份证号、性别、是否住宿、是否住小饭桌（名称/地址/楼层）、家庭地址、监护人、监护人手机号、父亲、父亲电话、母亲、母亲电话、家庭情况、持卡人、银行卡账号、学号、出生日期、备注。不给 className 列出各班已建档人数。',
       parameters: {
         type: 'object',
         properties: {
@@ -7220,14 +7981,14 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const args = rawArgs || {};
         const { data } = readData(root());
         const classes = data.classes;
-        const profiles = data.studentProfiles || [];
         if (!classes.length) return Promise.resolve({ text: '还没有班级，先记班级名单。', classes: [] });
+        const labelOf = (p) => { const pr = studentProfileProgress(p); return pr.complete ? '资料齐全' : hasStudentProfileData(p) ? ('已填 ' + pr.filled + '/' + pr.total + ' 项') : '待填写'; };
         if (!args.className) {
           const rows = classes.map((c) => {
-            const filled = c.students.filter((s) => countStudentProfileFields(findStudentProfile(data, c.id, s)) > 0).length;
+            const filled = c.students.filter((s) => hasStudentProfileData(findStudentProfile(data, c.id, s))).length;
             return { id: c.id, name: c.name, count: c.students.length, filled };
           });
-          return Promise.resolve({ text: ['班级学生信息：共 ' + classes.length + ' 个班'].concat(rows.map((c) => '- ' + c.name + '｜' + c.count + ' 人｜已填 ' + c.filled + ' 人')).join('\n'), ok: true, classes: rows });
+          return Promise.resolve({ text: ['班级学生信息：共 ' + classes.length + ' 个班'].concat(rows.map((c) => '- ' + c.name + '｜' + c.count + ' 人｜已建档 ' + c.filled + ' 人')).join('\n'), ok: true, classes: rows });
         }
         const want = String(args.className).trim();
         const cls = classes.find((c) => c.name === want) || classes.find((c) => c.name.includes(want));
@@ -7237,11 +7998,12 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           const nameHit = cls.students.find((s) => s === who) || cls.students.find((s) => s.includes(who));
           if (!nameHit) return Promise.resolve({ text: '「' + who + '」不在 ' + cls.name + ' 的名单里。', ok: false, className: cls.name });
           const p = findStudentProfile(data, cls.id, nameHit);
-          return Promise.resolve({ text: studentProfileBrief(cls, nameHit, p), ok: true, className: cls.name, studentName: nameHit, filled: countStudentProfileFields(p), profile: p });
+          const prog = studentProfileProgress(p);
+          return Promise.resolve({ text: studentProfileBrief(cls, nameHit, p), ok: true, className: cls.name, studentName: nameHit, filled: prog.filled, total: prog.total, complete: prog.complete, hasData: hasStudentProfileData(p), profile: p });
         }
-        const rows = cls.students.map((s) => { const p = findStudentProfile(data, cls.id, s); return { name: s, filled: countStudentProfileFields(p), profile: p }; });
-        const lines = [cls.name + '｜' + cls.students.length + ' 人｜已填 ' + rows.filter((x) => x.filled > 0).length + ' 人'];
-        rows.forEach((x) => lines.push('- ' + x.name + '｜' + (x.filled ? '已填 ' + x.filled + '/7 项' : '待填写')));
+        const rows = cls.students.map((s) => { const p = findStudentProfile(data, cls.id, s); const prog = studentProfileProgress(p); return { name: s, filled: prog.filled, total: prog.total, complete: prog.complete, hasData: hasStudentProfileData(p), profile: p }; });
+        const lines = [cls.name + '｜' + cls.students.length + ' 人｜已建档 ' + rows.filter((x) => x.hasData).length + ' 人｜资料齐全 ' + rows.filter((x) => x.complete).length + ' 人'];
+        rows.forEach((x) => lines.push('- ' + x.name + '｜' + labelOf(x.profile)));
         return Promise.resolve({ text: lines.join('\n'), ok: true, className: cls.name, students: rows });
       },
       presentCall: (a) => ({ card: 'generic', title: '学生信息：' + String((a && a.studentName) || (a && a.className) || '查询'), kind: 'read' }),
@@ -7249,19 +8011,35 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
 
     toolsSvc.register({
       name: 'wb_student_save',
-      description: 'HDS教师工作台·记学生个人信息：className、studentName 必填；可写 gender（男/女）、studentNo、birthDate（YYYY-MM-DD）、guardian、phone、address、note。只改传入的字段，传入空字符串可清空该项；全部清空会自动移除该生资料。',
+      description: 'HDS教师工作台·记学生个人信息：className、studentName 必填。字段：学籍 rollStatus、学籍号 rollNo、身份证号 idCard、性别 gender（男/女）、是否住宿 boarding（是/否）、是否住小饭桌 smallTable（是/否）、小饭桌名称 smallTableName、地址 smallTableAddress、住宿楼层 smallTableFloor、家庭地址 address、监护人 guardian、监护人手机号 guardianPhone、父亲 father、父亲电话 fatherPhone、母亲 mother、母亲电话 motherPhone、家庭情况 familySituation、持卡人 cardHolder、银行卡账号 bankCard、学号 studentNo、出生日期 birthDate（YYYY-MM-DD）、备注 note。只改传入的字段，空字符串清空；全部清空会移除资料。选 smallTable=是 时须带三项小饭桌信息。',
       parameters: {
         type: 'object',
         properties: {
           className: { type: 'string', description: '班级名，如 九(6)班' },
           studentName: { type: 'string', description: '学生姓名（须在班级名单中）' },
+          rollStatus: { type: 'string', description: '学籍，如 在籍 / 借读 / 休学' },
+          rollNo: { type: 'string', description: '学籍号' },
+          idCard: { type: 'string', description: '18 位居民身份证号（校验位合法）；可留空' },
           gender: { type: 'string', description: '男、女或留空' },
-          studentNo: { type: 'string' },
-          birthDate: { type: 'string', description: 'YYYY-MM-DD，可留空' },
-          guardian: { type: 'string', description: '监护人/家长姓名' },
-          phone: { type: 'string', description: '联系电话' },
-          address: { type: 'string' },
-          note: { type: 'string' },
+          boarding: { type: 'string', description: '是否住宿：是、否或留空' },
+          smallTable: { type: 'string', description: '是否住小饭桌：是、否或留空' },
+          smallTableName: { type: 'string', description: '小饭桌名称（smallTable=是 时必填）' },
+          smallTableAddress: { type: 'string', description: '小饭桌地址（smallTable=是 时必填）' },
+          smallTableFloor: { type: 'string', description: '住宿楼层（smallTable=是 时必填）' },
+          address: { type: 'string', description: '家庭地址' },
+          guardian: { type: 'string', description: '监护人姓名' },
+          guardianPhone: { type: 'string', description: '监护人手机号' },
+          phone: { type: 'string', description: '旧字段别名，等同 guardianPhone' },
+          father: { type: 'string', description: '父亲姓名' },
+          fatherPhone: { type: 'string', description: '父亲电话' },
+          mother: { type: 'string', description: '母亲姓名' },
+          motherPhone: { type: 'string', description: '母亲电话' },
+          familySituation: { type: 'string', description: '家庭情况' },
+          cardHolder: { type: 'string', description: '持卡人' },
+          bankCard: { type: 'string', description: '银行卡账号（12-19 位数字）' },
+          studentNo: { type: 'string', description: '学号（旧版扩展字段，可选）' },
+          birthDate: { type: 'string', description: '出生日期 YYYY-MM-DD，可选' },
+          note: { type: 'string', description: '备注（旧版扩展字段，可选）' },
         },
         required: ['className', 'studentName'],
       },
@@ -7272,11 +8050,12 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const sname = String(args.studentName || '').trim();
         const { data } = readData(root());
         const cls = data.classes.find((c) => c.name === wanted) || data.classes.find((c) => c.name.includes(wanted));
-        const r = saveStudentProfileInData(data, cls, sname, args);
+        const r = saveStudentProfileInData(data, cls, sname, Object.assign({}, args, { clear: true }));
         if (!r.ok) return Promise.resolve({ text: r.reason, ok: false });
         writeData(root(), data);
-        if (r.removed) return Promise.resolve({ text: '已清空 ' + cls.name + '｜' + sname + ' 的个人信息', ok: true, removed: true, filled: 0 });
-        return Promise.resolve({ text: '已保存 ' + cls.name + '｜' + sname + ' 的个人信息（' + countStudentProfileFields(r.profile) + '/7 项）', ok: true, removed: false, profile: r.profile });
+        const prog = studentProfileProgress(r.fields || {});
+        if (r.removed) return Promise.resolve({ text: '已清空 ' + cls.name + '｜' + sname + ' 的个人信息', ok: true, removed: true, filled: 0, total: prog.total, complete: false });
+        return Promise.resolve({ text: '已保存 ' + cls.name + '｜' + sname + ' 的个人信息（' + prog.filled + '/' + prog.total + ' 项' + (prog.complete ? '，资料齐全' : '') + '）', ok: true, removed: false, profile: r.profile, filled: prog.filled, total: prog.total, complete: prog.complete });
       },
       presentCall: (a) => ({ card: 'generic', title: '记学生信息：' + String((a && a.studentName) || ''), kind: 'edit' }),
     });
@@ -7483,7 +8262,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       text: () => [
         '用户自建的小工作台（my-workbench v0.2）已装配，数据在 <工作区>/teaching/my-workbench/data.json。',
         '- 班级名单：wb_classes 查、wb_save_class 记；',
-        '- 学生个人信息：wb_student_get 查（按班级/姓名）、wb_student_save 记（按姓名覆盖指定字段，空字符串清空）；',
+        '- 学生个人信息：wb_student_get 查（按班级/姓名），wb_student_save 记（学籍、学籍号、身份证号、住宿、小饭桌、监护人/父母、家庭情况、银行卡等；空字符串清空该项）；增删学生在面板「学生信息」操作；',
         '- 课程表：wb_save_timetable 写每周模板（weekday 1-7），wb_add_lesson 记单次课、wb_lessons 查某天；',
         '- 用户资料与教材版本在 settings.profile（面板首次打开会要求填写）；',
         '- 考试成绩：wb_exam_save 存（七天网络导入或手工录入后都走它）；',
@@ -7502,5 +8281,5 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   log('已加载 ' + JSON.stringify(done));
 }
 
-export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions };
+export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions, ocrTableRowsFromWords, winOCRImage, ocrImage, wbExtractVariantJson, wbFilterVariantItems, wbVariantItemValid, wbVariantDirectPrompt, wbVariantImagesForUnits, wbDirectVariantPart, wbStreamVariantText, wbVariantDirectRoute, ensureAnalysisCropsForRetry };
 export default { apply, inject, name };
