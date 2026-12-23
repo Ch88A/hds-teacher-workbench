@@ -1,0 +1,38 @@
+name: Release marketplace alias
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to sync
+        required: true
+        default: v2.4.1
+
+permissions:
+  contents: write
+
+jobs:
+  sync-alias:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Ensure fixed-name marketplace asset exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          asset="hds-teacher-workbench-${version}.tgz"
+          stable="hds-teacher-workbench.tgz"
+          work="$(mktemp -d)"
+          if ! gh release download "$TAG" --pattern "$asset" --dir "$work"; then
+            npm pack --pack-destination "$work"
+          fi
+          cp "$work/$asset" "$work/$stable"
+          gh release upload "$TAG" "$work/$stable" --clobber
