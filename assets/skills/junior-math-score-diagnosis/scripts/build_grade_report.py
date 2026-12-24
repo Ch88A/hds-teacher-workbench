@@ -60,6 +60,21 @@ def pct(v):
     return None if v is None else round(v * 100, 1)
 
 
+def pretty_class(n):
+    """班级显示名统一成用户班级格式：九年级8班 / 九8班 -> 九（8）班；高一2班 -> 高一（2）班。"""
+    import re as _re
+    s = str(n or '').strip().replace(' ', '')
+    m = _re.match(r'^(初?[一二三]|高[一二三]|[一二三四五六七八九]|[1-9]|1[0-2])年级?(?:[（(](\d{1,2})[）)]|(\d{1,2}))班?$', s)
+    if not m:
+        return s
+    gp, no = m.group(1), m.group(2) or m.group(3)
+    if gp.startswith('初'):
+        gp = {'一': '七', '二': '八', '三': '九'}.get(gp[1], gp)
+    elif gp.isdigit():
+        gp = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'][int(gp)] if 1 <= int(gp) <= 9 else gp
+    return f"{gp}（{int(no)}）班"
+
+
 def load_grade(g):
     with open(os.path.join(DATA, f"scores-{g}.json"), "r", encoding="utf-8") as f:
         d = json.load(f)
@@ -67,6 +82,7 @@ def load_grade(g):
     d["exam"] = d.get("exam") or {}
     for s in d["students"]:
         s["grade"] = g
+        s["class"] = pretty_class(s.get("class"))
     return d
 
 
@@ -473,13 +489,13 @@ def build_docx(data, out):
     sec.right_margin = Cm(1.5)
 
     para(doc, (TITLE + " · " if TITLE else "") + f"初中{SUBJ}质量分析", 19, True, NAVY, "center", before=0, after=2)
-    para(doc, f"七 / 八 / 九年级｜满分 {FULL:g}｜逐年级小题得分 + 逐班失分分析｜不列学生个人分数",
+    para(doc, f"{' / '.join(g['grade'] for g in data)}｜满分 {FULL:g}｜逐题得分 + 逐班失分分析｜不列学生个人分数",
          9.5, False, GRAY, "center", after=2)
     total = sum(g["stats"]["n"] for g in data)
     para(doc, f"参考 {total} 人｜{len(data)} 个年级｜{sum(len(g['classes']) for g in data)} 个教学班"
               f"｜生成时间 {datetime.now().strftime('%Y-%m-%d %H:%M')}", 8.5, False, GRAY, "center", after=6)
 
-    h1(doc, "一、三个年级总体情况")
+    h1(doc, f"一、{' / '.join(g['grade'] for g in data)}总体情况")
     rows = []
     for g in data:
         s = g["stats"]
@@ -524,7 +540,7 @@ def build_docx(data, out):
             txt += f" 区分度 <0.2 的题：第{'、'.join(x['no'] for x in bad)}题（对总分区分弱，建议复盘命题）。"
         para(doc, txt, 8.6, False, None, after=2)
 
-    h1(doc, "三、逐年级小题得分")
+    h1(doc, "三、逐题得分" if len(data) == 1 else "三、逐年级小题得分")
     para(doc, "题号 11-14 为填空题合并计分（20 分）；得分率 = 年级均分 ÷ 该题满分；知识点按原卷逐题对应。",
          8.5, False, GRAY)
     for g in data:
@@ -767,6 +783,19 @@ def build_xlsx(data, out):
 FONT = "微软雅黑"
 
 
+# 学校统一 PPT 背景（来自用户提供的校方模板）：封面用原图，内容页用同一背景（去掉封面右下角日期/学校/汇报人，避免重复遮挡）。
+_PPT_ASSET_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'assets'))
+_PPT_BG = os.path.join(_PPT_ASSET_DIR, 'grade-report-bg.png')
+_PPT_BG_CONTENT = os.path.join(_PPT_ASSET_DIR, 'grade-report-bg-content.png')
+
+
+def _add_school_bg(slide, cover=False):
+    p = _PPT_BG if cover else _PPT_BG_CONTENT
+    if os.path.exists(p):
+        slide.shapes.add_picture(p, 0, 0, width=Inches(13.333), height=Inches(7.5))
+
+
+
 def _ea(run):
     rPr = run._r.get_or_add_rPr()
     ea = rPr.find(pqn("a:ea"))
@@ -815,17 +844,17 @@ def srect(slide, x, y, w, h, fill=(0xF2, 0xF5, 0xF9), radius=True):
 
 
 def sheader(slide, title, kicker=""):
-    srect(slide, 0, 0, 13.333, 0.08, BRAND_LINE, radius=False)
-    stext(slide, 0.62, 0.32, 11.9, 0.7, title, 26, True, NAVY)
+    # 学校 logo 在左上角：标题从 logo 右侧起排，正文仍然从 0.62 起。
+    srect(slide, 2.42, 0.34, 0.09, 0.56, BRAND, radius=False)
+    stext(slide, 2.62, 0.26, 9.35, 0.72, title, 25, True, NAVY)
     if kicker:
-        stext(slide, 0.64, 1.0, 11.9, 0.4, kicker, 11.5, False, GRAY)
-    srect(slide, 0.62, 1.4, 12.1, 0.02, (0xD6, 0xDF, 0xEA), radius=False)
+        stext(slide, 2.64, 0.98, 9.35, 0.38, kicker, 11.3, False, GRAY)
+    srect(slide, 0.62, 1.43, 12.1, 0.015, (0xD6, 0xDF, 0xEA), radius=False)
 
 
 def sfooter(slide, page):
-    stext(slide, 0.62, 7.05, 8, 0.3, (TITLE + " · " if TITLE else "") + f"{SUBJ}质量分析", 9, False, GRAY)
-    if not _TPL_MODE:
-        stext(slide, 11.8, 7.05, 1, 0.3, str(page), 9, False, GRAY, PP_ALIGN.RIGHT)
+    # 底部彩色条属于学校模板背景；页码放右上角，避免压住背景。
+    stext(slide, 12.12, 0.31, 0.58, 0.32, f"{page:02d}", 9.5, True, BRAND, PP_ALIGN.RIGHT)
 
 
 def schart(slide, kind, x, y, w, h, cats, series, fmt="0.0", maxv=None, legend=None,
@@ -948,8 +977,10 @@ BRAND = (0x00, 0x7A, 0x8F)
 BRAND_LINE = (0x00, 0x9D, 0xC1)  # 细装饰线，不承载文字
 
 
-def _slide(prs):
-    return prs.slides.add_slide(_LAYOUT or prs.slide_layouts[6])
+def _slide(prs, cover=False):
+    s = prs.slides.add_slide(_LAYOUT or prs.slide_layouts[6])
+    _add_school_bg(s, cover=cover)
+    return s
 
 
 def _set_shape_text(sh, text):
@@ -1014,8 +1045,15 @@ def slide_bands(prs, data, page):
         n = len(tot) or 1
         for (lo, hi, name), ser in zip(bands, series):
             ser[1].append(round(sum(1 for v in tot if lo <= v < hi) / n * 100, 1))
-    schart(s, XL_CHART_TYPE.COLUMN_STACKED, 0.62, 1.55, 12.1, 4.0, cats, series, fmt="0.0", maxv=100,
-           legend=True, colors=[(0x0E, 0x74, 0x90), NAVY, GREEN, AMBER, RED], red_below=None)
+    if len(data) == 1:
+        # 单一年级：直接画五个分数段的占比柱，信息更清楚，不画一根占满的堆叠柱。
+        one = series[0][1] if series else []
+        schart(s, XL_CHART_TYPE.COLUMN_CLUSTERED, 0.62, 1.55, 12.1, 4.0, [b[2] for b in bands],
+               [("占比%", [ser[1][0] for ser in series])], fmt="0.0", maxv=100, legend=False,
+               colors=[(0x0E, 0x74, 0x90)], red_below=None)
+    else:
+        schart(s, XL_CHART_TYPE.COLUMN_STACKED, 0.62, 1.55, 12.1, 4.0, cats, series, fmt="0.0", maxv=100,
+               legend=True, colors=[(0x0E, 0x74, 0x90), NAVY, GREEN, AMBER, RED], red_below=None)
     notes = []
     for g in data:
         tot = [x["total"] for x in g["students"] if x.get("total") is not None]
@@ -1301,7 +1339,7 @@ def _crit_by_class(prs, g, page, part=0):
     parts = [classes[i:i + chunk] for i in range(0, len(classes), chunk)] or [[]]
     part = min(part, len(parts) - 1)
     sel = parts[part]
-    sheader(s, f"{g['grade']}临界生名单（按班）", f"全年 {total} 人；本页第 {part + 1}/{len(parts)} 组，仅限内部教学使用")
+    sheader(s, f"{g['grade']}临界生名单（按班）", f"全年级 {total} 人；本页第 {part + 1}/{len(parts)} 组，仅限内部教学使用")
     y = 1.48
     for c in sel:
         tea = next((z.get("teacher") for z in g["students"] if z["class"] == c and z.get("teacher")), "")
@@ -1325,61 +1363,90 @@ def _crit_by_class(prs, g, page, part=0):
 
 def build_pptx(data, out, template=None, title="", prev=None):
     global _LAYOUT, HEAD_FILL, _TPL_MODE
-    tpl = template if template and os.path.exists(template) else None
-    if tpl:
-        prs, cover, _LAYOUT = _open_template(tpl)
-        HEAD_FILL = BRAND
-        _TPL_MODE = True
-        _fill_template_cover(cover, data, title)
-    else:
-        _TPL_MODE = False
-        prs = Presentation()
-        prs.slide_width = Inches(13.333)
-        prs.slide_height = Inches(7.5)
+    # 学校统一模板背景：封面用用户提供的原图；内容页沿用同一背景（去掉只属于封面的日期/学校/汇报人，防止正文压字）。
+    _LAYOUT = None
+    _TPL_MODE = False
+    HEAD_FILL = BRAND
+    prs = Presentation()
+    prs.slide_width = Inches(13.333)
+    prs.slide_height = Inches(7.5)
+    grades = " / ".join(g["grade"] for g in data)
+    total = sum(g["stats"]["n"] for g in data)
+    n_classes = sum(len(g["classes"]) for g in data)
 
-        # 封面
-        s = _slide(prs)
-        srect(s, 0, 0, 13.333, 7.5, NAVY, radius=False)
-        srect(s, 0, 5.4, 13.333, 2.1, (0x17, 0x2E, 0x45), radius=False)
-        stext(s, 0.9, 1.6, 11.6, 0.5, f"初中{SUBJ} · 考后质量分析", 15, False, (0x9F, 0xC5, 0xE8))
-        stext(s, 0.9, 2.15, 11.6, 1.2, TITLE or "质量分析", 40, True, (0xFF, 0xFF, 0xFF))
-        stext(s, 0.9, 3.45, 11.6, 0.5, f"七 / 八 / 九年级 · {SUBJ} · 逐年级小题 + 逐班失分诊断",
-              16, False, (0xD6, 0xE4, 0xF2))
-        total = sum(g["stats"]["n"] for g in data)
-        stext(s, 0.9, 4.05, 11.6, 0.4,
-              f"{total} 人｜{sum(len(g['classes']) for g in data)} 个教学班｜满分 {FULL:g}",
-              12, False, (0x9F, 0xC5, 0xE8))
-        stext(s, 0.9, 6.5, 11.6, 0.4,
-              f"生成 {datetime.now().strftime('%Y-%m-%d %H:%M')}　·　只到年级/班级/题目，不列学生个人分数",
-              10, False, (0x9F, 0xC5, 0xE8))
+    # 封面：直接铺学校原图；标题放在左侧留白区，避开左上 logo 和右下日期/学校/汇报人。
+    s = _slide(prs, cover=True)
+    stext(s, 0.92, 1.33, 9.4, 0.42, f"初中{SUBJ} · 考后质量分析", 14.5, True, BRAND)
+    srect(s, 0.94, 1.88, 0.76, 0.06, BRAND, radius=False)
+    cover_main = (TITLE or "").strip() or (title.split(" · ")[0] if title else "质量分析")
+    stext(s, 0.9, 2.02, 9.85, 1.0, cover_main, 36 if len(cover_main) <= 18 else 30, True, NAVY)
+    sub_cover = (f"{SUBJ}质量分析 · 逐题得分 + 逐班失分诊断 + 试卷质量" if len(data) == 1
+                 else f"{grades} · {SUBJ} · 逐年级小题 + 逐班失分诊断")
+    stext(s, 0.92, 3.42, 9.7, 0.52, sub_cover, 17, False, GRAY)
+    stext(s, 0.92, 4.04, 9.7, 0.42, f"{total} 人｜{n_classes} 个教学班｜满分 {FULL:g}", 12.5, False, NAVY)
+    stext(s, 0.92, 6.48, 7.6, 0.34, "只到年级/班级/题目，不列学生个人分数", 9.5, False, GRAY)
 
     page = 2
 
     # 总体
     s = _slide(prs)
-    sheader(s, "三个年级总体", "同一标尺：及格 ≥90、优秀 ≥120、低分 <60")
-    for i, g in enumerate(data):
+    grade_span = " / ".join(g["grade"] for g in data)
+    sheader(s, f"{grade_span}总体", f"同一标尺：及格 ≥{PASS:g}、优秀 ≥{GOOD:g}、低分 <{LOW:g}")
+    if len(data) == 1:
+        # 单个年级（只分析用户所在年级）：顶部 KPI 卡片 + 三率横向条形图 + 年级画像，避免单柱大图显得空。
+        g = data[0]
         st = g["stats"]
-        x = 0.62 + i * 4.1
-        srect(s, x, 1.6, 3.9, 1.55, (0xF2, 0xF5, 0xF9))
-        stext(s, x + 0.2, 1.7, 3.5, 0.4, g["grade"], 13, True, NAVY)
-        stext(s, x + 0.2, 2.05, 1.8, 0.6, f"{st['avg']}", 26, True, NAVY)
-        stext(s, x + 0.2, 2.6, 3.4, 0.35, f"均分｜及格率 {st['pass_rate']}%｜低分率 {st['low_rate']}%",
-              10, False, GRAY)
-    rows = []
-    for g in data:
-        st = g["stats"]
-        rows.append([g["grade"], len(g["classes"]), st["n"], st["avg"], st["pass_rate"],
-                     st["good_rate"], st["low_rate"], st["max"], st["min"]])
-    cats = [r[0] for r in rows]
-    schart(s, XL_CHART_TYPE.COLUMN_CLUSTERED, 0.62, 3.35, 12.1, 3.25, cats,
-           [("及格率%", [r[4] for r in rows]), ("优秀率%", [r[5] for r in rows]),
-            ("低分率%", [r[6] for r in rows])], maxv=100, legend=True)
+        cards = [("参考人数", f"{st['n']} 人", BRAND), ("均分", str(st['avg']), NAVY), ("及格率", f"{st['pass_rate']}%", GREEN),
+                 ("优秀率", f"{st['good_rate']}%", BRAND), ("低分率", f"{st['low_rate']}%", RED),
+                 ("最高 / 最低", f"{st['max']} / {st['min']}", NAVY)]
+        gap0 = 0.14; cw0 = (12.1 - gap0 * (len(cards) - 1)) / len(cards)
+        for i, (lab, val, col) in enumerate(cards):
+            x = 0.62 + i * (cw0 + gap0)
+            soft = (0xFD, 0xF3, 0xF2) if i == 4 else (0xF2, 0xF8, 0xFA)
+            srect(s, x, 1.6, cw0, 1.12, soft)
+            srect(s, x + 0.16, 1.73, 0.34, 0.045, col, radius=False)
+            stext(s, x + 0.16, 1.82, cw0 - 0.28, 0.3, lab, 9.2, False, GRAY)
+            stext(s, x + 0.16, 2.13, cw0 - 0.28, 0.44, val, 21 if i != 5 else 16.5, True, col)
+        stext(s, 0.62, 2.92, 6.0, 0.32, "三项比例（占参考人数）", 11, True, NAVY)
+        schart(s, XL_CHART_TYPE.BAR_CLUSTERED, 0.5, 3.22, 6.05, 2.55, ["及格率", "优秀率", "低分率"],
+               [("占比%", [st['pass_rate'] or 0, st['good_rate'] or 0, st['low_rate'] or 0])],
+               fmt="0.0", maxv=100, legend=False, red_below=None)
+        # 右侧：年级画像（数据密度高，但保持 4 行短句，不溢出版面）
+        srect(s, 6.92, 3.22, 5.8, 2.55, (0xF7, 0xFA, 0xFC))
+        tot = [x["total"] for x in g["students"] if x.get("total") is not None]
+        lowp = sum(1 for v in tot if v < LOW) / (len(tot) or 1) * 100
+        midp = sum(1 for v in tot if LOW <= v < PASS) / (len(tot) or 1) * 100
+        stext(s, 7.14, 3.4, 5.35, 0.35, "年级画像", 12.5, True, NAVY)
+        stext(s, 7.14, 3.85, 5.35, 1.65, [
+            f"· 参考 {st['n']} 人（缺考 {st.get('absent', 0)} 人），共 {len(g['classes'])} 个教学班；年级均分 {st['avg']} / {FULL:g}。",
+            f"· 中位数 {st['median']}，标准差 {st['stdev']}，最高 {st['max']}、最低 {st['min']}；低分占比 {lowp:.1f}%，{LOW:g}–{PASS:g} 分段占 {midp:.1f}%。",
+            f"· 及格 {st['pass_n']} 人（{st['pass_rate']}%）、优秀 {st['good_n']} 人（{st['good_rate']}%）、低分 {st['low_n']} 人（{st['low_rate']}%）。",
+        ], 10.2, False, INK, line=1.45)
+        stext(s, 0.62, 6.12, 12.1, 0.42, "看结构、看班级、看题目：后续依次展开分数段、临界生、班级对比、试卷质量与逐题失分诊断。", 10.0, False, GRAY)
+    else:
+        for i, g in enumerate(data):
+            st = g["stats"]
+            x = 0.62 + i * 4.1
+            srect(s, x, 1.6, 3.9, 1.55, (0xF2, 0xF5, 0xF9))
+            stext(s, x + 0.2, 1.7, 3.5, 0.4, g["grade"], 13, True, NAVY)
+            stext(s, x + 0.2, 2.05, 1.8, 0.6, f"{st['avg']}", 26, True, NAVY)
+            stext(s, x + 0.2, 2.6, 3.4, 0.35, f"均分｜及格率 {st['pass_rate']}%｜低分率 {st['low_rate']}%",
+                  10, False, GRAY)
+        rows = []
+        for g in data:
+            st = g["stats"]
+            rows.append([g["grade"], len(g["classes"]), st["n"], st["avg"], st["pass_rate"],
+                         st["good_rate"], st["low_rate"], st["max"], st["min"]])
+        cats = [r[0] for r in rows]
+        schart(s, XL_CHART_TYPE.COLUMN_CLUSTERED, 0.62, 3.35, 12.1, 3.25, cats,
+               [("及格率%", [r[4] for r in rows]), ("优秀率%", [r[5] for r in rows]),
+                ("低分率%", [r[6] for r in rows])], maxv=100, legend=True)
     sfooter(s, page); page += 1
 
     page = slide_bands(prs, data, page)
     page = slide_critical(prs, data, page)
-    page = slide_compare(prs, data, prev or {}, page)
+    if prev and any(g["grade"] in prev for g in data):
+        page = slide_compare(prs, data, prev, page)
 
     # 试卷质量
     s = _slide(prs)
@@ -1408,7 +1475,7 @@ def build_pptx(data, out, template=None, title="", prev=None):
                 col = RED
             stext(s, cx + 0.04, ry + 0.1, cw - 0.08, 0.3, str(v), 8.8, j == 0, col, PP_ALIGN.CENTER)
             cx += cw
-    y = 1.55 + 0.36 + 3 * 0.55 + 0.35
+    y = 1.55 + 0.36 + len(data) * 0.55 + 0.35
     notes = []
     for g in data:
         q = g["stats"].get("paper") or {}
@@ -1420,11 +1487,22 @@ def build_pptx(data, out, template=None, title="", prev=None):
                      f"区分度均值 {q.get('d_avg')}（最低 {q.get('d_min')}）")
     stext(s, 0.6, y, 12.2, 0.4, "读卷结论", 11.5, True, NAVY)
     stext(s, 0.6, y + 0.35, 12.2, 1.6, [f"· {x}" for x in notes], 10.6, False, INK, line=1.35)
-    stext(s, 0.6, 5.6, 12.2, 0.8,
-          ["结论：七年级偏易、区分度偏低，班际排名要谨慎看；八年级、九年级偏难，低分率里有命题因素，",
-           "教学建议要把「没学会」和「没学过/超进度」分开，别把命题难度算到学生头上。"],
-          10.5, False, NAVY, line=1.35)
-    stext(s, 0.6, 6.5, 12.2, 0.5,
+    concl = []
+    for g in data:
+        q = g["stats"].get("paper") or {}
+        pv = q.get("P") or 0
+        tg = "偏难" if pv < 0.55 else ("偏易" if pv > 0.65 else "难度合适")
+        concl.append(f"{g['grade']}：P={pv}（{tg}）、α={float(q.get('alpha') or 0):.2f}；"
+                     f"易中难={round((q.get('easy_p') or 0)/FULL*100)}:"
+                     f"{round((q.get('mid_p') or 0)/FULL*100)}:{round((q.get('hard_p') or 0)/FULL*100)}%；"
+                     f"区分度均值 {q.get('d_avg')}（最低 {q.get('d_min')}）。")
+    if len(data) == 1:
+        concl.append("教学建议：把「没学会」和「没学过/超进度」分开，别把命题难度算到学生头上。")
+    else:
+        concl.append("跨年级只作参考：不同年级生源与进度不同；教学建议要把「没学会」和「没学过/超进度」分开，别把命题难度算到学生头上。")
+    concl_y = (y + 1.35) if len(data) == 1 else 5.55
+    stext(s, 0.6, concl_y, 12.2, 0.95, concl, 10.1, False, NAVY, line=1.36)
+    stext(s, 0.6, (concl_y + 1.0) if len(data) == 1 else 6.5, 12.2, 0.5,
           "P<0.55 偏难：低分率高有命题因素；P>0.65 偏易：区分度会下降，排名要谨慎看。", 9, False, GRAY)
     sfooter(s, page); page += 1
 
@@ -1534,7 +1612,7 @@ def build_pptx(data, out, template=None, title="", prev=None):
     s = _slide(prs)
     sheader(s, "共性问题与四周行动", "每条都可检测：谁做、做什么、怎么算做到了")
     rows = [
-        ("第 1 周", "备课组", "按各年级「失分过半」的题集体备课，统一讲法与例题", "同题异构 + 当堂检测"),
+        ("第 1 周", "备课组", "按本年级「失分过半」的题集体备课，统一讲法与例题", "同题异构 + 当堂检测"),
         ("第 1 周", "任课教师", "本班失分过半题原题重做，收齐批改", "重做正确率 ≥ 80%"),
         ("第 2 周", "任课教师", "每天 10 分钟基础小测（选择前 8 + 填空前 2）", "小测均分 ≥ 85%"),
         ("第 3 周", "备课组", "同结构变式卷限时训练（选择填空 35 分钟）", "基础题得分率 +5pt"),
@@ -1620,7 +1698,7 @@ def main(argv=None):
         print(f"  {d['grade']}：{st['n']} 人｜均分 {st['avg']}｜及格 {st['pass_rate']}%"
               f"｜优秀 {st['good_rate']}%｜低分 {st['low_rate']}%")
 
-    tag = "".join(g[0] for g in GRADES) + f"{len(GRADES)}年级"
+    tag = GRADES[0] if len(GRADES) == 1 else ("".join(g[0] for g in GRADES) + f"{len(GRADES)}年级")
     stem = f"{a.prefix}-{tag}"
     docx_out = os.path.join(OUT, stem + ".docx")
     xlsx_out = os.path.join(OUT, stem + ".xlsx")
@@ -1648,6 +1726,8 @@ def main(argv=None):
                 prev[g] = json.load(open(pp, encoding="utf-8"))
                 prev[g]["grade"] = g
                 prev[g]["exam"] = prev[g].get("exam") or {}
+                for s0 in prev[g].get("students", []):
+                    s0["class"] = pretty_class(s0.get("class"))
                 prev[g]["stats"], _prev_present = stats_block(prev[g]["students"], prev[g]["items"])
                 prev[g]["classes"], prev[g]["layers"] = class_rows(prev[g])
     build_pptx(data, pptx_out, template=tpl, title=title, prev=prev)

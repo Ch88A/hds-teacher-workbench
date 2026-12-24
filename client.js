@@ -2696,7 +2696,6 @@ window.__ModuleLoader__.load({
           h('span', { style: { fontSize: '12px', color: '#6b7280' } }, '成绩分析报告'),
           h('b', { 'data-wb-report-title': '1', style: { fontSize: '15px', color: '#1F3B57' } }, (ov && ov.examName) || (ins.analysis && ins.analysis.examName) || '班级诊断'),
           h('span', { style: { fontSize: '12px', color: '#8f959e' } }, String((ins.analysis && ins.analysis.date) || '').slice(0, 16)),
-          h('span', { style: { fontSize: '11.5px', padding: '2px 9px', borderRadius: '999px', background: '#E6F4F1', color: '#12808A', fontWeight: 600, whiteSpace: 'nowrap' } }, '已自动同步' + (syncAt ? ' · ' + String(syncAt).slice(11, 16) : '')),
           h('span', { style: { fontSize: '11.5px', color: '#6b7280', whiteSpace: 'nowrap' } }, '班级名单 ' + ((cl.students || []).length) + ' 人 · 错题库 ' + ((data.errorBank || []).length) + ' 题' + (syncMeta && syncMeta.examName ? ' · 来源：' + syncMeta.examName : '')),
           h('span', { style: { marginLeft: 'auto' } }),
           h('a', { href: API + 'analysis/file?classId=' + encodeURIComponent(cl.id) + (repAid ? '&analysisId=' + encodeURIComponent(repAid) : '') + '&kind=xlsx', style: { fontSize: '12.5px', color: '#12808A', textDecoration: 'none', marginRight: '10px' } }, '下载 Excel'),
@@ -2787,7 +2786,6 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', fontSize: '12.5px' } },
             h('input', { value: pQ, onChange: (e) => setPQ(e.target.value), placeholder: '搜索学生姓名…', style: { width: '220px', height: '30px', padding: '0 8px', borderRadius: '8px', border: '1px solid #d9dde3', fontSize: '12.5px' } }),
             h('span', { style: { color: '#6b7280' } }, '共 ' + files.length + ' 份补弱练习' + (kw ? '，匹配 ' + shown.length + ' 份' : '')),
-            h('span', { style: { fontSize: '11.5px', padding: '2px 9px', borderRadius: '999px', background: '#E6F4F1', color: '#12808A', fontWeight: 600 } }, '已自动同步' + (syncAt ? ' · ' + String(syncAt).slice(11, 16) : '') + (practice && practice.examName ? ' · ' + practice.examName : '')),
             h('span', { style: { marginLeft: 'auto' } }),
             practice && practice.dir ? h('button', { type: 'button', style: btnS2, onClick: () => actions.postRaw('open', { path: practice.dir }) }, '打开练习文件夹') : null),
           files.length
@@ -5439,6 +5437,7 @@ window.__ModuleLoader__.load({
           const r = await actions.postRaw('grade-reports/generate', {
             examName,
             subject: cmpSubjectNow,
+            grade: ((data.profile || {}).grade) || '',
             examNames: (activeExam ? activeExam.records : []).map((e) => String((e && e.name) || '')),
           });
           if (r && r.ok) {
@@ -6662,8 +6661,9 @@ window.__ModuleLoader__.load({
           const r = await actions.postRaw('classes/save', { id: old.id || undefined, name: nm, students: roster });
           if (!r || !r.ok) { setErr((r && r.reason) || '保存失败，请刷新后重试'); return; }
           await actions.reload();
+          const savedName = (r && r.class && r.class.name) || nm;
           if (onSaved) onSaved(r.class, old);
-          actions.toast(editing ? ('已更新班级「' + nm + '」，班级学情同步生效') : ('已创建班级「' + nm + '」，并加入任教班级'));
+          actions.toast(editing ? ('已更新班级「' + savedName + '」，班级学情同步生效') : ('已创建班级「' + savedName + '」，并加入任教班级'));
           onClose();
         } catch (e) { setErr(String((e && e.message) || e)); }
         finally { setBusy(false); }
@@ -6671,10 +6671,11 @@ window.__ModuleLoader__.load({
       const txtStyle = { width: '100%', boxSizing: 'border-box', border: '1px solid #d9dde3', borderRadius: '8px', padding: '8px 10px', fontSize: '12.5px', lineHeight: 1.6, fontFamily: 'inherit', color: '#1f2329', background: '#fff' };
       return h(Modal, { title: editing ? '修改班级' : '创建班级', onClose },
         h('div', { className: 'wb-field' }, h('span', null, '班级名称'),
-          h('input', { autoFocus: true, value: name, placeholder: '如 三（1）班 / 三年级1班 / 九（6）', onChange: (e) => { setName(e.target.value); if (err) setErr(''); }, onKeyDown: (e) => { if (e.key === 'Enter' && !e.shiftKey) submit(); } })),
+          h('input', { autoFocus: true, value: name, placeholder: '统一格式：九（7）班 / 三（1）班 / 高一（2）班', onChange: (e) => { setName(e.target.value); if (err) setErr(''); }, onKeyDown: (e) => { if (e.key === 'Enter' && !e.shiftKey) submit(); } })),
+        h('div', { className: 'wb-note', style: { marginTop: '4px' } }, '统一班级名称：年级简称 +（班号）+班，如「九（7）班」。输入「九年级7班」「九(7)」「九7班」也会自动规范成同一格式。'),
         h('div', { className: 'wb-field' }, h('span', null, '学生名单（可留空；每行一个，也可用逗号、顿号分隔）'),
           h('textarea', { value: roster, rows: 7, placeholder: '张三\n李四\n王五', spellCheck: false, onChange: (e) => setRoster(e.target.value), style: Object.assign({}, txtStyle, { minHeight: '128px', resize: 'vertical' }) })),
-        h('div', { className: 'wb-note' }, editing ? '改名后，个人资料的任教班级、班级学情、课程表、成绩分析和学生信息会同步显示新名字。' : '创建后会自动加入「我的任教班级」，可在个人资料里勾选/取消，并继续修改班名或名单。'),
+        h('div', { className: 'wb-note' }, editing ? '班级名称统一显示为「九（7）班」格式；改名后，个人资料的任教班级、班级学情、课程表、成绩分析和学生信息会同步新名字。' : '创建后会自动加入「我的任教班级」，可在个人资料里勾选/取消，并继续修改班名或名单。'),
         err ? h('div', { className: 'wb-note', style: { color: '#b4232c', marginTop: '6px' } }, err) : null,
         h('div', { className: 'wb-actions' },
           h('button', { type: 'button', className: 'wb-btn', onClick: onClose }, '取消'),

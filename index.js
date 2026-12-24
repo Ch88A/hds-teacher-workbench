@@ -66,7 +66,104 @@ function sameClass(aName, bName) {
   return true;
 }
 
-/* ================= 多学科支持 ================= */
+/** 统一班级命名：把「九年级7班」「九(7)」「九（7）」「九7班」「九年级（7）班」等规范成「九（7）班」，小学/初中用年级简称，高中用「高一（2）班」。 */
+function wbCanonicalClassName(raw) {
+  let s = String(raw == null ? '' : raw).normalize('NFKC').replace(/\s+/g, '');
+  let grade = ''; let no = '';
+  let mh = /^(高[一二三])(?:年级)?(?:\((\d{1,2})\)|(\d{1,2}))班?$/.exec(s);
+  let m = /^(初[一二三]|初[一二三]年级|[一二三四五六七八九]|[1-9]|1[0-2])(?:年级)?(?:\((\d{1,2})\)|(\d{1,2}))班?$/.exec(s);
+  if (mh) { grade = mh[1]; no = mh[2] || mh[3]; }
+  else if (m) {
+    const gp = m[1]; no = m[2] || m[3];
+    if (gp.startsWith('初')) { const k = { '一': 7, '二': 8, '三': 9 }[gp[1]] || 0; grade = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'][k] || ''; }
+    else if (/^\d+$/.test(gp)) { const n0 = Number(gp); grade = n0 >= 1 && n0 <= 9 ? ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'][n0] : ''; }
+    else grade = gp;
+  }
+  if (!grade || !no || !/^\d{1,2}$/.test(String(no)) || Number(no) < 1 || Number(no) > 99) return '';
+  return grade + '（' + String(Number(no)) + '）班';
+}
+
+/** 现有班级名一次性规范化（幂等）：同时同步 data 内所有 className、profile.classes 与课程表，班级 id 不变。 */
+function wbNormalizeAllClassNames(rootDir) {
+  try {
+    const { data } = readData(rootDir);
+    const classes = data.classes || [];
+    const map = {}; const idMap = {}; const changes = [];
+    const used = new Set(classes.map((c) => c.name));
+    for (const cls of classes) {
+      const to = wbCanonicalClassName(cls.name);
+      if (!to || to === cls.name) continue;
+      if (classes.some((c) => c !== cls && c.name === to)) continue;
+      map[cls.name] = to; idMap[cls.id] = to; used.delete(cls.name); used.add(to); changes.push([cls.name, to]);
+    }
+    /* 即使班级名已规范，也修复之前改名遗留的旧 className 引用（按 classId 以当前班级名为准）。 */
+    if (!changes.length) {
+      let stale = 0;
+      const idCur = {}; for (const cls of classes) idCur[cls.id] = cls.name;
+      const w0 = (x) => { if (!x || typeof x !== 'object') return; if (Array.isArray(x)) { x.forEach(w0); return; } if (x.classId && idCur[x.classId] && typeof x.className === 'string' && x.className !== idCur[x.classId]) { x.className = idCur[x.classId]; stale += 1; } for (const k of Object.keys(x)) w0(x[k]); };
+      w0(data);
+      if (stale > 0) { writeData(rootDir, data); return { changed: 0, changes: [], refsFixed: stale }; }
+      return { changed: 0, changes: [] };
+    }
+    for (const cls of classes) { if (map[cls.name]) cls.name = map[cls.name]; }
+    const idCur2 = {}; for (const c of classes) idCur2[c.id] = c.name;
+    if (data.settings && data.settings.profile && Array.isArray(data.settings.profile.classes)) {
+      data.settings.profile.classes = data.settings.profile.classes.map((x) => map[x] || x);
+    }
+    const seen = new WeakSet();
+    const walk = (x) => {
+      if (!x || typeof x !== 'object' || seen.has(x)) return; seen.add(x);
+      if (Array.isArray(x)) { x.forEach(walk); return; }
+      if (x.classId && idCur2[x.classId] && typeof x.className === 'string') x.className = idCur2[x.classId];
+      else if (typeof x.className === 'string' && map[x.className]) x.className = map[x.className];
+      for (const k of Object.keys(x)) { if (k !== 'settings') walk(x[k]); }
+    };
+    walk(data);
+    try {
+      const ctFile = join(rootDir, 'teaching', 'course-table', 'data.json');
+      if (existsSync(ctFile)) {
+        const ct = wbReadVaultJson(ctFile, rootDir, 'course');
+        if (ct) {
+          let hit = 0; const cwalk = (x) => { if (!x || typeof x !== 'object') return; if (Array.isArray(x)) { x.forEach(cwalk); return; } if (typeof x.className === 'string' && map[x.className]) { x.className = map[x.className]; hit += 1; } for (const k of Object.keys(x)) cwalk(x[k]); };
+          cwalk(ct);
+          if (hit) wbWriteVaultJson(ctFile, ct, rootDir, 'course');
+        }
+      }
+    } catch { /* 课程表同步失败不阻止班级迁移 */ }
+    writeData(rootDir, data);
+    return { changed: changes.length, changes };
+  } catch (e) { return { changed: 0, changes: [], reason: String((e && e.message) || e).slice(0, 140) }; }
+}
+
+/** 把任意「九年级 / 九 / 高一 / 某班名」转成标准年级名（九年级 / 高一）。 */
+function wbGradeFullFromText(v) {
+  const t = classToken(String(v || ''));
+  if (!t.grade) return '';
+  return gradeFullName(t.grade);
+}
+/**
+ * 解析「用户所在年级」：只允许生成本年级报告，不跨年级。优先级：显式传参 → 用户资料 grade → 资料任教班级 →
+ * 本次考试名里的年级 → 全部班级（仅当只有一个年级时）。无法唯一确定则拒绝生成并提示去个人资料填写。
+ */
+function wbResolveUserGrade(rootDir, opts) {
+  let data = {};
+  try { data = readData(rootDir).data || {}; } catch { data = {}; }
+  const o = opts || {}; const prof = (data.settings && data.settings.profile) || {};
+  const one = (v) => wbGradeFullFromText(v);
+  const uniqueOf = (arr) => { const gs = new Set((Array.isArray(arr) ? arr : []).map((x) => one(x)).filter(Boolean)); return gs.size === 1 ? Array.from(gs)[0] : ''; };
+  if (o.grade) { const g0 = one(o.grade); if (g0) return g0; }
+  if (o.classId) { const cc = (data.classes || []).find((c) => c.id === o.classId); if (cc) { const g1 = one(cc.name); if (g1) return g1; } }
+  if (o.className) { const g2 = one(o.className); if (g2) return g2; }
+  if (prof.grade) { const g3 = one(prof.grade); if (g3) return g3; }
+  /* 任教班级只有同一个年级时才用它推断；跨年级任教且没填年级则必须显式带本次考试/班级，不猜。 */
+  let g4 = uniqueOf(prof.classes); if (g4) return g4;
+  let g5 = uniqueOf(o.classNames); if (g5) return g5;
+  if (o.examName) { const g6 = one(o.examName); if (g6) return g6; }
+  let g7 = uniqueOf(o.examNames); if (g7) return g7;
+  return uniqueOf((data.classes || []).map((c) => c.name));
+}
+
+/* ================= 多学科支持 ================= *//* ================= 多学科支持 ================= *//* ================= 多学科支持 ================= */
 const WB_COMMON_SUBJECTS = ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理', '道德与法治', '科学', '信息技术', '体育', '音乐', '美术', '心理'];
 const WB_SUBJECT_ALIASES = { '道法': '道德与法治', '思想品德': '道德与法治', '思想政治': '政治', '思政': '政治', '外语': '英语', '英文': '英语', '生物与地理': '生物', '信息': '信息技术', '信息技术教育': '信息技术', '劳作': '劳动', '通用技术': '通用技术' };
 function wbNormSubject(v, fallback = '') {
@@ -2611,6 +2708,7 @@ async function wbRunBootstrapInner(rootDir) {
       WB_RUNTIME.missing = missing.slice();
     }
     if (!missing.length) {
+      try { const cr = wbNormalizeAllClassNames(rootDir); WB_RUNTIME.renamedClasses = cr.changed || 0; } catch { WB_RUNTIME.renamedClasses = 0; }
       /* 历史数据自愈：旧版答题卡目录命名错误（学科前缀/跨班学号缓存）自动改名并重建报告，让预览/原图/下载立即恢复。 */
       try { const sr = wbRepairAllAnswerSheets(rootDir); WB_RUNTIME.repairedSheets = sr.repaired || 0; } catch { WB_RUNTIME.repairedSheets = 0; }
     }
@@ -4508,7 +4606,9 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         try { await autoImportFourRate(); } catch { /* 后面仍可用已填老师生成 */ }
         const { data } = readData(root());
         const subject = wbNormSubject(b.subject || (data.settings.profile || {}).subject || '数学', '数学');
-        const grade = String((data.settings.profile || {}).grade || '').trim();
+        /* 只生成用户所在年级：不跨年级、不把其他年级放进同一份报告。 */
+        const grade = wbResolveUserGrade(root(), { grade: b.grade, classId: b.classId, className: b.className, examName, examNames: cand, classNames: b.classNames });
+        if (!grade) { json(res, 200, { ok: false, reason: '无法确定您所在年级。请先在「个人资料」填写年级或选择任教班级，再生成报告（只分析本年级，不跨年级）' }); return; }
         const ans = (data.analyses || []).filter((a) => wanted.has(normName(a.examName))).sort((a, b2) => String(b2.at || b2.createdAt || '').localeCompare(String(a.at || a.createdAt || '')));
         let sourceFile = '';
         for (const a of ans) {
@@ -4527,12 +4627,12 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
         const work = join(root(), 'teaching', 'my-workbench', 'tmp', 'grade-report-' + stamp);
         mkdirSync(work, { recursive: true });
-        const prepArgs = [prep, '--src', reportRoot, '--subject', subject, '--out', work, '--exam', examName || (ans[0] && ans[0].examName) || '本次考试', '--force'];
-        if (/^[七八九]年级$/.test(grade)) prepArgs.push('--grades', grade);
+        const prepArgs = [prep, '--src', reportRoot, '--subject', subject, '--out', work, '--exam', examName || (ans[0] && ans[0].examName) || '本次考试', '--force', '--grades', grade];
         let rp = runPy(prepArgs, work);
         if (!rp.ok) { json(res, 200, { ok: false, reason: '整年级成绩整理失败：' + String(rp.out || '').slice(-240) }); return; }
-        const scoreFiles = readdirSync(work).filter((f) => /^scores-.+\.json$/.test(f));
-        if (!scoreFiles.length) { json(res, 200, { ok: false, reason: '成绩包里没有找到可用的整年级小题得分表（' + String(rp.out || '').slice(-160) + '）' }); return; }
+        /* 兜底：即使解析脚本多写出别的年级，也绝不进入后续报告。 */
+        const scoreFiles = readdirSync(work).filter((f) => /^scores-.+\.json$/.test(f) && f.indexOf(grade) >= 0);
+        if (!scoreFiles.length) { json(res, 200, { ok: false, reason: '成绩包里没有找到「' + grade + '」可用的整年级小题得分表（只生成您所在年级，不跨年级；' + String(rp.out || '').slice(-120) + '）' }); return; }
         let teacherFilled = 0;
         for (const sf of scoreFiles) {
           const sfPath = join(work, sf);
@@ -4548,11 +4648,11 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const outDir = join(root(), 'teaching', 'my-workbench', 'grade-reports', '质量分析报告-' + safeName);
         mkdirSync(outDir, { recursive: true });
         for (const f of readdirSync(outDir)) if (/\.(docx|xlsx|pptx)$/i.test(f)) rmSync(join(outDir, f), { force: true });
-        const rb = runPy([builder, '--data-dir', work, '--out-dir', outDir, '--title', examName || '本次考试', '--prefix', '质量分析报告'], work);
+        const rb = runPy([builder, '--data-dir', work, '--out-dir', outDir, '--title', examName || '本次考试', '--prefix', '质量分析报告', '--grades', grade], work);
         if (!rb.ok) { json(res, 200, { ok: false, reason: '报告生成失败：' + String(rb.out || '').slice(-240) }); return; }
         const made = readdirSync(outDir).filter((f) => /\.(docx|xlsx|pptx)$/i.test(f));
         if (!made.some((f) => /\.pptx$/i.test(f))) { json(res, 200, { ok: false, reason: '没有生成 PPT：' + String(rb.out || '').slice(-240) }); return; }
-        json(res, 200, { ok: true, dir: outDir, files: made, teacherFilled, reports: gradeReports(root()) });
+        json(res, 200, { ok: true, dir: outDir, files: made, teacherFilled, grade, reports: gradeReports(root()) });
       } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 240) }); }
     });
     add('/my-workbench/api/runtime/status', ['GET'], (req, res) => {
@@ -4561,6 +4661,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     add('/my-workbench/api/data', ['GET'], (req, res) => {
       const licData = getLicenseStatus();
       if (!licData.valid) { json(res, 200, { ok: true, licenseRequired: true, license: licData, hostVersion: HOST_VERSION, version: HOST_VERSION, build: BUILD_TAG }); return; }
+      /* 统一班级命名：历史数据「九年级7班 / 九（6）」一次性迁成「九（7）班 / 九（6）班」，并同步全部引用。幂等。 */
+      try { wbNormalizeAllClassNames(root()); } catch { /* 忽略 */ }
       /* 多班对比自动同步：把已完成的成绩分析同步进 exams（同班同场考试去重）；老数据打开页面也会自动补齐，无需手动再录 */
       try { const dSync = readData(root()).data; if (syncExamsFromAnalyses(dSync)) writeData(root(), dSync); } catch { /* 忽略 */ }
       /* 自愈：错题库记录若缺裁图/来源目录（旧版数据），先从各次分析自动补齐再返回，错题库页直接有图 */
@@ -4606,11 +4708,18 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       try {
         const b = await readJson(req);
         const { data } = readData(root());
-        const nm = String(b.name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-        if (!nm) { json(res, 400, { ok: false, reason: '班级名不能为空' }); return; }
+        const rawName = String(b.name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        if (!rawName) { json(res, 400, { ok: false, reason: '班级名不能为空' }); return; }
+        const nm = wbCanonicalClassName(rawName);
+        if (!nm) { json(res, 400, { ok: false, reason: '班级名称请统一写成「九（7）班」这种格式（年级+（班号）+班），例如：九（7）班、八（3）班、高一（2）班' }); return; }
         const byId = b.id ? data.classes.find((c) => c.id === String(b.id)) : null;
         if (b.id && !byId) { json(res, 404, { ok: false, reason: '找不到要修改的班级（可能已被删除），请刷新后重试' }); return; }
-        let cls = byId || data.classes.find((c) => c.name === nm) || null;
+        /* 新建时若同名/等价写法已存在（如已有「九（7）班」，又输入「九年级7班」），提示重复，不覆盖原班名单；只有带 id 才是改名。 */
+        if (!byId) {
+          const dup0 = data.classes.find((c) => c.name === nm || sameClass(c.name, nm));
+          if (dup0) { json(res, 400, { ok: false, reason: '已经有「' + dup0.name + '」这个班级了，不要重复创建' }); return; }
+        }
+        let cls = byId || null;
         const existed = !!cls;
         const dup = data.classes.find((c) => c !== cls && (c.name === nm || sameClass(c.name, nm)));
         if (dup) { json(res, 400, { ok: false, reason: '已经有「' + dup.name + '」这个班级了，不要重复创建' }); return; }
@@ -9102,5 +9211,5 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   log('已加载 ' + JSON.stringify(done));
 }
 
-export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions, ocrTableRowsFromWords, winOCRImage, ocrImage, wbExtractVariantJson, wbFilterVariantItems, wbVariantItemValid, wbVariantDirectPrompt, wbVariantImagesForUnits, wbDirectVariantPart, wbStreamVariantText, wbVariantDirectRoute, ensureAnalysisCropsForRetry, wbEnsureLessonTemplate, ensureBundledSkills, wbStartBootstrap, wbEnsureRuntimeReady, wbRuntimeView, wbRuntimeProbe, wbRuntimePipInstall, wbAsyncPyEnv, findPylibs, wbSpawnAsync, launchVariants, ensureVariants, wbRepairAnswerSheetDirs, wbEnsureAnswerSheetsRepaired, wbRepairAllAnswerSheets, wbDeleteBankCardFiles };
+export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions, ocrTableRowsFromWords, winOCRImage, ocrImage, wbExtractVariantJson, wbFilterVariantItems, wbVariantItemValid, wbVariantDirectPrompt, wbVariantImagesForUnits, wbDirectVariantPart, wbStreamVariantText, wbVariantDirectRoute, ensureAnalysisCropsForRetry, wbEnsureLessonTemplate, ensureBundledSkills, wbStartBootstrap, wbEnsureRuntimeReady, wbRuntimeView, wbRuntimeProbe, wbRuntimePipInstall, wbAsyncPyEnv, findPylibs, wbSpawnAsync, launchVariants, ensureVariants, wbRepairAnswerSheetDirs, wbEnsureAnswerSheetsRepaired, wbRepairAllAnswerSheets, wbDeleteBankCardFiles, wbCanonicalClassName, wbNormalizeAllClassNames, wbGradeFullFromText, wbResolveUserGrade };
 export default { apply, inject, name };

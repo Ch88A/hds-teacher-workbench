@@ -471,3 +471,24 @@
 - 真实旧分析 `20261224-1520-九年级7班`：45 个 `sheets/学号_姓名` 全部转换；重建后的 `数学成绩诊断数据.xlsx` 答题卡表 45 张图、诊断总表 45 张缩略图 + 90 个超链接，D 列嵌入图、E 列查看原图；重新生成的 `_insight_dump.json` images=45、links=90。
 - 新增 `test/sheet-repair-and-bank-delete.mjs` ALL PASS：旧目录→学号_姓名 修复与幂等；错题删除移除记录、JSON、PNG、index.json/index.md，重新拉 data 不复活，重复删除明确失败，无会话创建。
 - 新增/原有回归全通过（bootstrap/headless、flow-fixes、timetable、retest、multi-subject、period-edit），ESLint 0。
+
+
+## 四十、2026-12-24 v2.5.3 去除同步时间徽标、班级命名统一、整年级报告只做本年级、PPT 学校模板化
+
+### 用户反馈
+- 班级学情顶部「已自动同步 · 09:02」时间不对，要求去掉。
+- 用户创建的班级与最近分析/报告显示不一：既有「九（6）」，又有「九年级7班」，报告里又写成「九8班」，要求统一或强制统一命名格式。
+- 整年级质量报告只分析用户所在年级，不跨年级、不混其他年级分析。
+- 整年级报告 PPT 改用用户提供的学校模板图（校徽+底部彩色条+右下日期/学校/汇报人），调整布局和视觉。
+
+### 实现
+- 已自动同步：删掉报告头部与个人练习头部的「已自动同步 · 时:分」徽标；保留数据自动刷新与「无需手动刷新」说明，不改分析记录时间。
+- 班级命名：新增 `wbCanonicalClassName`，把「九年级7班 / 九(7) / 九7班 / 九（7） / 初一九班」等统一成「九（7）班」（小学/初中年级简称，高中「高一（2）班」）；`classes/save` 强制该格式，不合格式给出明确提示；等同写法已存在则拒绝重复创建，绝不覆盖原班名单。新增 `wbNormalizeAllClassNames` 幂等迁移：所有旧班名→规范名，按 classId/className 同步 analyses、exams、errorBank、studentProfiles、retestPapers、analysisRunning、analysisSync、profile.classes 与课程表；`/api/data` 与启动 bootstrap 自动执行。本机 8 个班已全部迁到「九（1）班…九（8）班」，旧「九（6）」→「九（6）班」。
+- 整年级报告只做本年级：新增 `wbResolveUserGrade`：显式年级/班级 → profile.grade → 任教班级（仅同一年级时）→ 考试名 → 全部班级（仅同一年级时），否则拒绝；`grade-reports/generate` 在 prepare 的 `--grades`、scoreFiles 过滤、builder 的 `--grades` 三处都限制；前端一并发送 profile.grade 与所选学科/考试。报告脚本去掉「三个年级」「七/八/九年级」「七年级偏易…八年级、九年级」等硬编码，改为数据驱动。
+- 报告班级名统一：build_grade_report.py 增加 `pretty_class`，把数据里的「九年级8班 / 九8班」统一成「九（8）班」；Word/Excel/PPT 一致；历史快照同样处理。
+- 学校背景 PPT：新增技能 assets `grade-report-bg.png`（用户提供原图，960×540）与 `grade-report-bg-content.png`（同款背景，擦掉只属于封面的右下日期/学校/汇报人，正文页用）；由 `_add_school_bg` 铺满每页（封面原图）。标题右移到 2.62in 避开左上校徽；页码移到右上角；去掉顶部色条；页面结构：单年级总览改为 6 张 KPI 卡（参考人数/均分/及格率/优秀率/低分率/最高最低）+ 三率横向条形图 + 年级画像；分数段改为单年级 5 段柱图；无上次数据时不再生成空的「与上次对比」页；试卷质量页按数据行数收紧上下位置；修正「全年」→「全年级」。封面主标题只显示考试名避免换行压副标题，副标题含「数学质量分析」。
+- 实际重新生成两份整年级报告（2026.10.9 第一次月考、2026.11.26 期中），输出新文件名 `质量分析报告-九年级.*`，PPT 13 页、每页 1 张背景；全文无七/八年级、无「三个年级」、无旧班名；班级统一「九（8）班」。渲染检查封面、总览、分数段、试卷质量、各班对比、教学建议页；修复了初版标题压校徽、封面标题换行、空对比页、分数段单柱过大等问题。
+
+### 验证
+- 新增 `test/naming-grade-ppt.mjs` ALL PASS：命名解析、等价重复拒绝不覆盖名单、非规范名拒绝、真实 8 班迁移、单年级解析/跨年级不乱猜、无同步徽标、背景资源与脚本、单年级三处过滤、无多年级硬编码、无新会话。
+- 更新 `flow-fixes.mjs` / `student-info.mjs` / `student-overview.mjs` 期望为规范班名后通过；bootstrap、sheet-repair/bank-delete、retest、multi-subject 等回归继续通过；ESLint 通过。
