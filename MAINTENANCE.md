@@ -450,3 +450,24 @@
 - `node --check index.js/client.js/qitian.mjs`、ESLint 0。
 - 代码级 `await handoff(` 调用 0 个；`startVariantPart` 与 session fallback 已删除；`qitian/import` 与旧 topic handoff 不再创建会话。
 - 新 `test/bootstrap-and-headless.mjs`：在带真实 pylibs 的隔离工作区 apply 插件后 runtime 自动到 ready、技能被增量同步（旧脚本被覆盖）、模板预置成功、不调用 sessionController.create/prompt；真实英语成绩包 e2e 仍通过（不依赖 session）；现有 flow/timetable/retest/multi-subject 回归全部通过。
+
+
+## 三十九、2026-12-24 v2.5.2 新班级答题卡预览丢失修复、错题库彻底删除、诊断表排版
+
+### 根因
+- v2.5.0 为了多学科同一天不重名，把答题卡命名改为 `sheet-<学科>-<姓名>.jpg`；但 `runRebuildInner` 把图片整理到 `sheets/<学号>_<姓名>/p01.jpg` 时仍按旧名解析，得到的是 `sheets/数学-薛昭懿`。`build_report.py` 只认 `^\d+_`，于是 45 张答题卡缩略图/查看原图全部不匹配（页面显示「已取到答题卡 45/45」但预览/原图空白）。
+- 同时整理答题卡时用的 `globalThis.__wbStuMap` 是跨分析全局缓存：上午九（6）班写入后，新班九（7）班复用旧映射，新班姓名查不到学号。
+- 错题库删除此前只 `data.errorBank.filter` 掉一条记录，没有删 `错题库/.../题目/第N题.json/.png` 与 index.json/index.md；之后自动同步重新扫描文件时会把题目加回来。另外 `actions.mutate` 在服务端 `ok:false` 时仍提示成功并关闭弹窗，导致用户以为点了没删掉。
+- 诊断总表 14 列在常见窗口宽度下按旧算法宽约 1205px，超过容器 ~1090px，右侧「查看原图」被挤到横向滚动外；答题卡缩略图 maxHeight 190px 行高过大；表头 `\n` 让列名多行。
+
+### 修复
+- `runRebuildInner` 答题卡整理：新增 `stuMap0` 按本次 `diagnosis.json` 现算学生名→学号（不再用全局缓存）；从下载名剥离 `sheet-` 和 `学科-` 前缀（兼容旧 `sheet-姓名.jpg`）；再生成 `sheets/<学号>_<姓名>/p01.jpg`；同一目录重跑前先清空旧 `sheets`。
+- 历史坏数据自愈：`wbRepairAnswerSheetDirs` 将 `sheets` 下 `学科-姓名` 幂等改名 `学号_姓名`；`wbRebuildReportForDir` 重跑 `build_report.py`（带学校排名、练习清单、上次对比、答题卡目录）并删除旧的 `_insight_dump.json`；`wbRepairAllAnswerSheets` 在启动自检时自动扫描修复；`/api/class/insight` 与 `/api/analysis/file` 读取前也调用兜底。本机旧分析已修复 45 人并重建，Excel 现有 45 张缩略图、90 个超链接（预览+原图）。
+- 错题库删除：新增 `wbDeleteBankCardFiles`，删除题目 JSON、同目录题目 PNG、错题库内的相关图片，并更新该考试 `index.json`（items/count）与 `index.md`；`bank/delete` 返回真实 ok/removed/filesDeleted/indexUpdated，并在删除后重建总索引；前端 await 结果、失败明确报错不关闭弹窗、成功提示「卡片记录与题库文件已清理」。删除文件后自动同步不再能扫描到该题，已删题不会复活。
+- 诊断总表排版：列宽改为按列用途紧凑计算（姓名/学情/数字/答题卡预览 88/查看原图 68/长文本 155/Word 58），常见容器 1090px 下总宽约 1088px 一屏显示；表头换行合并（查看原图去掉辅助文字）；单元格内边距略紧；缩略图 maxHeight 190→96px，行高更紧凑。
+- 版本 2.5.2；README 更新版本号与错题删除说明。
+
+### 验证
+- 真实旧分析 `20261224-1520-九年级7班`：45 个 `sheets/学号_姓名` 全部转换；重建后的 `数学成绩诊断数据.xlsx` 答题卡表 45 张图、诊断总表 45 张缩略图 + 90 个超链接，D 列嵌入图、E 列查看原图；重新生成的 `_insight_dump.json` images=45、links=90。
+- 新增 `test/sheet-repair-and-bank-delete.mjs` ALL PASS：旧目录→学号_姓名 修复与幂等；错题删除移除记录、JSON、PNG、index.json/index.md，重新拉 data 不复活，重复删除明确失败，无会话创建。
+- 新增/原有回归全通过（bootstrap/headless、flow-fixes、timetable、retest、multi-subject、period-edit），ESLint 0。

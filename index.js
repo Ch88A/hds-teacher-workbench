@@ -2539,7 +2539,7 @@ const WB_RUNTIME_PACKAGES = [
 ];
 const WB_RUNTIME = globalThis.__hdsWorkbenchRuntime || (globalThis.__hdsWorkbenchRuntime = { state: 'idle', phase: '', message: '', startedAt: '', finishedAt: '', missing: [], installed: [], error: '', target: '', python: '', skillsUpdated: false, templateReady: false, templateError: '', promise: null });
 function wbRuntimeView() {
-  return { state: WB_RUNTIME.state || 'idle', phase: WB_RUNTIME.phase || '', message: WB_RUNTIME.message || '', startedAt: WB_RUNTIME.startedAt || '', finishedAt: WB_RUNTIME.finishedAt || '', missing: Array.isArray(WB_RUNTIME.missing) ? WB_RUNTIME.missing.slice() : [], installed: Array.isArray(WB_RUNTIME.installed) ? WB_RUNTIME.installed.slice() : [], error: WB_RUNTIME.error || '', target: WB_RUNTIME.target || '', python: WB_RUNTIME.python || '', skillsUpdated: !!WB_RUNTIME.skillsUpdated, templateReady: !!WB_RUNTIME.templateReady, templateError: WB_RUNTIME.templateError || '' };
+  return { state: WB_RUNTIME.state || 'idle', phase: WB_RUNTIME.phase || '', message: WB_RUNTIME.message || '', startedAt: WB_RUNTIME.startedAt || '', finishedAt: WB_RUNTIME.finishedAt || '', missing: Array.isArray(WB_RUNTIME.missing) ? WB_RUNTIME.missing.slice() : [], installed: Array.isArray(WB_RUNTIME.installed) ? WB_RUNTIME.installed.slice() : [], error: WB_RUNTIME.error || '', target: WB_RUNTIME.target || '', python: WB_RUNTIME.python || '', skillsUpdated: !!WB_RUNTIME.skillsUpdated, templateReady: !!WB_RUNTIME.templateReady, templateError: WB_RUNTIME.templateError || '', repairedSheets: Number(WB_RUNTIME.repairedSheets) || 0 };
 }
 function wbRuntimeSave(rootDir) {
   try { const dir = join(rootDir, 'teaching', 'my-workbench'); mkdirSync(dir, { recursive: true }); wbAtomicWrite(join(dir, '.runtime-status.json'), JSON.stringify(wbRuntimeView(), null, 2)); } catch { /* 状态写不了不影响主流程 */ }
@@ -2610,6 +2610,10 @@ async function wbRunBootstrapInner(rootDir) {
       if (probe.python) WB_RUNTIME.python = probe.python;
       WB_RUNTIME.missing = missing.slice();
     }
+    if (!missing.length) {
+      /* 历史数据自愈：旧版答题卡目录命名错误（学科前缀/跨班学号缓存）自动改名并重建报告，让预览/原图/下载立即恢复。 */
+      try { const sr = wbRepairAllAnswerSheets(rootDir); WB_RUNTIME.repairedSheets = sr.repaired || 0; } catch { WB_RUNTIME.repairedSheets = 0; }
+    }
     if (missing.length) {
       WB_RUNTIME.state = 'error'; WB_RUNTIME.phase = '部分依赖未就绪';
       WB_RUNTIME.message = '部分运行依赖未安装：' + missing.join('、') + '。已尝试自动安装；联网后重启 DSH 会自动重试，未装好前相关功能可能不可用。';
@@ -2669,6 +2673,150 @@ function runPy(args, cwd, env) {
     }
   }
   return { ok: false, out: '找不到 python' };
+}
+
+/* ================= 答题卡缩略图目录修复（v2.5.0/2.5.1 旧分析自动修复） =================
+ * 旧版下载的答题卡文件名是 sheet-<学科>-<姓名>.jpg；上版复制成 sheets/ 子目录时没有剥掉学科前缀，
+ * 也没按本次 diagnosis 重建学号映射（旧全局缓存会跨班污染），build_report 只识别 <学号>_<姓名>，于是预览/查看原图空白。
+ * 这里把 sheets 的旧目录改名为 <学号>_<姓名>，并重生成报告/Excel 与学情 dump。幂等：目录已规范时 changed=0，不重复跑。
+ */
+function wbRepairAnswerSheetDirs(dir) {
+  const sheetsDir = join(dir, 'sheets');
+  if (!existsSync(sheetsDir)) return { changed: 0, renamed: [] };
+  let students = [];
+  try { const dg = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8')); students = Array.isArray(dg.students) ? dg.students : []; } catch { return { changed: 0, renamed: [] }; }
+  const nameToId = {};
+  for (const st of students) { const nm = String((st && st.name) || '').trim(); const id = String((st && st.id) || '').trim(); if (nm && id) nameToId[nm] = id; }
+  let changed = 0; const renamed = [];
+  let dirs = []; try { dirs = readdirSync(sheetsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { dirs = []; }
+  for (const oldName of dirs) {
+    if (/^\d+_/.test(oldName)) continue;
+    let hitName = '';
+    for (const nm of Object.keys(nameToId)) { if (oldName === nm || oldName.endsWith('-' + nm) || oldName.endsWith('_' + nm) || oldName.endsWith(' ' + nm)) { if (!hitName || nm.length > hitName.length) hitName = nm; } }
+    if (!hitName) { for (const nm of Object.keys(nameToId)) { if (oldName.includes(nm)) { if (!hitName || nm.length > hitName.length) hitName = nm; } } }
+    if (!hitName) continue;
+    const newName = nameToId[hitName] + '_' + hitName;
+    const oldPath = join(sheetsDir, oldName); const newPath = join(sheetsDir, newName);
+    try {
+      if (oldPath === newPath) continue;
+      if (existsSync(newPath)) { for (const f of readdirSync(oldPath)) { const fp = join(oldPath, f); if (existsSync(fp) && statSync(fp).isFile()) { try { copyFileSync(fp, join(newPath, f)); } catch { /* 忽略 */ } } } try { rmSync(oldPath, { recursive: true, force: true }); } catch { /* 忽略 */ } }
+      else renameSync(oldPath, newPath);
+      changed += 1; renamed.push(oldName + '→' + newName);
+    } catch { /* 单个失败跳过 */ }
+  }
+  return { changed, renamed };
+}
+function wbRebuildReportForDir(rootDir, dir, rec, cls, data) {
+  try {
+    const sk = join(rootDir, 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts');
+    const py = existsSync(join(sk, 'build_report.py')) ? join(sk, 'build_report.py') : join(WB_PLUGIN_DIR, 'assets', 'skills', 'junior-math-score-diagnosis', 'scripts', 'build_report.py');
+    if (!existsSync(py) || !existsSync(join(dir, 'diagnosis.json'))) return { ok: false, reason: '缺少诊断数据或报告脚本' };
+    let meta = {}; try { meta = JSON.parse(readFileSync(join(dir, 'analysis-meta.json'), 'utf8')) || {}; } catch { meta = {}; }
+    let files = []; try { files = readdirSync(dir); } catch { files = []; }
+    const docxName = String(meta.docx || (rec && rec.reportDocx) || files.find((n) => /诊断报告\.docx$/i.test(n)) || '');
+    const xlsxName = String(meta.xlsx || (rec && rec.reportXlsx) || files.find((n) => /诊断数据\.xlsx$/i.test(n)) || '');
+    if (!docxName || !xlsxName) return { ok: false, reason: '找不到报告文件名' };
+    const docx = join(dir, docxName), xlsx = join(dir, xlsxName);
+    let examName = String((rec && rec.examName) || meta.examName || '').trim();
+    if (!examName) { try { examName = String((JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8')).exam || {}).name || '').trim(); } catch { /* 忽略 */ } }
+    const rArgs = [py, '--diag', join(dir, 'diagnosis.json'), '--out-docx', docx, '--out-xlsx', xlsx];
+    try { const raw = existsSync(join(dir, 'raw')) ? readdirSync(join(dir, 'raw')) : []; const sr = raw.find((n0) => /综合成绩表.*\.xlsx$/i.test(n0)); if (sr) rArgs.push('--school-rank', join(dir, 'raw', sr)); } catch { /* 忽略 */ }
+    if (existsSync(join(dir, 'practice', 'manifest.json'))) rArgs.push('--practice-manifest', join(dir, 'practice', 'manifest.json'));
+    try { if (existsSync(join(dir, 'sheets')) && readdirSync(join(dir, 'sheets')).length) rArgs.push('--answer-dir', join(dir, 'sheets')); } catch { /* 忽略 */ }
+    try { const pv0 = findPrevAnalysis(data || {}, cls || null, dir, examName); for (const x1 of prevCompareArgs(pv0)) rArgs.push(x1); } catch { /* 忽略 */ }
+    const rr = runPy(rArgs, dir);
+    try { const dj = join(dir, '_insight_dump.json'); if (existsSync(dj)) rmSync(dj, { force: true }); } catch { /* 忽略 */ }
+    return { ok: !!rr.ok, out: String(rr.out || '').slice(-160) };
+  } catch (e) { return { ok: false, reason: String((e && e.message) || e).slice(0, 160) }; }
+}
+/* 启动自检时扫描历史分析：只处理 sheets 名称不规范（旧版 学科-姓名/跨班缓存）的记录，修好后重建报告，后续启动不再重复。 */
+function wbRepairAllAnswerSheets(rootDir) {
+  try {
+    const { data } = readData(rootDir);
+    const recs = (data.analyses || []).filter((a) => a && a.dir && existsSync(a.dir)).slice().sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    let repaired = 0; const details = [];
+    for (const rec of recs) {
+      const cls = (data.classes || []).find((c) => c.id === rec.classId || c.name === rec.className) || null;
+      const r = wbEnsureAnswerSheetsRepaired(rootDir, rec, cls, data);
+      if (r && r.changed) { repaired += 1; details.push({ dir: rec.dir, changed: r.changed, rebuilt: !!r.rebuilt }); }
+    }
+    return { repaired, details };
+  } catch (e) { return { repaired: 0, details: [], reason: String((e && e.message) || e).slice(0, 120) }; }
+}
+
+/* ================= 错题库删除：同时清理卡片数据、源文件与索引 ================= *//* ================= 错题库删除：同时清理卡片数据、源文件与索引 ================= */
+function wbDeleteBankCardFiles(rec) {
+  const out = { deleted: [], indexUpdated: false, indexMdUpdated: false };
+  const b = rec || {};
+  const dir0 = String(b.dir || '');
+  const f0 = String(b.file || '');
+  const isBankFile = (p) => { const s = String(p || ''); if (!s) return false; if (dir0 && wbIsInside(dir0, s) && s.replace(/\\/g, '/').indexOf('/错题库/') >= 0) return true; return s.replace(/\\/g, '/').indexOf('/错题库/') >= 0; };
+  let cardFile = f0 && /\.json$/i.test(f0) && isBankFile(f0) ? f0 : '';
+  if (!cardFile && dir0) {
+    /* 记录里 file 丢失时，按 班级/考试/题目/第N题.json 在本次分析的错题库里定位。 */
+    try {
+      const bankRoot0 = join(dir0, '错题库');
+      const wantName = '第' + String(b.no || '') + '题.json';
+      let found = '';
+      const walk = (d, dep) => { if (dep > 4 || found) return; let es = []; try { es = readdirSync(d, { withFileTypes: true }); } catch { return; } for (const e of es) { const p = join(d, e.name); if (e.isDirectory()) walk(p, dep + 1); else if (e.name === wantName && !found) found = p; } };
+      walk(bankRoot0, 0);
+      if (found) cardFile = found;
+    } catch { /* 忽略 */ }
+  }
+  const removeOne = (p) => { try { if (p && existsSync(p)) { rmSync(p, { force: true }); if (!out.deleted.includes(p)) out.deleted.push(p); } } catch { /* 忽略 */ } };
+  let cardDir = ''; let examDir = '';
+  if (cardFile) {
+    cardDir = dirname(cardFile); examDir = dirname(cardDir);
+    let cardObj = null; try { cardObj = JSON.parse(readFileSync(cardFile, 'utf8')); } catch { cardObj = null; }
+    /* 删除卡片 JSON 本身；以及卡片引用的同目录图片（第N题.png）与同 stem 常见图片。 */
+    const relImg = cardObj && (cardObj.image || cardObj.png) ? String(cardObj.image || cardObj.png) : '';
+    if (relImg) { const ip = resolve(cardDir, relImg); if (wbIsInside(cardDir, ip)) removeOne(ip); }
+    const stem = cardFile.replace(/\.json$/i, '');
+    for (const ext of ['png', 'jpg', 'jpeg', 'webp']) removeOne(stem + '.' + ext);
+    removeOne(cardFile);
+  }
+  /* 如 record.image 指向错题库目录内的单独图片，也一并清理（不删 crops 里被报告共用的原题裁图）。 */
+  if (b.image && isBankFile(b.image)) removeOne(String(b.image));
+  /* 更新该考试错题库 index.json 与 index.md；不会让之后的自动同步把已删题再读回来。 */
+  if (examDir) {
+    try {
+      const idxPath = join(examDir, 'index.json');
+      if (existsSync(idxPath)) {
+        const idx = JSON.parse(readFileSync(idxPath, 'utf8'));
+        const before = Array.isArray(idx.items) ? idx.items.length : 0;
+        idx.items = (idx.items || []).filter((it) => String(it.no) !== String(b.no));
+        if (idx.items.length !== before) { idx.count = idx.items.length; writeFileSync(idxPath, JSON.stringify(idx, null, 2), 'utf8'); out.indexUpdated = true; }
+      }
+      const mdPath = join(examDir, 'index.md');
+      if (existsSync(mdPath)) {
+        let md = readFileSync(mdPath, 'utf8');
+        const lines = md.split(/\r?\n/);
+        const noStr = String(b.no || '');
+        const kept = lines.filter((ln) => { const m = /^\|\s*([^|]+?)\s*\|/.exec(ln); return !(m && m[1] === noStr); });
+        let changedMd = kept.length !== lines.length;
+        let outMd = kept.join('\n');
+        if (changedMd) {
+          const idxPath2 = join(examDir, 'index.json');
+          let nItems = null; try { const ij = JSON.parse(readFileSync(idxPath2, 'utf8')); nItems = Array.isArray(ij.items) ? ij.items.length : null; } catch { nItems = null; }
+          if (nItems != null) outMd = outMd.replace(/题目：\d+ 道/, '题目：' + nItems + ' 道');
+          writeFileSync(mdPath, outMd, 'utf8'); out.indexMdUpdated = true;
+        }
+      }
+    } catch { /* 索引更新失败不影响删除 */ }
+  }
+  return out;
+}
+
+/* 服务端读取班级学情前调用：发现旧版非 学号_姓名 目录则修正并重建该次报告，后续请求直接复用。 *//* 服务端读取班级学情前调用：发现旧版非 学号_姓名 目录则修正并重建该次报告，后续请求直接复用。 */
+function wbEnsureAnswerSheetsRepaired(rootDir, rec, cls, data) {
+  try {
+    if (!rec || !rec.dir || !existsSync(rec.dir)) return { changed: 0, rebuilt: false };
+    const rep = wbRepairAnswerSheetDirs(rec.dir);
+    if (!rep.changed) return { changed: 0, rebuilt: false };
+    const rb = wbRebuildReportForDir(rootDir, rec.dir, rec, cls, data);
+    try { console.log('[my-workbench] 答题卡目录已修复 ' + rep.changed + ' 人并重建报告：' + basename(rec.dir) + ' ' + (rb.ok ? 'ok' : ('失败 ' + (rb.reason || rb.out || '')))); } catch { /* 忽略 */ }
+    return { changed: rep.changed, rebuilt: !!rb.ok, reason: rb.reason || '' };
+  } catch { return { changed: 0, rebuilt: false }; }
 }
 
 const ANA_PROCS = new Map();   /* dir -> Set(pid)：用于「清除进度」中断 */
@@ -3923,6 +4071,8 @@ open(sys.argv[3], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           }
         } catch { /* 忽略 */ }
         const dir = rec.dir;
+        /* 旧版答题卡目录命名错误（学科前缀/跨班学号缓存）自动修复，并重建本次报告/Excel，让预览和原图立即可见。 */
+        try { wbEnsureAnswerSheetsRepaired(root(), rec, cls, data); } catch { /* 修复失败不阻断读取 */ }
         const pyF = join(dir, '_insight_dump.py');
         const outJ = join(dir, '_insight_dump.json');
         const code = String.raw`import sys, json, glob, os, base64
@@ -4135,6 +4285,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const aid = String(u.searchParams.get('analysisId') || '');
         const { data } = readData(root());
         const cls = (data.classes || []).find((x) => x.id === classId) || null;
+        /* 直接下载/打开报告前，若存在旧版答题卡目录命名问题先自动修复并重建。 */
+        try { const fixRec = (data.analyses || []).find((a0) => a0.dir && existsSync(a0.dir) && ((aid && (String(a0.id) === aid || String(a0.dir) === aid)) || (!aid && a0.dir === latestDirForClass(cls)))); if (fixRec) wbEnsureAnswerSheetsRepaired(root(), fixRec, cls, data); } catch { /* 忽略 */ }
         if (!cls) { res.statusCode = 404; res.end('class not found'); return; }
         let dir = '';
         if (aid) { const recA = (data.analyses || []).find((a) => a.dir && existsSync(a.dir) && (String(a.id) === aid || String(a.dir) === aid)); if (recA) dir = recA.dir; }
@@ -6162,11 +6314,27 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     });
 
     add('/my-workbench/api/bank/delete', ['POST'], async (req, res) => {
-      const b = await readJson(req);
-      const { data } = readData(root());
-      data.errorBank = data.errorBank.filter((x) => x.id !== b.id);
-      save(data);
-      json(res, 200, { ok: true });
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const idx0 = (data.errorBank || []).findIndex((x) => String(x.id) === String(b.id));
+        if (idx0 < 0) { json(res, 200, { ok: false, reason: '这道题已不在错题库里，可能已被删除或同步更新' }); return; }
+        const rec = data.errorBank[idx0];
+        const del = wbDeleteBankCardFiles(rec);
+        data.errorBank = (data.errorBank || []).filter((x) => String(x.id) !== String(b.id));
+        /* 错题库总数/同步标记一并更新，避免页面仍显示旧题数。 */
+        try { if (data.settings && data.settings.analysisSync && rec.classId && data.settings.analysisSync.classId === rec.classId) data.settings.analysisSync.bank = data.errorBank.filter((x) => x.classId === rec.classId).length; } catch { /* 忽略 */ }
+        save(data);
+        /* 重建该次分析的题库总索引（若脚本存在），索引里也不再残留已删题。 */
+        try {
+          if (rec.dir) {
+            const bankRoot = join(rec.dir, '错题库');
+            const bi = join(root(), 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts', 'bank_index.py');
+            if (existsSync(bankRoot) && existsSync(bi)) runPy([bi, 'build'], bankRoot, { DSH_BANK_ROOT: bankRoot, PYTHONIOENCODING: 'utf-8' });
+          }
+        } catch { /* 忽略 */ }
+        json(res, 200, { ok: true, removed: 1, filesDeleted: del.deleted.length, indexUpdated: !!del.indexUpdated });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) }); }
     });
 
     /* 上传：base64 存盘 */
@@ -7159,24 +7327,25 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     /* 答题卡：整理成「每生一个子目录 + p01.jpg」的结构，传给报告做缩略图/查看原图 */
         const sheetFiles = allF.filter((f) => f && f.kind === 'sheet').map((f) => String(f.path || '')).filter(Boolean);
         const sheetsDir = join(dir, 'sheets');
+        /* 学生名→学号映射必须按本次 diagnosis 现算；旧版 globalThis 缓存会带到下一个班导致新班找不到学号。 */
+        const stuMap0 = {};
+        try { const dgs = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8')); for (const st0 of (dgs.students || [])) { const nm0 = String((st0 && st0.name) || '').trim(); const id0 = String((st0 && st0.id) || '').trim(); if (nm0 && id0) stuMap0[nm0] = id0; } } catch { /* 忽略 */ }
+        /* 本次分析新建的 sheets 目录先清空，避免上次同分钟重跑遗留旧命名/旧图片。 */
+        try { if (existsSync(sheetsDir)) rmSync(sheetsDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
         try {
           for (const sf of sheetFiles) {
             if (/\.zip$/i.test(sf)) {
               try { mkdirSync(sheetsDir, { recursive: true }); execFileSync('powershell', ['-NoProfile', '-Command', "Expand-Archive -LiteralPath '" + sf.replace(/'/g, "''") + "' -DestinationPath '" + sheetsDir.replace(/'/g, "''") + "' -Force"], { windowsHide: true, timeout: 120000 }); } catch { /* 忽略 */ }
             } else if (/\.(jpg|jpeg|png|webp|bmp)$/i.test(sf)) {
-              const nm = basename(sf).replace(/\.[^.]+$/, '').replace(/^(sheet|paper|answer)-/i, '');
+              const raw0 = basename(sf).replace(/\.[^.]+$/, '').replace(/^(sheet|paper|answer)-/i, '');
+              /* 新版下载名 sheet-<学科>-<姓名>.jpg：剥离学科前缀后再匹配学号，避免生成「数学-姓名」目录。 */
+              let nm = raw0;
+              if (analysisSubject && nm.startsWith(analysisSubject + '-')) nm = nm.slice(analysisSubject.length + 1);
+              nm = nm.replace(/^(?:语文|数学|英语|物理|化学|生物|政治|历史|地理|道德与法治|科学|信息技术|体育|音乐|美术)-/, '');
               let stu = nm.replace(/[_-]?(p|P)?0?\d{1,2}$/, '') || nm;
-              /* build_report 要求目录名形如「学号_姓名」 */
-              try {
-                if (!/^\d+_/.test(stu) && !globalThis.__wbStuMap) {
-                  const dgs = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
-                  const m0 = {};
-                  for (const st0 of (dgs.students || [])) m0[st0.name] = String(st0.id || '');
-                  globalThis.__wbStuMap = m0;
-                }
-                const id0 = globalThis.__wbStuMap && globalThis.__wbStuMap[stu];
-                if (id0) stu = id0 + '_' + stu;
-              } catch { /* 忽略 */ }
+              /* build_report 要求目录名形如「学号_姓名」。 */
+              const id0 = stuMap0[stu] || stuMap0[nm];
+              if (id0 && !/^\d+_/.test(stu)) stu = id0 + '_' + stu;
               const sd = join(sheetsDir, stu);
               mkdirSync(sd, { recursive: true });
               copyFileSync(sf, join(sd, /p\d+\./i.test(nm) ? basename(sf) : 'p01.jpg'));
@@ -8933,5 +9102,5 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   log('已加载 ' + JSON.stringify(done));
 }
 
-export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions, ocrTableRowsFromWords, winOCRImage, ocrImage, wbExtractVariantJson, wbFilterVariantItems, wbVariantItemValid, wbVariantDirectPrompt, wbVariantImagesForUnits, wbDirectVariantPart, wbStreamVariantText, wbVariantDirectRoute, ensureAnalysisCropsForRetry, wbEnsureLessonTemplate, ensureBundledSkills, wbStartBootstrap, wbEnsureRuntimeReady, wbRuntimeView, wbRuntimeProbe, wbRuntimePipInstall, wbAsyncPyEnv, findPylibs, wbSpawnAsync, launchVariants, ensureVariants };
+export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions, ocrTableRowsFromWords, winOCRImage, ocrImage, wbExtractVariantJson, wbFilterVariantItems, wbVariantItemValid, wbVariantDirectPrompt, wbVariantImagesForUnits, wbDirectVariantPart, wbStreamVariantText, wbVariantDirectRoute, ensureAnalysisCropsForRetry, wbEnsureLessonTemplate, ensureBundledSkills, wbStartBootstrap, wbEnsureRuntimeReady, wbRuntimeView, wbRuntimeProbe, wbRuntimePipInstall, wbAsyncPyEnv, findPylibs, wbSpawnAsync, launchVariants, ensureVariants, wbRepairAnswerSheetDirs, wbEnsureAnswerSheetsRepaired, wbRepairAllAnswerSheets, wbDeleteBankCardFiles };
 export default { apply, inject, name };

@@ -2871,9 +2871,11 @@ window.__ModuleLoader__.load({
           h('a', { href: API + 'analysis/file?classId=' + encodeURIComponent(cl.id) + (repAid ? '&analysisId=' + encodeURIComponent(repAid) : '') + '&kind=xlsx', style: { padding: '5px 12px', borderRadius: '8px', border: '1px solid #12808A', background: '#fff', color: '#12808A', textDecoration: 'none', fontSize: '12.5px' } }, '下载 Excel'),
           copied ? h('span', { style: { color: '#12808A' } }, copied) : null);
         const manyCols = ncol > 10;
+        /* 14 列的诊断总表在常见窗口宽度下必须能一屏看全：先按列用途给紧凑宽度，再把剩余宽度给长文本列。 */
         const colInfo = new Array(ncol).fill(0).map((_, j) => {
           const hTxt = String(head0[j] == null ? '' : head0[j]);
-          const hLen = hTxt.replace(/\s+/g, '').length;
+          const hFlat = hTxt.replace(/\s+/g, '');
+          const hLen = hFlat.length;
           let cLen = 0; let numericCnt = 0; let total = 0; let hasImg = false;
           for (let k = bodyStart; k < rows.length; k += 1) {
             const raw0 = (rows[k] || [])[j];
@@ -2883,12 +2885,15 @@ window.__ModuleLoader__.load({
             total += 1;
             if (imgMap[k + ':' + j]) hasImg = true;
           }
-          if (hasImg) return { w: manyCols ? 104 : 132, long: false, flex: !manyCols };
+          if (hasImg || /答题卡|预览/.test(hFlat)) return { w: manyCols ? 88 : 124, long: false, flex: false, kind: 'image' };
+          if (/原图/.test(hFlat)) return { w: manyCols ? 68 : 86, long: false, flex: false, kind: 'link' };
+          if (/^Word|Word版|练习/.test(hFlat)) return { w: manyCols ? 58 : 78, long: false, flex: false, kind: 'link' };
+          if (/^姓名$/.test(hFlat)) return { w: Math.min(manyCols ? 72 : 150, Math.max(58, cLen * 13 + 12)), long: cLen > 8, flex: false };
+          if (/学情变化/.test(hFlat)) return { w: manyCols ? 72 : 96, long: false, flex: false };
           const numeric = total > 0 && numericCnt / total > 0.7;
-          if (numeric) return { w: Math.min(96, Math.max(56, cLen * 8 + 18)), long: false, flex: false };
-          if (j === 0) return { w: Math.min(150, Math.max(58, cLen * 13 + 16)), long: cLen > 8, flex: false };
-          if (cLen <= 8 && hLen <= 12) return { w: Math.max(56, Math.min(160, Math.max(cLen, hLen) * 13 + 16)), long: cLen > 5 || hLen > 8, flex: false };
-          const cap = manyCols ? 170 : 340;
+          if (numeric) return { w: Math.min(manyCols ? 72 : 96, Math.max(manyCols ? 48 : 56, cLen * 8 + 14)), long: false, flex: false };
+          if (cLen <= 8 && hLen <= 12) return { w: Math.max(50, Math.min(manyCols ? 110 : 160, Math.max(cLen, hLen) * 12 + 12)), long: cLen > 5 || hLen > 8, flex: false };
+          const cap = manyCols ? 155 : 340;
           return { w: Math.max(118, Math.min(cap, cLen * 12)), long: true, flex: cLen >= 14 };
         });
         /* 按容器宽度把剩余空间分给“长文本列”（或图片列），让表格铺满、又不把短列拉出大空隙 */
@@ -2905,8 +2910,8 @@ window.__ModuleLoader__.load({
         const thead = h('thead', null, ...titleEls, h('tr', null, new Array(ncol).fill(0).map((_, j) => h('th', { key: j,
           onClick: canSort ? () => setSort((s0) => ({ col: j, dir: s0.col === j ? -s0.dir : 1 })) : undefined,
           title: canSort ? '点击按此列排序' : '',
-          style: { position: 'sticky', top: 0, zIndex: 3, background: '#1F3B57', color: '#fff', padding: (5 * zoom / 100) + 'px 8px', whiteSpace: 'normal', lineHeight: 1.3, textAlign: 'left', borderBottom: '1px solid #dbe3ec', cursor: canSort ? 'pointer' : 'default', userSelect: 'none', fontWeight: 600, fontSize: fs0 + 'px' } },
-          String(head0[j] == null ? '' : head0[j]) + (canSort && sort.col === j ? (sort.dir > 0 ? ' ▲' : ' ▼') : '')))));
+          style: { position: 'sticky', top: 0, zIndex: 3, background: '#1F3B57', color: '#fff', padding: (5 * zoom / 100) + 'px ' + (manyCols ? '6px' : '8px') + 'px', whiteSpace: 'normal', lineHeight: 1.3, textAlign: 'left', borderBottom: '1px solid #dbe3ec', cursor: canSort ? 'pointer' : 'default', userSelect: 'none', fontWeight: 600, fontSize: fs0 + 'px' } },
+          String(head0[j] == null ? '' : head0[j]).replace(/\s*\n\s*/g, ' ').replace(/^查看原图\s*[（(].*[)）]$/, '查看原图') + (canSort && sort.col === j ? (sort.dir > 0 ? ' ▲' : ' ▼') : '')))));
         /* 合并单元格（如“分析”整行合并） */
         const mAnchor = {}; const mCover = {};
         for (const m of bodyMerges) {
@@ -2963,7 +2968,7 @@ window.__ModuleLoader__.load({
               }
               return h('td', { key: j, colSpan: anc && anc.cs > 1 ? anc.cs : undefined, rowSpan: anc && anc.rs > 1 ? anc.rs : undefined,
                 onClick: () => setSelCell(i + ':' + j),
-                style: { padding: (4 * zoom / 100) + 'px 8px', borderBottom: '1px solid #eef2f6', verticalAlign: 'middle', whiteSpace: ci.long ? 'normal' : 'nowrap', lineHeight: 1.4,
+                style: { padding: (4 * zoom / 100) + 'px ' + (manyCols ? '6px' : '8px') + 'px', borderBottom: '1px solid #eef2f6', verticalAlign: 'middle', whiteSpace: ci.long ? 'normal' : 'nowrap', lineHeight: 1.38,
                   overflow: ci.long ? 'visible' : 'hidden', textOverflow: 'ellipsis', wordBreak: 'break-word',
                   position: j === 0 ? 'sticky' : 'static', left: j === 0 ? 0 : undefined, zIndex: j === 0 ? 2 : 1,
                   background: j === 0 ? rowBg : (look ? look.bg : (i % 2 ? '#f8fafc' : '#fff')),
@@ -2973,7 +2978,7 @@ window.__ModuleLoader__.load({
                   paddingLeft: isChg ? '11px' : undefined,
                   outline: selCell === (i + ':' + j) ? '2px solid #12808A' : 'none', outlineOffset: '-2px' } },
                 im0
-                  ? h('img', { src: im0, title: '点击看大图（可拖动、滚轮缩放）', onClick: (e) => { e.stopPropagation(); openImg(im0, '答题卡缩略图（可拖动、滚轮缩放）'); }, style: { maxWidth: '100%', maxHeight: '190px', width: 'auto', height: 'auto', borderRadius: '6px', cursor: 'zoom-in', display: 'block', margin: '0 auto', objectFit: 'contain' } })
+                  ? h('img', { src: im0, title: '点击看大图（可拖动、滚轮缩放）', onClick: (e) => { e.stopPropagation(); openImg(im0, '答题卡缩略图（可拖动、滚轮缩放）'); }, style: { maxWidth: '100%', maxHeight: '96px', width: 'auto', height: 'auto', borderRadius: '6px', cursor: 'zoom-in', display: 'block', margin: '0 auto', objectFit: 'contain' } })
                   : (link
                       ? h('span', { title: '点击查看', onClick: (e) => { e.stopPropagation(); openTarget(link, link.t && /\.docx$/i.test(link.t) ? String(v || '查看练习') : '查看原图'); }, style: { color: '#12808A', textDecoration: 'underline', cursor: 'pointer' } }, String(v == null || v === '' ? '查看' : v))
                       : String(v == null ? '' : v)));
@@ -6369,7 +6374,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
                 h('span', { className: 'wb-note', style: { fontSize: '11px', lineHeight: 1.5 } }, '来源：' + (openCard.dir || '最近一次分析') + '（同场考试多次分析只保留最新一份错题库）'),
                 h('span', { style: { flex: '1 1 auto' } }),
-                h('button', { type: 'button', className: 'wb-mini', onClick: () => { if (typeof window !== 'undefined' && !window.confirm('从错题库删除第' + openCard.no + '题？')) return; actions.mutate('bank/delete', { id: openCard.id }, '已从错题库删除').then(() => setOpenCard(null)).catch((e) => actions.toast(String(e.message || e), true)); } }, '从错题库删除'))))) : null);
+                h('button', { type: 'button', className: 'wb-mini', onClick: async () => { if (typeof window !== 'undefined' && !window.confirm('从错题库删除第' + openCard.no + '题？\n会同时删除这道题的卡片记录、题库文件和索引，删除后自动同步不会再把它加回来。')) return; try { const r = await actions.postRaw('bank/delete', { id: openCard.id }); if (!r || !r.ok) { actions.toast((r && r.reason) || '删除失败，请刷新后重试', true, 3600); return; } await actions.reload(); actions.toast('已删除第' + openCard.no + '题：卡片记录与题库文件已清理', false, 2800); setOpenCard(null); } catch (e) { actions.toast('删除失败：' + String((e && e.message) || e), true, 3600); } } }, '从错题库删除'))))) : null);
     }
 
     /* 用户提供「教师头像最终版.zip」的 20 张学科×男/女头像（压缩为 320px WebP），由后端只读白名单接口提供。 */
