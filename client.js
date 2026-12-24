@@ -2619,7 +2619,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { fontSize: '11.5px', color: '#6b7280' } }, '当前版本 v' + String((ownerStats.downloads && ownerStats.downloads.currentVersion) || '?') + ' 下载'),
             h('div', { style: { fontSize: '28px', fontWeight: 800, color: '#1F3B57', lineHeight: 1.35 } }, ownerStats.downloads && ownerStats.downloads.currentVersionDownloads != null ? String(ownerStats.downloads.currentVersionDownloads) : '—'),
             h('div', { style: { fontSize: '11px', color: '#8f959e' } }, '版本包 + 固定别名'))) : null,
-        h('div', { className: 'wb-note', style: { marginTop: '8px', lineHeight: 1.55 } }, ownerStats.note || '此面板只在所有者本机显示；普通用户不显示，接口返回 403，无法获取。')) : null;
+        h('div', { className: 'wb-note', style: { marginTop: '8px', lineHeight: 1.55 } }, (ownerStats && ownerStats.note) || '此面板只在所有者本机显示；普通用户不显示，接口返回 403，无法获取。')) : null;
       return h('div', { className: 'wb-home', ref: homeRootRef },
         cityModal,
         hero,

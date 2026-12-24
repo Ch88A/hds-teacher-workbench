@@ -617,3 +617,11 @@
 - 官方市场条目 Ch88A__hds-teacher-workbench.yml 使用 releases/latest/download/hds-teacher-workbench.tgz 固定别名，安装包已是 v2.9.0；条目文字介绍仍是旧快照，后续可另提 PR 更新。
 - 未撤回旧 v2.6.0：保留为历史版本，Latest 已切到 v2.9.0；所有版本均可下载；“都是最新版”指最新安装/最新市场别名/最新 Release 均为 v2.9.0。
 - 隐私策略不变：无安装心跳、无第三方统计、无安装 ID；v2.9.0 包中 README 的“本地开发版”措辞是打包当时状态，仓库 README 已更正为已发布 Latest。
+
+
+## 四十七、2026-12-24 v2.9.1 紧急修复：所有者首页空数据导致工作台报错
+
+- 现象：所有者本机打开工作台首页报错 TypeError: Cannot read properties of null (reading 'note')，HomeView ownerCard 在 ownerStats 尚未返回（初始为 null）时直接访问 ownerStats.note。
+- 修复：client.js 改为 (ownerStats && ownerStats.note) || 默认说明；普通用户不渲染 ownerMode 卡片不受影响；其余 ownerStats 字段原本已有 ownerStats 判断。
+- 版本 2.9.1；技能 0.32.1；仅前端空值修复，无功能/数据结构变更，兼容 v2.9.0 数据。
+- 同时清理旧 GitHub Releases，只保留最新 v2.9.1（见后续记录）。
