@@ -625,3 +625,11 @@
 - 修复：client.js 改为 (ownerStats && ownerStats.note) || 默认说明；普通用户不渲染 ownerMode 卡片不受影响；其余 ownerStats 字段原本已有 ownerStats 判断。
 - 版本 2.9.1；技能 0.32.1；仅前端空值修复，无功能/数据结构变更，兼容 v2.9.0 数据。
 - 同时清理旧 GitHub Releases，只保留最新 v2.9.1（见后续记录）。
+
+
+## 四十八、2026-12-24 v2.9.1 发布与旧 Release 清理记录
+
+- v2.9.1 已发布 Latest：release id 496061147；附件 hds-teacher-workbench-2.9.1.tgz 与 hds-teacher-workbench.tgz 均 3,682,319 字节、SHA-256 0ced92af22e51bb350ec03ac2411bffc9a7281ff4ec4e707e0682c501a2f2adc；release commit ee14290f4082f6cdbe6cc811edb2f76ffe3c5ec3。
+- 旧 GitHub Releases 已全部删除（v2.0.0–v2.9.0 及一个旧 draft/untagged 条目），现在 Releases 列表只剩 v2.9.1。旧 git tags 仍保留（不是 Release，不影响 Latest/市场/安装）；如需连 tags 一并清理需另行用 git/API 删除。
+- 市场元数据 marketplace-listing.json / SHA256SUMS.txt 更新到 v2.9.1；官方条目 latest 固定别名自动指向 v2.9.1。
+- 本机 desktop profile 已用本地 v2.9.1 tgz 安装（teaching/my-workbench/updates/hds-teacher-workbench-2.9.1.tgz），profile node_modules 中 client.js 已确认包含 ownerStats 空值修复；正在运行的 DSH 窗口仍加载旧 v2.9.0 直到完全退出重启（刷新页面不够）；重启后首页正常、更新门禁解除。
