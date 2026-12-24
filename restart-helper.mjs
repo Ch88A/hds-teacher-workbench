@@ -4,7 +4,7 @@
  * 不要在 DSH 还运行、旧插件仍在 HMR 树里时 removeBundle→installBundle：
  * 那会在安装完成前让插件入口消失。这个助手只改退出后的 profile。
  */
-import { readFileSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, lstatSync, readlinkSync, unlinkSync, symlinkSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { join, delimiter } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -46,9 +46,47 @@ async function main() {
   if (others.length) { for (const pid of others) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } await sleep(500); }
   log('all DSH processes exited: ' + (!consoleDshProcesses().length));
   }
+
   let error = '';
+  const pkgFile = join(job.profileDir, 'package.json');
+  const name = job.expectedName;
+  let originalPkgText = '';
+  let originalLockText = '';
+  let restoreLink = null;
   try {
     if (!existsSync(job.file)) throw new Error('安装包不存在：' + job.file);
+    originalPkgText = readFileSync(pkgFile, 'utf8');
+    try { originalLockText = readFileSync(join(job.profileDir, 'pnpm-lock.yaml'), 'utf8'); } catch { /* optional */ }
+    const pending = JSON.parse(originalPkgText);
+    const oldName = String(job.bundleName || '');
+    /* dev 版 profile 里旧包可能用 my-workbench 别名 link 指向源码目录。直接 pnpm add 同名 canonical 包会冲突，
+       甚至在清理 link 时连源码目录一起删。这里先从清单移除别名，再用 unlink 只删 node_modules 的 junction（不删源码）。 */
+    if (oldName && oldName !== name) {
+      const deps0 = pending.dependencies || {};
+      let changed = false;
+      if (Object.prototype.hasOwnProperty.call(deps0, oldName)) { delete deps0[oldName]; changed = true; }
+      pending.dsh = pending.dsh || {}; pending.dsh.profile = pending.dsh.profile || {};
+      const s0 = Array.isArray(pending.dsh.profile.bundles) ? pending.dsh.profile.bundles : [];
+      const s1 = s0.filter((x) => x !== oldName);
+      if (s1.length !== s0.length) changed = true;
+      pending.dsh.profile.bundles = s1;
+      if (changed) {
+        writeFileSync(pkgFile, JSON.stringify(pending, null, 2) + '\n');
+        const oldLink = join(job.profileDir, 'node_modules', oldName);
+        try {
+          if (lstatSync(oldLink).isSymbolicLink()) {
+            restoreLink = { path: oldLink, target: readlinkSync(oldLink) };
+            unlinkSync(oldLink);
+            log('removed alias ' + oldName + ' and its node_modules link only (source kept)');
+          }
+        } catch (e) { log('alias link cleanup skipped: ' + String(e && e.message || e)); }
+      }
+    }
+    /* 上一次失败若留下“依赖已删但 node_modules 还有同名链接”的孤儿，也先只移除链接。 */
+    if (!Object.prototype.hasOwnProperty.call(pending.dependencies || {}, name)) {
+      const orphan = join(job.profileDir, 'node_modules', name);
+      try { if (lstatSync(orphan).isSymbolicLink()) { unlinkSync(orphan); log('removed orphan node_modules link ' + name); } } catch { /* none */ }
+    }
 
     log('running DSH plugin add: ' + job.file);
     /* 用 DSH 自己的桌面插件管理通道（manageDesktopProfile 只允许 Electron 宿主调用），
@@ -65,17 +103,14 @@ async function main() {
     } finally { process.stdout.write = so; process.stderr.write = se; }
     log('cli output: ' + chunks.join('').slice(-4000));
     if (process.exitCode) { const code = process.exitCode; process.exitCode = 0; throw new Error('dsh plugin add failed with exit ' + code); }
-    const pkgFile = join(job.profileDir, 'package.json');
+
     const pkg = JSON.parse(readFileSync(pkgFile, 'utf8'));
     const deps = pkg.dependencies || {};
-    const name = job.expectedName;
     if (!Object.prototype.hasOwnProperty.call(deps, name)) throw new Error('安装后 profile 中没有找到 ' + name + ' 依赖');
-    /* pnpm add 会按包名新建/更新依赖；旧版如果是从别名 my-workbench 安装的，去掉它的选择，避免一个面板装两份。 */
     const sel = pkg.dsh && pkg.dsh.profile && Array.isArray(pkg.dsh.profile.bundles) ? pkg.dsh.profile.bundles : [];
-    const cleaned = sel.filter((x) => x !== job.bundleName || x === name);
+    const cleaned = sel.filter((x) => x !== oldName || x === name);
     if (!cleaned.includes(name)) cleaned.push(name);
     pkg.dsh = pkg.dsh || {}; pkg.dsh.profile = pkg.dsh.profile || {}; pkg.dsh.profile.bundles = cleaned;
-    if (job.bundleName && job.bundleName !== name && pkg.dependencies) { /* 旧依赖留着无危害；不删除，避免修改 pnpm 锁之外的状态 */ }
     writeFileSync(pkgFile, JSON.stringify(pkg, null, 2) + '\n');
     const installedPackage = JSON.parse(readFileSync(join(job.profileDir, 'node_modules', name, 'package.json'), 'utf8'));
     if (String(installedPackage.version) !== String(job.version)) throw new Error('安装后的版本是 ' + installedPackage.version + '，不是 ' + job.version);
@@ -84,14 +119,21 @@ async function main() {
   } catch (e) {
     error = String(e && e.message || e);
     log('install failed: ' + error);
+    try { if (originalPkgText) { writeFileSync(pkgFile, originalPkgText); log('restored profile manifest snapshot after failure'); } } catch (e2) { log('manifest restore failed: ' + String(e2 && e2.message || e2)); }
+    try { if (originalLockText) writeFileSync(join(job.profileDir, 'pnpm-lock.yaml'), originalLockText); } catch { /* ignore */ }
+    try { if (restoreLink && !existsSync(restoreLink.path)) { symlinkSync(restoreLink.target, restoreLink.path, 'junction'); log('restored alias link'); } } catch (e2) { log('alias link restore failed: ' + String(e2 && e2.message || e2)); }
     writeState({ state: 'error', phase: 'error', message: '重启安装没有完成', error: error.slice(0, 800) });
   }
   if (job.simulate) { log('simulation: relaunch skipped'); return; }
   try {
-    const child = spawn(job.exe, [], { detached: true, stdio: 'ignore', windowsHide: false, cwd: job.profileDir });
+    /* 这个 helper 本身是用 ELECTRON_RUN_AS_NODE=1 启动的。绝不能把它继承给下一代的 DSH：
+       否则“重启”只会再跑一个 Node 进程，不会出现 DSH 窗口。 */
+    const relaunchEnv = Object.assign({}, process.env);
+    delete relaunchEnv.ELECTRON_RUN_AS_NODE;
+    const child = spawn(job.exe, [], { detached: true, stdio: 'ignore', windowsHide: false, cwd: job.profileDir, env: relaunchEnv });
     child.on('error', (e) => log('relaunch error: ' + String(e && e.message || e)));
     child.unref();
-    log('relaunch requested');
+    log('relaunch requested with ELECTRON_RUN_AS_NODE removed, pid ' + child.pid);
   } catch (e) { log('relaunch threw: ' + String(e && e.message || e)); }
 }
 main().catch((e) => { log('helper fatal: ' + String(e && e.message || e)); process.exitCode = 1; });

@@ -368,4 +368,14 @@
 - 兼容：旧 v2.4.5 旧代码本身仍会在下载后自动 remove，所以这次修复必须先手动装一次 v2.4.6（或更新）；从这个版本起后续更新才走“下载完成 → 确认 → 自动重启安装”。
 - 回归：`test/update-restart-flow.mjs` 13 项全部 PASS（下载只到 downloaded、不出现 installing 或 remove/install 调用、SHA 门、页文案与按钮、助手走管理通道）；`test/restart-flow-behavior.mjs` 8 项 ALL PASS（真实 `wbAutoUpdateRun` + stub GitHub 慢流 → downloaded/下载已完成/100%/sha/文件存在/未宣称安装完成；非 Desktop 环境下 restart 被安全拒绝，不误杀）；`test/update-gate.mjs` ALL PASS；node --check（index/client/helper）PASS。
 - 隔离实测：把 v2.4.5 tgz 装到临时 DSH_HOME；直接 `dsh plugin ...` 因 desktop 归 Electron 管被拒，改用 `runCli({manageDesktopProfile:true, packageManager})` 成功（version 2.4.5，profile bundle 自动出现）；临时目录与测试 wrapper 已删除。**另：失败自动更新还导致 teaching/my-workbench 的 .vault-key.json 不见了**（data.json/course-table/data.json 还在但读不了）。主密钥是首次保存时随机生成并由本机 Windows DPAPI 封装的，不能从机器码或授权密钥推导，回收站也没有副本；因此保留原文件为 data.unreadable-20261224.json 后用空数据重建。授权文件（C:/Users/87954/.my-workbench/license.json）仍在；F5 后工作台恢复显示（可用、0 班/0 学生，旧合成测试班级数据没能解密）。这一步是恢复被更新损坏的数据，不是修复流程回归。
-- 状态：本地修改 + 版本号 2.4.6；未上传/未发布，待在用户同意后走 release。
+- 状态：v2.4.6 已于 2026-12-24 发布（main 852781f6f54b；Release 495500197；2.4.6 tgz 976,984 B，SHA-256 ed05c9a0a2ca68924ea49d0ddf5dcd779ab7eff85849719ea24e7c59ee1a6288）。
+
+## 三十四、2026-12-24 v2.4.6 重启安装失败、重启没窗口 → v2.4.7 修复
+
+- 用户实点 v2.4.6「自动重启 DSH 并安装」后：DSH 被关闭，但等了约 2 分钟没有自己打开；手动打开后侧栏无 HDS 教师工作台，插件页显示 hds-teacher-workbench「异常/包不可用」、my-workbench「未运行/包不可用」。
+- 日志证据：`.auto-update.restart.log`：02:03:28 helper 启动，02:03:33「all DSH processes exited: true」，02:03:33 开始 run DSH plugin add，02:05:40 退出 1（dsh plugin add failed with exit 1），随后「relaunch requested」；`.auto-update.json` state=error。Profile package.json 在 02:03:36 被 pnpm 改过，多了 `hds-teacher-workbench:file:...2.4.6.tgz`，同时 `my-workbench:link:...` 的源码目录再次只剩 test/__pycache__；bundles 仍只有 my-workbench，没有 hds-teacher-workbench。
+- 根因 1（重启不出窗口）：helper 本身是用 `ELECTRON_RUN_AS_NODE=1` 的 Electron-as-Node 启动的；最后 `spawn(job.exe, [])` 原样继承了该 env，于是所谓重启只是在跑 Node，没启动 DSH 桌面。**修复：重新启动前复制 env 并 `delete relaunchEnv.ELECTRON_RUN_AS_NODE`，再 spawn 原 exe；log 记 pid。**
+- 根因 2（安装失败并删源码）：本机开发 profile 的旧包名是 `my-workbench`，依赖是 `link:D:/DeepSeek_workspace/my-workbench`。helper 用 DSH CLI `plugin add` 新 tgz（包名 hds-teacher-workbench）时，pnpm 先处理同名/链接冲突，2 分钟后退出 1；离开的 node_modules 两个链接都仍指向已空源码目录。**修复：runCli 前如果 job.bundleName !== 'hds-teacher-workbench'（旧别名），先只把旧别名的依赖条目和 bundle 选择从 profile 删除、记下 readlink 目标、`unlinkSync` 只删 node_modules 的 junction（不删源码），并清掉无依赖的孤儿 canonical 链接；随后 dsh plugin add。成功后 CLI 写入 canonical 依赖和启用选择，源码完整保留。失败时写回原始 package.json/pnpm-lock 快照并重建原 junction，旧版还能继续启动。**
+- 恢复现场：release/github-repo 已是 v2.4.6，复制回 my-workbench；profile 去掉坏掉的 canonical 重复依赖，保留 my-workbench link，刷新插件页并关/开 my-workbench 开关（UI 走正常 setup/load）→ 侧栏和 wb_* 工具恢复。未动数据。
+- 验证：新 `test/update-restart-flow.mjs` 增加 3 条静态守门（重开前 delete ELECTRON_RUN_AS_NODE；别名只 unlink junction + 保留源码；失败写回 manifest/lock/重连 junction）全部 PASS；在临时 DSH_HOME + 模拟 profile 中实跑修正后的 helper（simulate=true 跳过杀进程/重启）：alias my-workbench link → canonical 2.4.6 成功，源码保留、state done；再构造版本不匹配失败，manifest 与原 junction 完整还原、state error，源码仍在。旧 update-gate / behavior 测试再跑通过；ESLint 0；node --check 0。
+- 状态：本地 v2.4.7，等上传/发布（v2.4.6 已发布且带上述缺陷）。
