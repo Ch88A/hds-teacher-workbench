@@ -606,3 +606,14 @@
 - retest-background / owner-stats / multi-subject-e2e / english-flow-fixes / variant-fast-path 回归通过；ESLint 0、Python compile 0。
 - 说明：非数学重测卷使用同类型变式题组（不是原题裁图）；若某场考试模型不可用导致变式未生成，重测会明确报缺变式，不编造题目。数学重测卷行为未变。
 - 本版 v2.9.0、技能 0.32.0 仍为本地待批准包；**未执行上传/发布/市场更新**，等所有者明确同意。
+
+
+## 四十六、2026-12-24 v2.9.0 正式发布记录（所有者已同意发布）
+
+- 所有者明确同意“发布，都是最新版”后执行：GitHub 源码提交 main 最终为 8b113953adb5f0b513b2afd1ff64cfc3e1565cfd（top-level 8008cf7 + VERSION 5ebfbef + scripts 8b113953）；13 个变更/新增文件 blob 与本地镜像逐一校验一致。
+- GitHub Release v2.9.0 已发布：release id 496016806，Latest；两个附件 hds-teacher-workbench-2.9.0.tgz 与固定别名 hds-teacher-workbench.tgz 均 3,682,292 字节、SHA-256 d915e0d5bd514570ea210b88ddc9186f4096046f9839ed9b23c7b8e8a069c6db（API digest 一致）。
+- Release marketplace alias 工作流 run 51574967162（event=release）completed success；市场固定 latest 别名自动指向 v2.9.0。
+- marketplace-listing.json、awesome-entry.yml、SHA256SUMS.txt 已更新到 v2.9.0（版本/大小/SHA/Release URL/commit/run）。
+- 官方市场条目 Ch88A__hds-teacher-workbench.yml 使用 releases/latest/download/hds-teacher-workbench.tgz 固定别名，安装包已是 v2.9.0；条目文字介绍仍是旧快照，后续可另提 PR 更新。
+- 未撤回旧 v2.6.0：保留为历史版本，Latest 已切到 v2.9.0；所有版本均可下载；“都是最新版”指最新安装/最新市场别名/最新 Release 均为 v2.9.0。
+- 隐私策略不变：无安装心跳、无第三方统计、无安装 ID；v2.9.0 包中 README 的“本地开发版”措辞是打包当时状态，仓库 README 已更正为已发布 Latest。
