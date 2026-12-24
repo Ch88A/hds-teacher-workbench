@@ -633,3 +633,11 @@
 - 旧 GitHub Releases 已全部删除（v2.0.0–v2.9.0 及一个旧 draft/untagged 条目），现在 Releases 列表只剩 v2.9.1。旧 git tags 仍保留（不是 Release，不影响 Latest/市场/安装）；如需连 tags 一并清理需另行用 git/API 删除。
 - 市场元数据 marketplace-listing.json / SHA256SUMS.txt 更新到 v2.9.1；官方条目 latest 固定别名自动指向 v2.9.1。
 - 本机 desktop profile 已用本地 v2.9.1 tgz 安装（teaching/my-workbench/updates/hds-teacher-workbench-2.9.1.tgz），profile node_modules 中 client.js 已确认包含 ownerStats 空值修复；正在运行的 DSH 窗口仍加载旧 v2.9.0 直到完全退出重启（刷新页面不够）；重启后首页正常、更新门禁解除。
+
+
+## 四十九、2026-12-24 v2.10.0 首页精简 + 侧栏所有者入口 + 匿名安装计数 + 对外介绍精简
+
+- 首页不再渲染大块「平台运营」卡片；改为左侧导航栏「运营」小按钮（仅 ownerMode 本机显示），点击打开紧凑弹窗「平台运营（仅所有者）」查看使用用户/下载数；普通用户无按钮、无弹窗、接口 403。
+- 匿名安装计数重新启用（仅所有者需要）：每个工作区首次启动向计数器 hit 1 次，成功后写 teaching/my-workbench/.install-id；升级/重启不重复；不携带姓名/学校/学生/成绩/安装 ID 等任何载荷；测试隔离区跳过；HDS_NO_INSTALL_STATS=1 可关闭。仅所有者 /api/owner/stats 返回 installs；其他用户无 UI、接口 403；对外介绍/发布说明不提及该统计。
+- 对外介绍精简：README 顶部与主要功能精简为短介绍（不再展开内部实现）；移除公开 README 的「所有者私有运营面板」章节；package.json/marketplace-listing/awesome-entry 描述改为精简干练版本，不暴露专家/变式/运营等内部细节。发布说明不提及安装计数/所有者入口。
+- 版本 2.10.0；技能 0.33.0。
