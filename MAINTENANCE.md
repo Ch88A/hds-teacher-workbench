@@ -524,3 +524,85 @@
 - 英语报告渲染检查：Word 13 页，末尾专家页板块表/高频考点表/四周行动/分层建议均未溢出版面；Excel 表含 诊断总表、学情变化说明、小题得分矩阵、知识点得分率、班级统计、英语板块得分、英语高频考点、英语分层提升、英语学生提升、英语四周行动。
 - 全回归：english-flow-fixes、multi-subject-e2e、naming-grade-ppt、bootstrap-and-headless、flow-fixes、student-info、sheet-repair-and-bank-delete、retest-background、multi-subject、timetable 全部通过；ESLint 0、Python compile 0。
 - 版本 2.6.0；技能版本 0.29.0。
+
+
+## 四十三、2026-12-24 v2.7.0 本地开发版（未上传、未发布）多学科专家分析 + 所有者私有运营面板
+
+> 重要：上一轮 v2.6.0 未先征得所有者同意就上传了源码/Release 并更新了市场元数据。自本轮起，任何打包上传、Release、市场信息更新都必须先得到所有者明确同意；本版只做本地代码与本地验证，未执行任何上传/发布。
+
+### 多学科专家分析（语文/英语/物理/化学/道法/历史）
+- 新增通用 subject_expert.py：按学科配置生成板块（语文：积累与运用、阅读与鉴赏、古诗文阅读、写作；物理：基础填空、单项选择、实验探究、综合计算；化学：单项选择、填空与简答、实验探究、化学计算；道法：单项选择、情境简答、材料分析、实践探究；历史：单项选择、识图与列举、材料解析、探究与综合；英语保持 8 板块）。
+- 每个板块输出班均、得分率、零分、合计失分、优先级、重点题、专项训练；失分最重板块生成高频考点+本班证据+训练动作；4 周提分行动；高优/优秀/及格/待提升分层；逐生薄弱板块、主要失分题、下一步。
+- subject_topics.json 回灌 diagnose，学生薄弱点/失分题显示为学科板块；build_report 自动读取 subject_expert.json，Word 追加「八、<学科>学科专家提分建议」，Excel 追加 <学科>板块得分/高频考点/分层提升/学生提升/四周行动（英语另有高频词）。数学报告与数学流程不变；英语兼容别名 english_expert.json / english_expert.py（改为通用脚本的兼容入口）。
+- 通用兜底：未配置的学科（如生物/地理）自动按“选择题/非选择题”两组生成专家建议；仍会生成通用 Word/Excel。
+- runRebuildInner 对所有非数学学科调用 subject_expert.py，并用 subject_topics.json 重跑 diagnose；不再只对英语生效。
+
+### 多学科成绩正确性修复
+- load_qitian.py 的题号正则由「一.(数字)」扩展为「一.(数字[.数字...][-数字])」：修复语文 1.1/1.2/15.1/15.2/17.1/17.2、化学 16.1/16.2、道法 14.1/15.2/16.3/17.3、历史 17.1/18.1/19.1 等小问解析失败；修复前语文只识别 12 项合计 48 分、化学 34/43、政治 30/80、历史 36/70；修复后分别 24 项/150、18 项/43、23 项/80、25 项/70。物理 5 组「1-2…9-10」合并计分按块保留，合计 70。
+- runRebuildInner 分析目录名由 YYYYMMDD-HHMM-班级 改为 YYYYMMDD-HHMMSS-班级：同一分钟内连续分析语文/物理/化学/道法/历史不再落进同一个目录互相覆盖（此前会出现物理读到语文 scores、满分 150、只剩 2 个板块的串数据）。旧目录解析仍兼容。
+- 说明：政治在专家页/Excel 中按用户常用名“道法”显示；记录学科仍沿用成绩包实际名称“政治”（或道德与法治）。道法/政治/思想品德等别名共用同一套道法配置。
+
+### 所有者私有运营面板（仅所有者本机显示）
+- 本机用户目录 .my-workbench-owner.json（{owner:true,name:...}，不随包分发）为所有者标记；publicData 只在该文件存在时下发 ownerMode:true。首页 HomeView 仅 ownerMode 时请求并渲染「平台运营 · OWNER · 仅所有者可见」卡片；普通用户无入口，/api/owner/stats 返回 403，拿不到数据。
+- 已安装用户：每个工作区首次启动向公开计数器（abacus.jasoncameron.dev，key Ch88A/hds-teacher-workbench-installs-v1）发 1 次匿名 hit，写入 teaching/my-workbench/.install-id，升级不重复计数；不发送姓名/学校/学生/成绩等个人数据；HDS_NO_INSTALL_STATS=1 可关闭；测试隔离区不发送。
+- 下载数：/api/owner/stats 拉取 GitHub Releases，版本包下载统计 hds-teacher-workbench-<版本>.tgz（含早期 my-workbench-<版本>.tgz），固定别名 hds-teacher-workbench.tgz / my-workbench.tgz 另计；含升级/重复/自动化，不等同独立用户；页面同时显示当前版本下载。
+- 诚实限制：匿名计数器是第三方公开计数器，卡片的可见性只对普通用户隐藏，懂技术的人若知道 key 仍可从服务方查到原始计数，不能承诺“绝对无法获取”；如要严格私有，需要所有者自建受鉴权后端。GitHub 下载数本身也是公开 API。README 已写明口径。
+
+### 验证
+- 新增 test/all-subjects-e2e.mjs：用真实成绩包（语文/物理/化学/政治/历史），同时附带原卷/答案 PDF，走完整后台分析；5 个学科全部通过：满分分别 150/70/43/80/70，板块 4/4/4/4/4，高频考点 18/17/18/17/16，知识点改为学科板块，步骤无失败，无新开会话。
+- 英语 E2E（multi-subject-e2e）与 english-flow-fixes 继续通过；owner-stats 测试通过（普通用户 ownerMode=false、/api/owner/stats 403；所有者可读取统计与口径说明）；naming-grade-ppt / bootstrap / flow-fixes / sheet-repair / retest / multi-subject / timetable 回归通过；ESLint 0、Python compile 0。
+- 本版 v2.7.0、技能 0.30.0 为本地待发布；**未执行 pack-to-GitHub、Release、市场元数据更新**，待所有者明确同意后再发布。
+
+
+## 四十四、2026-12-24 v2.8.0 本地开发版（未上传、未发布）：隐私优先整改 + 全学科同类型变式/补弱练习 + 数学专家
+
+> 仍未上传、未发布、未改市场。v2.7.0 只在本地存在过；因含第三方匿名计数心跳，已作废，待发布版本改为隐私优先的 v2.8.0。
+
+### 隐私优先整改（重要）
+- 彻底移除 v2.7.0 的第三方安装计数心跳：删除 wbInstallHeartbeat、abacus 计数器、.install-id、HDS_NO_INSTALL_STATS 相关逻辑；客户端启动后不发送任何安装/使用统计，不记录安装 ID。旧本地 .install-id 已删除。
+- 所有者运营面板不再显示“已安装用户”数字，改为明确显示“独立安装用户（未采集）· 隐私优先”；只显示 GitHub Releases 下载次数（版本包与固定别名分别统计，下载≠独立用户）。GitHub 下载数由所有者本机服务端读取，普通用户无面板且 /api/owner/stats 仍 403。
+- 同类型变式生成只调用当前教师账号配置的模型；提示词仅含学科、考试名、板块/题号/分值/得分率、原卷文字（若有）与考点，不发送班级名、学生姓名、学号、个人成绩、家长/教师信息。变式、专家分析、补弱练习的生成与保存均在本机；无第三方统计请求。
+- 如果以后要统计独立安装用户，必须另建所有者自有的、带鉴权的统计服务，并在客户端明示告知、取得用户同意后才能启用；本版没有该功能。不能把“装了计数器”说成“绝对无法获取”。
+- README 所有者面板/隐私说明已同步更新；owner-stats 测试已改为断言 installStatsEnabled=false、installs=null、代码无 abacus/wbInstallHeartbeat/.install-id。
+
+### 全学科同类型变式 + 学生补弱练习
+- 新增 index.js：subjectVariantUnits / wbSubjectVariantPrompt / wbDirectSubjectVariantPart / launchSubjectVariants / ensureSubjectVariants。按本班失分最重学科板块（最多 8 个；英语 8 板块可全覆盖），后台直接调用当前账号 LLM（不新开会话、不询问），每个板块生成 1 组同类型题组（材料+2–3 小题/选择题/写作/听力朗读稿等，自洽、不抄原题），存 subject_variants.json；失败/无模型时跳过变式，不影响报告。
+- 新增 subject_practice.py：生成 practice/同类型变式题组-教师版.docx（含答案与解析）、同类型变式练习-学生版.docx、practice/个人练习/补弱练习-<姓名>.docx（按每人最薄弱最多 2 个板块组卷，含本次薄弱板块及得分率）、practice/manifest.json。英语/语文/物理/化学/道法/历史全部适用；通用学科也适用。
+- 分析记录新增 variantDoc 字段，normalize 与 /analysis/latest 保留；前端在结果区增加“打开同类型变式题（教师版）”按钮，上传说明更新为全学科含专家分析与同类型变式/补弱练习；每人练习目录对非数学也有内容。
+- 步骤：非数学 variants 变为“生成同类型变式”；practice 为“同类型变式题 + 分层练习”（done/skip/fail 如实标记）；无模型或无失分板块时跳过，不阻塞报告。数学仍原流程。
+
+### 数学专家（回答“数学要不要专家”）
+- 结论：需要，但数学的专家价值应落在“题型—模型—易错—规范”上；本轮已加轻量数学专家建议：按选择题/填空题/解答题三板块，输出班均、得分率、零分、失分、重点题、同类型考点、训练动作、四周行动/分层/逐生下一步；Word 数学报告增加“八、数学学科专家提分建议”，Excel 增加数学板块得分/高频考点/分层提升/学生提升/四周行动。
+- 数学原错题库、同构变式、补弱练习、重测卷全部保留；数学专家不重写原知识点、不进入非数学变式题组流程。
+- 后续可继续做“数学命题意图/压轴模型/易错清单”更深的专家版；本轮先保证各学科同级的专家建议与变式能力。
+
+### 验证
+- all-subjects-e2e 扩展为 6 学科（语文/英语/物理/化学/政治/历史）+ mock LLM：真实成绩包、带原卷/答案 PDF；全部通过：专家 + 同类型变式 done + 教师版/学生版文件 + 每人补弱练习 45 份 + variantDoc 路径 + 无新会话；英语 8 板块可生成（模型调用 12 次，包含多组）。英语 E2E/english-flow/owner-stats/naming/flow 等通过；数学真实数据直接验证专家三板块（选择 40 分、填空 20 分、解答 90 分）并生成报告第八部分。最终以实际回归结果为准。
+
+
+## 四十五、2026-12-24 v2.9.0 本地开发版（未上传、未发布）：非数学错题库 + 同类型变式重测卷（同步）
+
+> 仍未上传、未发布、未改市场。隐私策略沿用 v2.8.0：无安装心跳/无第三方统计；本版未新增任何客户端上报。
+
+### 非数学学科错题库
+- 新增 scripts/build_subject_bank.py：在学科专家分析/重诊断之后，按班级得分率 ≤0.70（与数学班级错题库同口径）生成 错题库/题目/第X题.json + index.json/index.md；字段：题号、板块 topic、题型、满分、class_rate、avg、失分学生（含 got/lost/姓名/总分，最多20条）、lost_students、lost_points_total、text_kind='info'、text（准确说明：题号/板块/题型/满分/得分率/零分/失分合计；明确“非数学未做原卷裁图，题干请对照原卷”，不伪造题干或图片）。
+- syncAnalysisDeliverables 扩展：错题库按“班级+考试+学科”覆盖，不串科；非数学无错题时清空本学科本场旧错题库；记录新增 subject / textKind；errorBank normalize 保留。数学错题库逻辑不变。
+- /api/data 自愈条件只针对数学（数学记录缺 image/dir 才重同步）；修复非数学 image 为空被反复自愈清空错题库的问题。
+- 错题库页面：按 examName|subject 分组，同场考试多学科分别显示；非数学卡片显示“学科错题 · 见详情”，无裁图不再显示破图；详情显示题目信息（题号/板块/题型/得分率/失分学生），不冒充原卷题干。
+- 删除错题库记录仍走 bank/delete（删卡文件+重建索引）；下次同场分析会重新同步。
+
+### 非数学重测卷
+- 新增 scripts/build_subject_retest.py：按错题库所选考试 → 用 subject_expert 的板块/题号映射到 subject_variants.json 的同类型变式题组 → 生成 Word 重测卷（题组卷，不含答案；含对应原题号/板块/满分；每题组一页留答题空白），写 paper_info.json（count/totalScore/pages/groups）。
+- /api/analysis/retest 支持 examKeys（examName|subject）：数学仍走原 build_retest_paper.py（原卷裁图 A3 两栏）；非数学走 build_subject_retest.py；同一次只允许一个学科，混合勾选明确拒绝“请选择同一学科的考试...”，避免串科。旧 examNames 参数仍兼容（按数学）。
+- retestPapers 增加 subject/kind 并在 normalize 保留；错题库页重组列表显示学科；重测卷记录与旧版删除/查看/下载逻辑兼容；同时导出 PDF（COM，失败不影响 Word）。
+- 错题库入口/一键重测会按 examName|subject 分组预选；年级/班级均适用。
+
+### 验证
+- all-subjects-e2e 扩展：6 学科真实成绩包 + mock LLM + 原卷/答案 PDF；每个学科验证：
+  - 错题库自动同步（语文8、英语7、物理1、化学2、政治2、历史2；累计22题，按学科隔离）；
+  - 错题卡含 subject/textKind=info/image空/板块/得分率/失分学生（students=20 上限）；
+  - 重测卷 job 成功：语文3组/139分、英语6组/109分、物理1组/14分、化学2组/21分、政治1组/22分、历史2组/52分；kind=subject、学科正确、文件存在；
+  - 混合学科勾选被拒绝；全程无新会话。
+- retest-background / owner-stats / multi-subject-e2e / english-flow-fixes / variant-fast-path 回归通过；ESLint 0、Python compile 0。
+- 说明：非数学重测卷使用同类型变式题组（不是原题裁图）；若某场考试模型不可用导致变式未生成，重测会明确报缺变式，不编造题目。数学重测卷行为未变。
+- 本版 v2.9.0、技能 0.32.0 仍为本地待批准包；**未执行上传/发布/市场更新**，等所有者明确同意。

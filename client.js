@@ -1933,6 +1933,9 @@ window.__ModuleLoader__.load({
 
     function HomeView({ data, actions, visitKey }) {
       const [ctData, setCtData] = useState(null);
+      /* 平台所有者私有运营面板：普通用户 data.ownerMode 为 false，不请求、不渲染；服务端接口也会 403。 */
+      const [ownerStats, setOwnerStats] = useState(null);
+      const [ownerErr, setOwnerErr] = useState('');
       const ctSeqRef = useRef(0); /* 只接受最新一次课表拉取；保存广播/后一次刷新会让在途旧响应作废，避免旧课表盖回新课表 */
       const reloadCt = useCallback(async () => {
         const seq0 = ctSeqRef.current + 1; ctSeqRef.current = seq0;
@@ -1952,6 +1955,15 @@ window.__ModuleLoader__.load({
         try { window.addEventListener('wb-course-table-updated', onCourseUpd); } catch (e0) { /* 忽略 */ }
         return () => { try { window.removeEventListener('wb-course-table-updated', onCourseUpd); } catch (e0) { /* 忽略 */ } };
       }, []);
+      useEffect(() => {
+        if (!data.ownerMode) return undefined;
+        let alive = true;
+        (async () => {
+          try { const r = await actions.getRaw('owner/stats'); if (!alive) return; if (r && r.ok) setOwnerStats(r); else setOwnerErr((r && r.reason) || '读取失败'); }
+          catch (e) { if (alive) setOwnerErr(String((e && e.message) || e)); }
+        })();
+        return () => { alive = false; };
+      }, [data.ownerMode]);
       const homeRootRef = useRef(null);
       const [wx, setWx] = useState(null);
       const [wxErr, setWxErr] = useState('');
@@ -2587,9 +2599,31 @@ window.__ModuleLoader__.load({
           h('span', null, (tip.w.className || '') + ' 第' + tip.w.no + '题' + (tip.w.merged ? '（11–14 合并题）' : '') + (tip.w.type ? ' · ' + tip.w.type + '题' : '') + ' · ' + examShort(tip.w.examName) + '（得分率 ' + Math.round((Number(tip.w.rep.rate) || 0) * 100) + '%）')),
         h('div', { className: 'wb-weak-tip-foot' }, '点击查看该知识点错题 →')) : null;
 
+      const ownerCard = data.ownerMode ? h('div', { className: 'wb-panel', style: { marginTop: '14px', border: '1px solid #B9DEDF', background: 'linear-gradient(135deg,#f6fcfc,#ffffff)', boxShadow: '0 2px 10px rgba(18,128,138,.06)' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' } },
+          h('b', { style: { fontSize: '14px', color: '#0F5C65' } }, '平台运营'),
+          h('span', { style: { fontSize: '10.5px', padding: '2px 8px', borderRadius: '999px', background: '#0F5C65', color: '#fff', fontWeight: 700, letterSpacing: '.06em' } }, 'OWNER · 仅所有者可见'),
+          ownerStats && ownerStats.ownerName ? h('span', { style: { fontSize: '11.5px', color: '#6b7280' } }, ownerStats.ownerName) : null,
+          h('span', { style: { marginLeft: 'auto', fontSize: '11.5px', color: '#8f959e' } }, ownerStats ? '更新于 ' + String(ownerStats.generatedAt || '').replace('T', ' ').slice(0, 19) : (ownerErr ? '读取失败' : '正在读取…'))),
+        ownerErr && !ownerStats ? h('div', { className: 'wb-note', style: { color: '#b4232c' } }, '平台统计读取失败：' + ownerErr) : null,
+        ownerStats ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: '10px' } },
+          h('div', { style: { background: '#fff', border: '1px solid #E4EEF0', borderRadius: '11px', padding: '12px 14px' } },
+            h('div', { style: { fontSize: '11.5px', color: '#6b7280' } }, '独立安装用户（未采集）'),
+            h('div', { style: { fontSize: '19px', fontWeight: 800, color: '#0F5C65', lineHeight: 1.9 } }, '隐私优先 · 未启用'),
+            h('div', { style: { fontSize: '11px', color: '#8f959e' } }, '本版不自动上报安装行为，客户端不向任何第三方发心跳；仅 GitHub 下载数作参考')),
+          h('div', { style: { background: '#fff', border: '1px solid #E4EEF0', borderRadius: '11px', padding: '12px 14px' } },
+            h('div', { style: { fontSize: '11.5px', color: '#6b7280' } }, '安装包下载（GitHub 全部版本）'),
+            h('div', { style: { fontSize: '28px', fontWeight: 800, color: '#1F3B57', lineHeight: 1.35 } }, ownerStats.downloads && ownerStats.downloads.totalVersioned != null ? String(ownerStats.downloads.totalVersioned) : '—'),
+            h('div', { style: { fontSize: '11px', color: '#8f959e' } }, '固定别名另计 ' + String((ownerStats.downloads && ownerStats.downloads.alias) || 0) + ' 次；下载≠独立用户，含升级/重复/自动化')),
+          h('div', { style: { background: '#fff', border: '1px solid #E4EEF0', borderRadius: '11px', padding: '12px 14px' } },
+            h('div', { style: { fontSize: '11.5px', color: '#6b7280' } }, '当前版本 v' + String((ownerStats.downloads && ownerStats.downloads.currentVersion) || '?') + ' 下载'),
+            h('div', { style: { fontSize: '28px', fontWeight: 800, color: '#1F3B57', lineHeight: 1.35 } }, ownerStats.downloads && ownerStats.downloads.currentVersionDownloads != null ? String(ownerStats.downloads.currentVersionDownloads) : '—'),
+            h('div', { style: { fontSize: '11px', color: '#8f959e' } }, '版本包 + 固定别名'))) : null,
+        h('div', { className: 'wb-note', style: { marginTop: '8px', lineHeight: 1.55 } }, ownerStats.note || '此面板只在所有者本机显示；普通用户不显示，接口返回 403，无法获取。')) : null;
       return h('div', { className: 'wb-home', ref: homeRootRef },
         cityModal,
         hero,
+        ownerCard,
         twoCol,
         h('div', { className: 'wb-grid wb-homegrid wb-homegrid-2' + (settle ? ' wb-settle' : '') + (dragKey ? ' wb-dragging' : '') }, gridCards),
         drawerEl,
@@ -4952,7 +4986,7 @@ window.__ModuleLoader__.load({
           },
             h('input', { type: 'file', multiple: true, style: { display: 'none' }, onChange: (e) => { upload(e.target.files); e.target.value = ''; } }),
             h('div', { style: { fontSize: '14px', fontWeight: 600 } }, '把七天网络的「原始分报告」压缩包拖进来，或点这块区域选择'),
-            h('div', { style: { fontSize: '12px', color: '#8f959e', marginTop: '4px' } }, '按所选学科（' + subjectPick + '）读报表 → 逐人逐题诊断 → Word + Excel；' + (subjectPick === '数学' ? '数学另含错题库、变式与补弱练习。' : subjectPick === '英语' ? '英语另含题型板块得分、高频考点、四周提分行动与分层建议。' : '其他学科以成绩统计与逐题诊断为主。')),
+            h('div', { style: { fontSize: '12px', color: '#8f959e', marginTop: '4px' } }, '按所选学科（' + subjectPick + '）读报表 → 逐人逐题诊断 → Word + Excel；' + (subjectPick === '数学' ? '数学另含错题库、同构变式与补弱练习。' : '所有学科均含学科专家分析、同类型变式题组（教师版/学生版/每人补弱练习）、学科错题库与同类型变式重测卷。')),
           ),
           msg ? h('div', { style: { marginTop: '8px', fontSize: '12.5px', color: (result && result.ok === false) ? (result.reportOk ? '#b45309' : '#b4232c') : '#12808A' } }, msg) : null,
           qtMsg ? h('div', { style: { marginTop: '6px', fontSize: '12px', color: '#4a5058' } }, qtMsg) : null,
@@ -4972,6 +5006,7 @@ window.__ModuleLoader__.load({
             busy && !steps.length ? h('div', { className: 'wb-note' }, '已用 ' + Math.max(0, Math.round((now - t0) / 1000)) + ' 秒，请勿关闭页面') : null),
           result && result.analysis ? h('div', { className: 'wb-actions', style: { marginTop: '8px' } },
             h('button', { type: 'button', className: 'wb-btn primary', onClick: () => openPath(result.analysis.dir + '\\' + (result.analysis.docxName || ((result.analysis.subject || '数学') + '成绩诊断报告.docx'))) }, '打开 Word 报告'),
+            (result.analysis.variantDoc ? h('button', { type: 'button', className: 'wb-btn', onClick: () => openPath(result.analysis.dir + '\\' + String(result.analysis.variantDoc)) }, '打开同类型变式题（教师版）') : null),
             h('button', { type: 'button', className: 'wb-btn', onClick: () => openPath(result.analysis.dir + '\\' + (result.analysis.xlsxName || ((result.analysis.subject || '数学') + '成绩诊断数据.xlsx'))) }, '打开 Excel'),
             (Number(result.analysis.answerCount || 0) > 0 ? h('button', { type: 'button', className: 'wb-btn', onClick: () => openPath(result.analysis.dir + '\\sheets', true) }, '查看答题卡（' + result.analysis.answerCount + ' 张）') : null),
             h('button', { type: 'button', className: 'wb-btn ghost', onClick: () => openPath(result.analysis.dir, true) }, '在文件夹中打开'),
@@ -6089,6 +6124,8 @@ window.__ModuleLoader__.load({
       const [anim, setAnim] = useState(0);
       const goScope = (nextScope, cid) => { setExpanded({}); setOpenCard(null); setScope(nextScope); setClassId(cid || ''); setAnim((x) => x + 1); };
       const clsName = (x) => x.className || ((clsById[x.classId] || {}).name) || '';
+      /* 同一场考试可能有多学科错题库：分组键必须带学科，避免数学/语文/英语混在一起。 */
+      const bkKey = (b) => String(b.examName || '未命名考试') + '|' + String(b.subject || '数学');
       const examTime = (name) => {
         const dg = String(name || '').replace(/[^0-9]/g, '');
         if (dg.length >= 7) {
@@ -6125,8 +6162,8 @@ window.__ModuleLoader__.load({
           : all;
         const mp = new Map();
         for (const b of rows) {
-          const key = String(b.examName || '未命名考试');
-          if (!mp.has(key)) mp.set(key, { key, examName: key, n: 0, score: 0, classes: new Set(), t: examTime(key) });
+          const key = bkKey(b);
+          if (!mp.has(key)) mp.set(key, { key, examName: String(b.examName || '未命名考试'), subject: String(b.subject || '数学'), n: 0, score: 0, classes: new Set(), t: examTime(key) });
           const g = mp.get(key);
           g.n += 1; g.score += Number(b.score) || 0;
           if (clsName(b)) g.classes.add(clsName(b));
@@ -6177,7 +6214,7 @@ window.__ModuleLoader__.load({
         const btnRect = ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect ? ev.currentTarget.getBoundingClientRect() : null;
         setRt((r) => Object.assign({}, r, { busy: true, err: '' }));
         try {
-          const r = await actions.postRaw('analysis/retest', { scope: rt.mode, classId: rt.mode === 'class' ? rt.classId : '', examNames: names });
+          const r = await actions.postRaw('analysis/retest', { scope: rt.mode, classId: rt.mode === 'class' ? rt.classId : '', examKeys: names });
           if (r && r.ok && r.jobId) {
             /* 新后台任务：接口立刻返回，关闭弹窗，不锁页面；轮询只负责完成后通知。 */
             setRt(null);
@@ -6204,17 +6241,20 @@ window.__ModuleLoader__.load({
         setScope(''); setClassId(''); setExpanded({}); setOpenCard(null); setClsAsk(false);
         if (autoRetest.mode === 'grade') {
           const pk = {};
-          all.forEach((b) => { if (b.examName) pk[String(b.examName)] = true; });
+          all.forEach((b) => { if (b.examName) pk[bkKey(b)] = true; });
           setRt({ mode: 'grade', classId: '', picked: pk, busy: false, err: '' });
         } else if (autoRetest.examName) {
-          setRt({ mode: 'class', classId: autoRetest.classId || '', picked: { [String(autoRetest.examName)]: true }, busy: false, err: '' });
+          const cands = all.filter((b) => String(b.examName || '') === String(autoRetest.examName) && (!autoRetest.subject || String(b.subject || '数学') === String(autoRetest.subject)));
+          const s0 = (cands[0] && (cands[0].subject || '数学')) || '数学'; const pk = {};
+          cands.filter((b) => (b.subject || '数学') === s0).forEach((b) => { pk[bkKey(b)] = true; });
+          setRt({ mode: 'class', classId: autoRetest.classId || '', picked: pk, busy: false, err: '' });
         }
       }, [autoRetest && autoRetest.nonce]);
 
       const rtModal = rt ? h(Modal, { title: rt.mode === 'class' ? '班级错题重组' : '年级错题重组', onClose: rtClose, width: '640px' },
         h('div', { style: { fontSize: '12.5px', color: '#5a6472', lineHeight: 1.7, marginBottom: '10px' } },
           (rt.mode === 'class' ? '先选班级，再勾选要重组的考试；' : '勾选要重组的考试；')
-          + '系统会调用这些考试错题的原卷裁图，按 A3 横向两栏标准试卷重新排版：自动分题型、重新编号、题间留出答题空白。'),
+          + '数学：调用原卷裁图，按 A3 横向两栏标准试卷重排；语文/英语/物理/化学/道法/历史：用同类型变式题组生成学科重测卷。同一份卷请只勾选同一学科（不同学科会自动拒绝，避免混卷）。'),
         rt.mode === 'class' ? h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' } },
           rtClassList.length ? rtClassList.map((c0) => h('button', { key: c0.id, type: 'button', onClick: () => rtPickClass(c0.id), style: { padding: '6px 14px', borderRadius: '999px', border: '1px solid ' + (rt.classId === c0.id ? '#12808A' : '#dbe3ec'), background: rt.classId === c0.id ? '#12808A' : '#fff', color: rt.classId === c0.id ? '#fff' : '#333', fontSize: '12.5px', cursor: 'pointer' } }, c0.name + '（' + all.filter((b) => b.classId === c0.id || b.className === c0.name).length + ' 题）'))
             : h('span', { className: 'wb-note' }, '还没有带错题的班级')) : null,
@@ -6227,7 +6267,7 @@ window.__ModuleLoader__.load({
         rtExams.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '7px', maxHeight: '40vh', overflow: 'auto', padding: '2px' } },
           rtExams.map((e0) => h('div', { key: e0.key, className: 'wb-rt-exam' + (rt.picked[e0.key] ? ' on' : ''), onClick: () => rtToggle(e0.key) },
             h('input', { type: 'checkbox', checked: !!rt.picked[e0.key], readOnly: true }),
-            h('span', { className: 't' }, e0.examName),
+            h('span', { className: 't' }, e0.examName + (e0.subject && e0.subject !== '数学' ? ' · ' + e0.subject : '')),
             h('span', { className: 'm' }, e0.n + ' 题 · 满分 ' + (Math.round(e0.score * 10) / 10) + ' 分' + (rt.mode === 'grade' && e0.classes.size ? ' · ' + Array.from(e0.classes).join('、') : '')))))
           : h('div', { className: 'wb-todo-empty', style: { padding: '16px' } }, '这个范围里还没有错题，先完成一次成绩分析'),
         rt.err ? h('div', { style: { marginTop: '8px', fontSize: '12.5px', color: '#b4232c' } }, rt.err) : null,
@@ -6270,7 +6310,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { fontSize: '12.5px', fontWeight: 600, color: '#1F3B57', marginBottom: '6px' } }, '已生成的错题重组卷'),
               h('div', { className: 'wb-rt-list' }, rtPapers.slice(0, 8).map((pp) => h('div', { key: pp.id, className: 'wb-rt-item' },
                 h('span', { style: { width: '8px', height: '8px', borderRadius: '50%', background: pp.scope === 'class' ? '#4C7DF0' : '#12808A', flex: '0 0 auto' } }),
-                h('span', { className: 'nm' }, (pp.scope === 'class' ? (pp.className || '班级') : '年级') + '错题重组卷 · ' + (pp.examNames || []).map(shortNM).join(' + ')),
+                h('span', { className: 'nm' }, (pp.scope === 'class' ? (pp.className || '班级') : '年级') + '错题重组卷 · ' + (pp.subject && pp.subject !== '数学' ? pp.subject + ' · ' : '') + (pp.examNames || []).map(shortNM).join(' + ')),
                 h('span', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginLeft: 'auto' } },
                   h('button', { type: 'button', className: 'wb-mini', onClick: async () => { try { const r = await actions.postRaw('open', { path: pp.path }); if (!r || !r.ok) actions.toast((r && r.reason) || '打开失败', true, 2400); } catch (e) { actions.toast(String((e && e.message) || e), true); } } }, '打开'),
                   h('button', { type: 'button', className: 'wb-mini', onClick: () => saveFile(pp.path, pp.name || '错题重组卷.docx') }, '下载 Word'),
@@ -6301,8 +6341,8 @@ window.__ModuleLoader__.load({
       const rows0 = all.filter((b) => scope === 'grade' || b.classId === classId || b.className === curCls.name);
       const examMap = new Map();
       for (const b of rows0) {
-        const key = String(b.examName || '未命名考试');
-        if (!examMap.has(key)) examMap.set(key, { key, examName: key, items: [], classes: new Set(), t: examTime(key) });
+        const key = bkKey(b);
+        if (!examMap.has(key)) examMap.set(key, { key, examName: String(b.examName || '未命名考试'), subject: String(b.subject || '数学'), items: [], classes: new Set(), t: examTime(key) });
         const g = examMap.get(key);
         g.items.push(b);
         if (clsName(b)) g.classes.add(clsName(b));
@@ -6342,7 +6382,7 @@ window.__ModuleLoader__.load({
             const meta = [scope === 'grade' && g.classes.size ? Array.from(g.classes).join('、') : (curCls.name || ''), g.items.length + ' 题', g.t ? new Date(g.t).toISOString().slice(0, 10) : ''].filter(Boolean).join(' · ');
             return h('div', { key: g.key, style: { background: '#fff', border: '1px solid #e7ebf0', borderRadius: '14px', padding: '14px 16px', boxShadow: '0 2px 10px rgba(15,23,42,.04)' } },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
-                h('b', { style: { fontSize: '19px', color: '#1F3B57', letterSpacing: '.5px' } }, no + '、' + shortExam(g.examName) + '错题库'),
+                h('b', { style: { fontSize: '19px', color: '#1F3B57', letterSpacing: '.5px' } }, no + '、' + shortExam(g.examName) + (g.subject && g.subject !== '数学' ? ' · ' + g.subject : '') + '错题库'),
                 h('span', { className: 'wb-note', style: { fontSize: '12px' } }, meta),
                 h('span', { style: { flex: '1 1 auto' } }),
                 h('button', { type: 'button', onClick: () => toggle(g.key), style: { padding: '6px 14px', borderRadius: '9px', border: '1px solid ' + (open ? '#12808A' : '#d9dde3'), background: open ? '#12808A' : '#fff', color: open ? '#fff' : '#1f2329', cursor: 'pointer', fontSize: '13px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px', transition: 'all .16s ease' } },
@@ -6350,12 +6390,12 @@ window.__ModuleLoader__.load({
               open ? h('div', { key: 'ex' + g.key, style: { marginTop: '12px', animation: 'wbPageInA .22s ease both' } },
                 h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: '10px' } },
                   g.items.map((b) => {
-                    const imgUrl = b.id ? (API + 'bank/image?id=' + encodeURIComponent(b.id)) : '';
-                    return h('button', { key: b.id, type: 'button', onClick: () => setOpenCard(b), title: '点击查看错题大图',
+                    const imgUrl = (b.id && b.image) ? (API + 'bank/image?id=' + encodeURIComponent(b.id)) : '';
+                    return h('button', { key: b.id, type: 'button', onClick: () => setOpenCard(b), title: '点击查看错题详情',
                       style: { display: 'flex', flexDirection: 'column', gap: '6px', padding: '8px', borderRadius: '12px', border: '1px solid #e4eaf1', background: '#fbfcfe', cursor: 'pointer', textAlign: 'left', transition: 'all .16s ease' } },
                       h('div', { style: { height: '128px', borderRadius: '8px', background: '#fff', border: '1px solid #eef2f6', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' } },
                         imgUrl ? h('img', { src: imgUrl, alt: '第' + b.no + '题', loading: 'lazy', onError: (e) => { try { e.currentTarget.style.display = 'none'; const nx = e.currentTarget.nextSibling; if (nx && nx.style) nx.style.display = 'inline'; } catch (e2) { /* 忽略 */ } }, style: { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', display: 'block' } }) : null,
-                        h('span', { className: 'wb-note', style: { fontSize: '11.5px', display: imgUrl ? 'none' : 'inline' } }, '暂无裁图')),
+                        h('span', { className: 'wb-note', style: { fontSize: '11.5px', display: imgUrl ? 'none' : 'inline' } }, b.textKind === 'info' ? '学科错题 · 见详情' : '暂无裁图')),
                       h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 } },
                         h('span', { style: { flex: '0 0 auto', fontSize: '11.5px', padding: '1px 7px', borderRadius: '999px', background: '#E6F4F1', color: '#12808A', fontWeight: 600 } }, '第' + b.no + '题'),
                         h('span', { style: { fontSize: '12px', color: '#1f2329', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, b.topic || '未标注知识点')),
@@ -6374,14 +6414,14 @@ window.__ModuleLoader__.load({
               h('b', { style: { fontSize: '13.5px', color: '#1F3B57' } }, '第' + openCard.no + '题 · ' + (openCard.topic || '未标注知识点')),
               h('span', { className: 'wb-note', style: { fontSize: '12px' } }, (clsName(openCard) ? clsName(openCard) + ' · ' : '') + (openCard.examName || '') + ' · 得分率 ' + (Math.round((Number(openCard.rate) || 0) * 1000) / 10) + '% · 均分 ' + String(openCard.avg) + ' · 零分 ' + String(openCard.zeroCount) + ' 人'),
               h('span', { style: { flex: '1 1 auto' } }),
-              openCard.id ? h('button', { type: 'button', className: 'wb-mini', onClick: () => { try { window.open(API + 'bank/image?id=' + encodeURIComponent(openCard.id), '_blank', 'noopener'); } catch (e) { /* 忽略 */ } } }, '看大图') : null,
+              openCard.image ? h('button', { type: 'button', className: 'wb-mini', onClick: () => { try { window.open(API + 'bank/image?id=' + encodeURIComponent(openCard.id), '_blank', 'noopener'); } catch (e) { /* 忽略 */ } } }, '看大图') : null,
                 h('button', { type: 'button', className: 'wb-btn', style: { padding: '3px 10px', fontSize: '12px' }, onClick: () => setOpenCard(null) }, '关闭')),
             h('div', { style: { overflow: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '8px' } },
               h('div', { style: { background: '#f7f9fc', borderRadius: '10px', padding: '6px', display: 'flex', justifyContent: 'center', alignItems: 'center' } },
-                openCard.id ? h('img', { src: API + 'bank/image?id=' + encodeURIComponent(openCard.id), alt: '第' + openCard.no + '题错题裁图', title: '点击看大图（新窗口）', onClick: (e) => { e.stopPropagation(); try { window.open(API + 'bank/image?id=' + encodeURIComponent(openCard.id), '_blank', 'noopener'); } catch (e2) { /* 忽略 */ } }, onError: (e) => { try { e.currentTarget.style.display = 'none'; const nx = e.currentTarget.nextSibling; if (nx && nx.style) nx.style.display = 'inline'; } catch (e2) { /* 忽略 */ } }, style: { maxWidth: 'min(100%, 420px)', maxHeight: '140px', objectFit: 'contain', borderRadius: '6px', background: '#fff', display: 'block', margin: '0 auto', cursor: 'zoom-in' } }) : null,
-                h('span', { className: 'wb-note', style: { display: openCard.id ? 'none' : 'inline' } }, '这道题没有裁图文件')),
+                openCard.image ? h('img', { src: API + 'bank/image?id=' + encodeURIComponent(openCard.id), alt: '第' + openCard.no + '题错题裁图', title: '点击看大图（新窗口）', onClick: (e) => { e.stopPropagation(); try { window.open(API + 'bank/image?id=' + encodeURIComponent(openCard.id), '_blank', 'noopener'); } catch (e2) { /* 忽略 */ } }, onError: (e) => { try { e.currentTarget.style.display = 'none'; const nx = e.currentTarget.nextSibling; if (nx && nx.style) nx.style.display = 'inline'; } catch (e2) { /* 忽略 */ } }, style: { maxWidth: 'min(100%, 420px)', maxHeight: '140px', objectFit: 'contain', borderRadius: '6px', background: '#fff', display: 'block', margin: '0 auto', cursor: 'zoom-in' } }) : null,
+                h('span', { className: 'wb-note', style: { display: openCard.image ? 'none' : 'inline' } }, openCard.textKind === 'info' ? '非数学学科错题：无原卷裁图；题干请对照原卷，下方为该题准确信息' : '这道题没有裁图文件')),
               openCard.ocr ? h('div', { style: { background: '#fbfcfe', border: '1px solid #eef2f6', borderRadius: '9px', padding: '7px 9px' } },
-                h('div', { style: { fontSize: '11.5px', color: '#6b7280', marginBottom: '3px' } }, '题干（原卷 OCR 文字，供参考；以裁图为准）'),
+                h('div', { style: { fontSize: '11.5px', color: '#6b7280', marginBottom: '3px' } }, openCard.textKind === 'info' ? '题目信息（题号/板块/题型/得分率/失分学生；非原卷题干）' : '题干（原卷 OCR 文字，供参考；以裁图为准）'),
                 h('div', { style: { fontSize: '12px', lineHeight: 1.65, color: '#2c3440', whiteSpace: 'pre-wrap', maxHeight: '108px', overflow: 'auto' } }, openCard.ocr)) : null,
               h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
                 h('span', { className: 'wb-note', style: { fontSize: '11px', lineHeight: 1.5 } }, '来源：' + (openCard.dir || '最近一次分析') + '（同场考试多次分析只保留最新一份错题库）'),

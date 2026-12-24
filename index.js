@@ -12,6 +12,7 @@ import { join, dirname, extname, basename, resolve, relative, isAbsolute } from 
 import { execFileSync, spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { homedir } from 'node:os';
 import { getLicenseStatus, saveStoredLicenseKey } from './license.mjs';
 import { loginQitian, listQitianExams, fetchQitianScores, fetchPaperImages, fetchItemStats, qitianState, fetchQitianTeacherProfile } from './qitian.mjs';
 
@@ -284,6 +285,7 @@ function saveRec(data, cls, examName, dir, dirName, files, steps, status, meta) 
     subject: wbNormSubject(m.subject || '', '') || undefined,
     reportDocx: String(m.docx || ''),
     reportXlsx: String(m.xlsx || ''),
+    variantDoc: String(m.variantDoc || ''),
     syncedAt: '',
   };
   try {
@@ -684,6 +686,158 @@ async function ensureVariants(ctx, dir, examName, className, markFn) {
   }
 }
 
+/* ================= 非数学学科「同类型变式题组」：不依赖原卷裁图，直接调后台 LLM 生成；不新开会话 ================= */
+const SUBJ_VAR_JOBS = new Map();
+const SUBJ_VAR_LAST_ERR = new Map();
+function wbSubjectLabelOfDir(dir) {
+  try { const ex = JSON.parse(readFileSync(join(dir, 'subject_expert.json'), 'utf8')); return String(ex.subject || ex.subject_key || '学科'); } catch { return '学科'; }
+}
+function subjectVariantUnits(dir) {
+  try {
+    const ex = JSON.parse(readFileSync(join(dir, 'subject_expert.json'), 'utf8'));
+    const secs = Array.isArray(ex.sections) ? ex.sections.slice() : [];
+    let units = secs.filter((s) => (Number(s.lost) || 0) > 0).sort((a, b) => (Number(b.lost) || 0) - (Number(a.lost) || 0));
+    if (!units.length) units = secs.slice().sort((a, b) => (a.rate == null ? 100 : a.rate) - (b.rate == null ? 100 : b.rate)).slice(0, 2);
+    units = units.slice(0, 8).map((s) => ({ key: String(s.key || ''), label: String(s.label || s.key || ''), range: String(s.range || ''), full: Number(s.full) || 0, rate: s.rate, lost: Number(s.lost) || 0, points: Array.isArray(s.points) ? s.points : [], weak_items: Array.isArray(s.weak_items) ? s.weak_items : [], train: String(s.train || '') })).filter((u) => u.key);
+    return { units, ex };
+  } catch { return { units: [], ex: {} }; }
+}
+function missingSubjectVariantUnits(dir) {
+  const { units, ex } = subjectVariantUnits(dir);
+  let items = {}; try { const v = JSON.parse(readFileSync(join(dir, 'subject_variants.json'), 'utf8')); items = (v && v.items) || {}; } catch { items = {}; }
+  const miss = units.filter((u) => !Array.isArray(items[u.key]) || !items[u.key].length);
+  return { miss, units, ex, items };
+}
+function wbSubjectVariantValid(v, u) {
+  try {
+    if (!v || typeof v !== 'object') return false;
+    const st = String(v.stem || '').trim(); const ans = String(v.answer || '').trim(); const ana = String(v.analysis || '').trim();
+    if (st.length < 25) return false;
+    if (!ans || ans.length > 8000 || /^(略|见解析|见答案|无|不会)$/.test(ans)) return false;
+    if (ana.length < 10 || /^(略|见解析|见答案)$/.test(ana)) return false;
+    if (Array.isArray(v.options) && v.options.length && v.options.length < 2) return false;
+    return true;
+  } catch { return false; }
+}
+function wbFilterSubjectVariantItems(obj, units) {
+  const src = (obj && obj.items && typeof obj.items === 'object') ? obj.items : {};
+  const out = {}; const missing = []; const invalid = [];
+  for (const u of units) {
+    const arr = Array.isArray(src[u.key]) ? src[u.key] : [];
+    const good = [];
+    for (let v of arr) {
+      if (!v || typeof v !== 'object') continue;
+      v = { ...v, type: v.type || '题组', full: v.full || u.full || 0, topic: v.topic || u.label || '' };
+      if (wbSubjectVariantValid(v, u)) good.push(v); else invalid.push(u.key);
+    }
+    if (good.length) out[u.key] = good.slice(0, 1); else missing.push(u.key);
+  }
+  return { items: out, missing, invalid };
+}
+function wbSubjectVariantPrompt(dir, examName, className, units, ex) {
+  const subj = String((ex && ex.subject) || wbSubjectLabelOfDir(dir) || '学科');
+  let ptext = ''; try { ptext = readFileSync(join(dir, 'paper_text.txt'), 'utf8'); } catch { ptext = ''; }
+  const lines = [
+    '你是严谨的初中' + subj + '命题老师。请针对本班失分最重的板块，各出 1 组“同类型变式题”（同题型、同考点、相近难度，不是原题、不照抄原题），用于讲评后的当堂检测和课后练习。只输出一个合法 JSON 对象：不要 Markdown 代码围栏，不要解释，不要聊天。',
+    '【学科】' + subj + '　【考试】' + (examName || '本次考试'),
+    ptext ? ('【原卷文字（仅用于判断原题题型/设问方式/难度；若内容与本学科不符或不可用，以板块考点为准）】\n' + ptext.replace(/\s+/g, ' ').slice(0, 4200)) : '【无原卷文字】请按板块考点与初中常见中考题型命题，题目必须自洽，不能依赖原图、原听力音频或原阅读材料。',
+    ...units.map((u) => '【板块 ' + u.key + '｜' + u.label + '】原卷题号 ' + (u.range || '—') + '｜满分 ' + u.full + ' 分｜得分率 ' + (u.rate == null ? '—' : u.rate + '%') + '｜合计失分 ' + u.lost + ' 分｜同类型考点：' + ((u.points || []).join('；') || '按原卷同类型') + (u.weak_items.length ? '｜重点失分题：' + u.weak_items.slice(0, 4).map((x) => '第' + x.no + '题（' + x.rate + '%）').join('、') : '')),
+    '【输出 JSON 格式】{"exam":"' + String(examName || '').replace(/"/g, '\\"') + '","subject":"' + subj + '","items":{"板块key":[{"type":"题组","full":' + (units[0] ? units[0].full : 20) + ',"level":"B","topic":"板块/考点","stem":"完整材料+2–3道小题…","options":[],"answer":"完整参考答案（不能写略）","analysis":"逐题解析与思路"}]}}',
+    '【硬性要求】',
+    '1. items 的键只放上面列出的板块 key（如 ' + units.map((u) => u.key).join('、') + '）；每个板块至少 1 个对象，不能漏板块。',
+    '2. 每个板块做成 1 个“同类型题组”：阅读/古诗文/实验探究/材料分析/历史解析等给出完整材料或情境 + 2–3 道小题；单项选择给 2–3 道带 A–D 选项的选择题（选项直接写在 stem 里）；写作/书面表达给新作文题（含写作要求、审题立意、提纲和范文片段）；英语听力理解给教师朗读稿+题目+答案（标注“教师朗读”）；英语完形/阅读给完整短文+2–3 题。所有题必须自洽，不写“如图”“见原卷”。',
+    '3. 同类型、同考点、相近难度，只换材料/情境/数据/设问，不能照抄原题；答案必须明确、可核对。',
+    '4. 每个对象必须有 type/full/level/topic/stem/options/answer/analysis；answer 不能写“略/见解析/无”；analysis 要有实质解析（选择题/填空题写依据，主观题写评分要点）。',
+    '5. 不使用超出初中课标的知识；不编造教材没有的史实、实验现象或数据。现在直接输出 JSON。'
+  ];
+  return lines.join('\n');
+}
+async function wbDirectSubjectVariantPart(ctx, dir, examName, className, units, outName, route) {
+  try {
+    let info = null; try { info = await route.llm.resolveModelInfo(route.provider, route.model); } catch { info = null; }
+    const eff = { ...route };
+    if (!eff.reasoningEffort && info && info.reasoning && Array.isArray(info.reasoning.efforts) && info.reasoning.efforts.some((e) => e.id === 'low')) eff.reasoningEffort = 'low';
+    const ex = subjectVariantUnits(dir).ex || {};
+    const prompt = wbSubjectVariantPrompt(dir, examName, className, units, ex);
+    let sr = await wbStreamVariantText(ctx, eff, [{ type: 'text', text: prompt }], 180000);
+    if (!sr.ok) return { ok: false, reason: sr.reason };
+    const obj = wbExtractVariantJson(sr.text);
+    if (!obj) return { ok: false, reason: '模型返回的JSON无法解析', text: String(sr.text).slice(0, 600) };
+    const flt = wbFilterSubjectVariantItems(obj, units);
+    if (Object.keys(flt.items).length) {
+      writeFileSync(join(dir, outName), JSON.stringify({ exam: examName || '', subject: ex.subject || '', items: flt.items }, null, 1), 'utf8');
+      return { ok: true, items: flt.items, missing: flt.missing };
+    }
+    return { ok: false, reason: '模型返回的变式不合格（' + (flt.invalid.slice(0, 8).join('、') || '题号不符') + '；缺' + flt.missing.slice(0, 10).join('、') + '）', text: String(sr.text).slice(0, 600) };
+  } catch (e) { return { ok: false, reason: String((e && e.message) || e).slice(0, 160) }; }
+}
+function mergeSubjectVariantParts(dir, examName) {
+  const items = {};
+  const add = (src) => { for (const k of Object.keys(src || {})) { const v = src[k]; if (Array.isArray(v) && v.length) items[k] = v; } };
+  try { add(_readVarItems(join(dir, 'subject_variants.json'))); } catch { /* 忽略 */ }
+  let files = []; try { files = readdirSync(dir).filter((f) => /^subject_variants-part-.*\.json$/.test(f)).sort(); } catch { files = []; }
+  for (const f of files) { try { add(_readVarItems(join(dir, f))); } catch { /* 忽略 */ } }
+  const n = Object.keys(items).length;
+  if (n > 0) { try { writeFileSync(join(dir, 'subject_variants.json'), JSON.stringify({ exam: String(examName || ''), items }, null, 1), 'utf8'); } catch { /* 忽略 */ } }
+  return n;
+}
+async function launchSubjectVariants(ctx, dir, examName, className, markFn) {
+  try {
+    const m0 = missingSubjectVariantUnits(dir);
+    if (!m0.units.length) return { ok: false, skipped: true, reason: '没有可生成变式的失分板块' };
+    if (!m0.miss.length) return { ok: true, started: false, miss: [] };
+    if (SUBJ_VAR_JOBS.has(dir)) return { ok: true, started: true, already: true, miss: m0.miss };
+    const route = wbVariantDirectRoute(ctx);
+    if (!route) return { ok: false, skipped: true, reason: '后台模型服务不可用，已跳过同类型变式（不新开会话，不影响成绩诊断报告）' };
+    const units = m0.miss.slice();
+    const job = { createdAt: Date.now(), directPending: 0, parts: [] };
+    SUBJ_VAR_JOBS.set(dir, job);
+    const nG = Math.max(1, Math.min(4, Math.ceil(units.length / 2)));
+    const size = Math.ceil(units.length / nG);
+    const groups = []; for (let i = 0; i < units.length; i += size) groups.push(units.slice(i, i + size));
+    for (let gi = 0; gi < groups.length; gi += 1) {
+      const outName = 'subject_variants-part-' + (gi + 1) + '.json';
+      const part = { file: outName, units: groups[gi].map((u) => u.key), done: false, ok: true, reason: '' };
+      job.parts.push(part); job.directPending += 1;
+      Promise.resolve().then(() => wbDirectSubjectVariantPart(ctx, dir, examName, className, groups[gi], outName, route)).then((r) => {
+        part.done = true; part.ok = !!(r && r.ok); part.reason = String((r && r.reason) || '');
+        if (r && r.ok) { try { mergeSubjectVariantParts(dir, examName); } catch { /* 忽略 */ } }
+        else { try { appendFileSync(join(dir, 'subject_variants-errors.log'), new Date().toISOString() + ' 组' + (gi + 1) + ' [' + groups[gi].map((u) => u.key).join(',') + '] ' + part.reason + (r && r.text ? '\n返回片段: ' + r.text : '') + '\n', 'utf8'); } catch { /* 忽略 */ } }
+      }).catch((e) => { part.done = true; part.ok = false; part.reason = String((e && e.message) || e).slice(0, 140); }).finally(() => { job.directPending -= 1; try { mergeSubjectVariantParts(dir, examName); } catch { /* 忽略 */ } });
+    }
+    if (markFn) markFn('variants', '生成同类型变式', 'doing', '已启动后台 AI 生成 ' + groups.length + ' 组共 ' + units.length + ' 个板块的同类型变式（不新开会话、不询问审批；后台运行）…');
+    return { ok: true, started: true, miss: m0.miss };
+  } catch (e) { const reason = String((e && e.message) || e).slice(0, 160); SUBJ_VAR_LAST_ERR.set(dir, reason); return { ok: false, reason }; }
+}
+async function ensureSubjectVariants(ctx, dir, examName, className, markFn) {
+  try {
+    const m0 = missingSubjectVariantUnits(dir);
+    if (!m0.units.length) return { ok: false, skipped: true, reason: '没有可生成变式的失分板块' };
+    if (!m0.miss.length) return { ok: true, miss: [] };
+    if (!SUBJ_VAR_JOBS.has(dir)) {
+      const lp = await launchSubjectVariants(ctx, dir, examName, className, markFn);
+      if (!lp.ok) return { ok: false, skipped: !!lp.skipped, miss: m0.miss, reason: lp.reason || '后台模型服务不可用，已跳过同类型变式' };
+    }
+    const job = SUBJ_VAR_JOBS.get(dir);
+    const deadline = job.createdAt + 8 * 60 * 1000; let lastMark = 0;
+    while (Date.now() < deadline) {
+      await new Promise((r2) => setTimeout(r2, 3000));
+      mergeSubjectVariantParts(dir, examName);
+      const m1 = missingSubjectVariantUnits(dir);
+      if (!m1.miss.length) { SUBJ_VAR_JOBS.delete(dir); SUBJ_VAR_LAST_ERR.delete(dir); return { ok: true, miss: [] }; }
+      if (job.directPending === 0) break;
+      const nowT = Date.now();
+      if (markFn && nowT - lastMark > 10000) { lastMark = nowT; markFn('variants', '生成同类型变式', 'doing', '后台 AI 生成同类型变式中，已等 ' + Math.round((nowT - job.createdAt) / 1000) + ' 秒（还缺 ' + m1.miss.map((u) => u.label).join('、') + '；不会新开会话）'); }
+    }
+    mergeSubjectVariantParts(dir, examName);
+    const m2 = missingSubjectVariantUnits(dir);
+    SUBJ_VAR_JOBS.delete(dir);
+    if (!m2.miss.length) { SUBJ_VAR_LAST_ERR.delete(dir); return { ok: true, miss: [] }; }
+    const reason = '后台模型生成的同类型变式不齐，仍缺：' + m2.miss.map((u) => u.label).join('、') + '（未新开会话；已生成的变式保留）';
+    SUBJ_VAR_LAST_ERR.set(dir, reason); return { ok: false, miss: m2.miss, reason };
+  } catch (e) { const reason = String((e && e.message) || e).slice(0, 160); SUBJ_VAR_JOBS.delete(dir); SUBJ_VAR_LAST_ERR.set(dir, reason); return { ok: false, reason }; }
+}
+
 /* 按考试名里的日期（如 2026109… / 20261126… / 2026.11.26…）判断考试先后；解析不到就用目录名/修改时间 */
 function parseExamYmd(name) {
   const dg = String(name || '').replace(/[^0-9]/g, '');
@@ -807,10 +961,12 @@ function syncAnalysisDeliverables(rootDir, rec, cls) {
         }
       };
       if (existsSync(bankDir)) walkB(bankDir, 0);
+      const subjNow = wbNormSubject(String(rec.subject || (dg && dg.exam && dg.exam.subject) || '数学'), '数学');
+      const cidNow = clsNow ? clsNow.id : cid0;
+      const cnNow = clsNow ? clsNow.name : (rec.className || cn0 || '');
+      const kept = (data.errorBank || []).filter((x) => !(x.classId === cidNow && x.examName === examName && wbNormSubject(x.subject || '数学', '数学') === subjNow));
+      if (!cards.length && subjNow !== '数学') { data.errorBank = kept; bankN = 0; }
       if (cards.length) {
-        const cidNow = clsNow ? clsNow.id : cid0;
-        const cnNow = clsNow ? clsNow.name : (rec.className || cn0 || '');
-        const kept = (data.errorBank || []).filter((x) => !(x.classId === cidNow && x.examName === examName));
         const tNow = nowIso();
         /* 裁图 / OCR 题干（供错题库页面展开显示错题卡片，点击看大图） */
         const cropsDir = join(dir, 'crops');
@@ -884,11 +1040,12 @@ function syncAnalysisDeliverables(rootDir, rec, cls) {
               if (!ocr) ocr = String(ocrMap[noS] || '').replace(/\s+/g, ' ').trim().slice(0, 600);
             }
           } catch { ocr = ''; }
+          const cardText = String(c0.text || '').trim();
           kept.push({
             id: newId('b_'), classId: cidNow, className: cnNow, examId: '', examName,
             no: noS, type: String(c0.type || ''), topic: String(c0.topic || ''),
             score: full, rate, avg: Math.round(full * rate * 10) / 10, zeroCount: zc,
-            file: it0.f, image: img || '', dir: dir, ocr, scope: 'class',
+            file: it0.f, image: img || '', dir: dir, ocr: cardText || ocr, textKind: cardText ? String(c0.text_kind || 'info') : 'ocr', subject: subjNow, scope: 'class',
             createdAt: tNow,
           });
         }
@@ -1646,6 +1803,8 @@ function normalize(raw) {
       classId: String(x.classId || ''),
       className: String(x.className || ''),
       examNames: Array.isArray(x.examNames) ? x.examNames.map(String) : [],
+      subject: String(x.subject || ''),
+      kind: String(x.kind || 'math'),
       count: Number(x.count) || 0,
       totalScore: Number(x.totalScore) || 0,
       pages: Number(x.pages) || 0,
@@ -1748,6 +1907,8 @@ function normalize(raw) {
       image: String(b.image || ''),
       dir: String(b.dir || ''),
       ocr: String(b.ocr || ''),
+      textKind: String(b.textKind || 'ocr'),
+      subject: String(b.subject || ''),
       createdAt: b.createdAt || nowIso(),
     }));
   }
@@ -1798,6 +1959,7 @@ function normalize(raw) {
       subject: wbNormSubject(a.subject || '', ''),
       reportDocx: String(a.reportDocx || ''),
       reportXlsx: String(a.reportXlsx || ''),
+      variantDoc: String(a.variantDoc || ''),
       syncedAt: String(a.syncedAt || ''),
     }));
   }
@@ -1998,6 +2160,7 @@ function publicData(root, dOverride) {
     error: error || null,
     workspace: root,
     runtime: wbRuntimeView(),
+    ownerMode: wbIsOwner(),
     classes: data.classes,
     studentProfiles: data.studentProfiles || [],
     courses: data.courses,
@@ -2663,6 +2826,21 @@ const WB_RUNTIME_PACKAGES = [
   { module: 'requests', spec: 'requests' },
   { module: 'rapidocr_onnxruntime', spec: 'rapidocr_onnxruntime' },
 ];
+/** 所有者私有面板：只认本机用户目录里的 owner 文件（不随安装包分发；普通用户没有该文件，接口与界面都不可见/不可读）。 */
+function wbOwnerFile() { return process.env.HDS_OWNER_FILE || join(homedir(), '.my-workbench-owner.json'); }
+function wbIsOwner() {
+  try { if (process.env.HDS_OWNER === '1') return true; const p = wbOwnerFile(); if (!existsSync(p)) return false; const j = JSON.parse(readFileSync(p, 'utf8')); return !!(j && j.owner === true); } catch { return false; }
+}
+async function wbFetchJsonTimeout(url, ms) {
+  const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), ms || 8000);
+  try {
+    const r = await fetch(url, { signal: ac.signal, headers: { 'User-Agent': 'hds-teacher-workbench', 'Accept': 'application/json' } });
+    if (!r.ok) return { ok: false, status: r.status };
+    return { ok: true, json: await r.json() };
+  } catch (e) { return { ok: false, reason: String((e && e.message) || e).slice(0, 100) }; }
+  finally { clearTimeout(tm); }
+}
+
 const WB_RUNTIME = globalThis.__hdsWorkbenchRuntime || (globalThis.__hdsWorkbenchRuntime = { state: 'idle', phase: '', message: '', startedAt: '', finishedAt: '', missing: [], installed: [], error: '', target: '', python: '', skillsUpdated: false, templateReady: false, templateError: '', promise: null });
 function wbRuntimeView() {
   return { state: WB_RUNTIME.state || 'idle', phase: WB_RUNTIME.phase || '', message: WB_RUNTIME.message || '', startedAt: WB_RUNTIME.startedAt || '', finishedAt: WB_RUNTIME.finishedAt || '', missing: Array.isArray(WB_RUNTIME.missing) ? WB_RUNTIME.missing.slice() : [], installed: Array.isArray(WB_RUNTIME.installed) ? WB_RUNTIME.installed.slice() : [], error: WB_RUNTIME.error || '', target: WB_RUNTIME.target || '', python: WB_RUNTIME.python || '', skillsUpdated: !!WB_RUNTIME.skillsUpdated, templateReady: !!WB_RUNTIME.templateReady, templateError: WB_RUNTIME.templateError || '', repairedSheets: Number(WB_RUNTIME.repairedSheets) || 0 };
@@ -4434,7 +4612,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const subjectRec = wbNormSubject(metaRec.subject || rec.subject || '', '') || '数学';
         const docxRec = String(metaRec.docx || rec.reportDocx || filesRec.find((n) => /诊断报告\.docx$/.test(n)) || '');
         const xlsxRec = String(metaRec.xlsx || rec.reportXlsx || filesRec.find((n) => /诊断数据\.xlsx$/.test(n)) || '');
-        json(res, 200, { ok: true, found: true, running: false, analysis: { id: rec.id, classId: rec.classId, className: rec.className, examName: rec.examName, date: rec.createdAt, status: rec.status || 'done', dir: rec.dir, steps: rec.steps || [], answerCount, subject: subjectRec, docxName: docxRec, xlsxName: xlsxRec } });
+        const variantDocRec = String(metaRec.variantDoc || rec.variantDoc || (existsSync(join(rec.dir, 'practice', '同类型变式题组-教师版.docx')) ? 'practice\\同类型变式题组-教师版.docx' : ''));
+        json(res, 200, { ok: true, found: true, running: false, analysis: { id: rec.id, classId: rec.classId, className: rec.className, examName: rec.examName, date: rec.createdAt, status: rec.status || 'done', dir: rec.dir, steps: rec.steps || [], answerCount, subject: subjectRec, docxName: docxRec, xlsxName: xlsxRec, variantDoc: variantDocRec } });
       } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
     });
 
@@ -4722,6 +4901,36 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     add('/my-workbench/api/runtime/status', ['GET'], (req, res) => {
       try { json(res, 200, { ok: true, runtime: wbRuntimeView() }); } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
     });
+    /* 所有者私有运营面板：安装数来自匿名安装计数（每个工作区首次启动 1 次），下载数来自 GitHub Release 公开下载计数。
+       普通用户没有本机 owner 文件：本接口 403，前端也不渲染入口；不向用户展示。 */
+    add('/my-workbench/api/owner/stats', ['GET'], async (req, res) => {
+      if (!wbIsOwner()) { json(res, 403, { ok: false, reason: '仅平台所有者可见' }); return; }
+      try {
+        const out = { ok: true, generatedAt: nowIso(), ownerName: '', installs: null, downloads: { totalVersioned: 0, alias: 0, byVersion: [], currentVersion: '', currentVersionDownloads: null } };
+        try { const of = JSON.parse(readFileSync(wbOwnerFile(), 'utf8')); out.ownerName = String((of && of.name) || ''); } catch { /* 忽略 */ }
+        let curVer = ''; try { curVer = String((JSON.parse(readFileSync(join(WB_PLUGIN_DIR, 'package.json'), 'utf8')) || {}).version || ''); } catch { /* 忽略 */ }
+        out.downloads.currentVersion = curVer;
+        const gr = await wbFetchJsonTimeout('https://api.github.com/repos/Ch88A/hds-teacher-workbench/releases?per_page=100', 9000);
+        if (gr.ok && Array.isArray(gr.json)) {
+          for (const rel of gr.json) {
+            const ver = String(rel.tag_name || '').replace(/^v/, '');
+            let nVer = 0, nAlias = 0;
+            for (const a of (rel.assets || [])) {
+              const nm = String(a.name || ''); const dc = Number(a.download_count) || 0;
+              if (nm === 'hds-teacher-workbench.tgz' || nm === 'my-workbench.tgz') nAlias += dc;
+              else if (/^(?:hds-teacher-workbench|my-workbench)-\d.*\.tgz$/.test(nm)) nVer += dc;
+            }
+            out.downloads.totalVersioned += nVer; out.downloads.alias += nAlias;
+            out.downloads.byVersion.push({ version: ver, downloads: nVer, aliasDownloads: nAlias, publishedAt: rel.published_at || '', name: rel.name || '' });
+            if (ver === curVer) out.downloads.currentVersionDownloads = nVer + nAlias;
+          }
+          out.downloads.byVersion.sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)));
+        } else out.downloadsError = gr.reason || ('GitHub API ' + (gr.status || '不可用'));
+        out.installStatsEnabled = false;
+        out.note = '隐私优先：本版不自动上报安装行为、不采集安装用户数，客户端不向任何第三方发送安装心跳；仅显示 GitHub Releases 公开下载次数（版本包+固定别名，含升级/重复下载/自动化，不等于独立用户数）。如需统计独立安装用户，需另行部署带鉴权的私有统计后端并经用户明示同意。';
+        json(res, 200, out);
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 180) }); }
+    });
     add('/my-workbench/api/data', ['GET'], (req, res) => {
       const licData = getLicenseStatus();
       if (!licData.valid) { json(res, 200, { ok: true, licenseRequired: true, license: licData, hostVersion: HOST_VERSION, version: HOST_VERSION, build: BUILD_TAG }); return; }
@@ -4732,7 +4941,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       /* 自愈：错题库记录若缺裁图/来源目录（旧版数据），先从各次分析自动补齐再返回，错题库页直接有图 */
       try {
         const dR = readData(root()).data;
-        const need = (dR.errorBank || []).some((b) => (b.classId || b.className) && (!b.image || !b.dir));
+        /* 只对数学错题库自愈裁图；非数学学科本就无原卷裁图，不能因为 image='' 就反复重同步（会把非数学错题库清空）。 */
+        const need = (dR.errorBank || []).some((b) => (b.classId || b.className) && wbNormSubject(b.subject || '数学', '数学') === '数学' && (!b.image || !b.dir));
         if (need) {
           const recs0 = (dR.analyses || []).slice().sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
           for (const r0 of recs0) {
@@ -6070,7 +6280,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       } catch (e) { json(res, 200, { ok: false, err: String((e && e.message) || e).slice(0, 180) }); }
     });
 
-    /* 错题重组：按本班错题库生成一份重做卷 */
+    /* 错题重组：按本班/年级错题库生成一份重做卷（数学=原题裁图；非数学=同类型变式题组重测卷）。 */
     add('/my-workbench/api/analysis/retest', ['POST'], async (req, res) => {
       try {
         const b = await readJson(req);
@@ -6083,10 +6293,15 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           if (!cls) { json(res, 200, { ok: false, reason: '请选择班级' }); return; }
         }
         const pool = all.filter((x) => scope === 'grade' || x.classId === cls.id || x.className === cls.name);
-        const avail = Array.from(new Set(pool.map((x) => String(x.examName || '')).filter(Boolean)));
-        const want = Array.isArray(b.examNames) ? b.examNames.map(String).filter(Boolean) : [];
-        const picked = want.filter((n) => avail.indexOf(n) >= 0);
+        const availKeys = new Set(pool.map((x) => String(x.examName || '') + '|' + wbNormSubject(x.subject || '数学', '数学')));
+        const wantKeys = Array.isArray(b.examKeys) ? b.examKeys.map(String).filter(Boolean)
+          : (Array.isArray(b.examNames) ? b.examNames.map(String).filter(Boolean).map((n) => n + '|数学') : []);
+        const picked = Array.from(new Set(wantKeys.filter((k) => availKeys.has(k))));
         if (!picked.length) { json(res, 200, { ok: false, reason: '请至少勾选一场考试' }); return; }
+        const subjectSet = Array.from(new Set(picked.map((k) => k.slice(k.lastIndexOf('|') + 1))));
+        if (subjectSet.length > 1) { json(res, 200, { ok: false, reason: '请选择同一学科的考试再生成重测卷（当前勾选了：' + subjectSet.join('、') + '）；一次生成一份学科重测卷' }); return; }
+        const subject = subjectSet[0] || '数学';
+        const isMath = subject === '数学';
         /* 每场考试：同班同题号只保留最新一份 */
         const shortName = (nm) => {
           let s0 = String(nm || '').trim();
@@ -6094,10 +6309,11 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           s0 = s0.replace(/(?:[一二三四五六七八九]|\d{1,2})年级|初[一二三]|高[一二三]/g, '').replace(/原始分报告/g, '').replace(/考试$/, '').trim();
           return s0 || '考试';
         };
-        const exams = picked.map((examName, ei) => {
+        const exams = picked.map((key) => {
+          const i = key.lastIndexOf('|'); const examName = key.slice(0, i); const subj = key.slice(i + 1);
+          const rows = pool.filter((y) => String(y.examName || '') === examName && wbNormSubject(y.subject || '数学', '数学') === subj);
           const byNo = new Map();
-          for (const x of pool.filter((y) => String(y.examName || '') === examName)) {
-            if (scope === 'grade' && cls) { /* grade: 跨班都保留（理论上同 exam 同名） */ }
+          for (const x of rows) {
             const k = String(x.classId || x.className || '') + '|' + String(x.no);
             const prev = byNo.get(k);
             if (!prev || String(x.createdAt || '') >= String(prev.createdAt || '')) byNo.set(k, x);
@@ -6106,53 +6322,45 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
             no: String(x.no || ''), type: String(x.type || ''), score: Number(x.score) || 0,
             topic: String(x.topic || ''), image: String(x.image || ''), dir: String(x.dir || ''), examName,
           }));
-          return { examName, short: shortName(examName), items };
+          const dir = String((rows[0] || {}).dir || '');
+          return { key, examName, short: shortName(examName), subject: subj, dir, items };
         });
         const label = scope === 'grade' ? '年级' : (cls.name || '班级');
-        const now = new Date();
-        const pad2 = (n) => String(n).padStart(2, '0');
+        const now = new Date(); const pad2 = (n) => String(n).padStart(2, '0');
         const stamp = now.getFullYear() + pad2(now.getMonth() + 1) + pad2(now.getDate()) + '-' + pad2(now.getHours()) + pad2(now.getMinutes());
         const shortList = exams.map((e) => e.short);
         const totalScore0 = exams.reduce((sum, e) => sum + e.items.reduce((s1, it) => s1 + (Number(it.score) || 0), 0), 0);
         const timeMinutes = totalScore0 > 170 ? 120 : 90;
-        const baseName = ('错题重组卷-' + label + '-' + shortList.join('+')).replace(/[\\/:*?"<>|\s]/g, '');
+        const baseName = ('错题重组卷-' + (isMath ? '' : subject + '-') + label + '-' + shortList.join('+')).replace(/[\\/:*?"<>|\s]/g, '');
         const baseDir = join(root(), 'teaching', 'my-workbench', 'retest');
-        const work = join(baseDir, baseName + '-' + stamp);
-        mkdirSync(work, { recursive: true });
+        const work = join(baseDir, baseName + '-' + stamp); mkdirSync(work, { recursive: true });
         const outDocx = join(work, baseName + '-' + stamp + '.docx');
         const outPdf = join(work, baseName + '-' + stamp + '.pdf');
         const specPath = join(work, 'spec.json');
-        const spec = {
-          title: '九年级数学错题重组卷',
-          subtitle: '（' + shortList.join(' · ') + ' 错题重组）',
-          timeMinutes,
-          scopeLabel: label,
-          out: outDocx,
-          exams,
-        };
+        const subtitle = '（' + shortList.join(' · ') + ' 错题重组）';
+        const spec = isMath ? { title: '九年级数学错题重组卷', subtitle, timeMinutes, scopeLabel: label, out: outDocx, exams }
+          : { title: '九年级' + subject + '错题重测卷', subtitle, timeMinutes, scopeLabel: label, out: outDocx, exams: exams.map((e) => ({ examName: e.examName, short: e.short, subject: e.subject, dir: e.dir, items: e.items })) };
         writeFileSync(specPath, JSON.stringify(spec), 'utf8');
         const jobId = 'rtj_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
-        const job = { id: jobId, status: 'running', scope, label, examNames: picked, startedAt: nowIso(), name: basename(outDocx) };
+        const job = { id: jobId, status: 'running', scope, label, subject, examNames: exams.map((e) => e.examName), startedAt: nowIso(), name: basename(outDocx) };
         wbRetestJobs.set(jobId, job);
         json(res, 200, { ok: true, queued: true, jobId });
         /* 关键是别在这里 await：响应已经发出，子进程异步跑；其它页面/接口仍由 Node 正常响应。 */
         (async () => {
           try {
-            const rp = await wbRunPyAsync([join(WB_PLUGIN_DIR, 'build_retest_paper.py'), specPath], work, 280000);
+            const script = isMath ? join(WB_PLUGIN_DIR, 'build_retest_paper.py') : join(root(), 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts', 'build_subject_retest.py');
+            const rp = await wbRunPyAsync([script, specPath], work, 280000);
             if (!rp.ok || !existsSync(outDocx)) throw new Error('生成失败：' + String((rp && rp.out) || '').slice(-260));
             let info = {};
             try { info = JSON.parse(readFileSync(join(work, 'paper_info.json'), 'utf8')); } catch { info = {}; }
             /* 同时导出 PDF（WPS Writer COM；异步执行，失败也不影响 Word 交付） */
             try { await wbSpawnAsync('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(WB_PLUGIN_DIR, 'docx_to_pdf.ps1'), outDocx, outPdf], { timeout: 120000 }); } catch { /* 忽略 */ }
             const paper = {
-              id: 'rt_' + Date.now(),
-              name: basename(outDocx),
-              path: outDocx,
-              pdfPath: existsSync(outPdf) ? outPdf : '',
-              pdfName: existsSync(outPdf) ? basename(outPdf) : '',
+              id: 'rt_' + Date.now(), name: basename(outDocx), path: outDocx,
+              pdfPath: existsSync(outPdf) ? outPdf : '', pdfName: existsSync(outPdf) ? basename(outPdf) : '',
               scope, classId: cls ? cls.id : '', className: cls ? cls.name : '',
-              examNames: picked, count: info.count || 0, totalScore: info.totalScore || 0, pages: info.pages || 0,
-              at: nowIso(),
+              examNames: exams.map((e) => e.examName), subject, kind: isMath ? 'math' : 'subject',
+              count: info.count || 0, totalScore: info.totalScore || 0, pages: info.pages || 0, at: nowIso(),
             };
             /* 完成时重新读盘，避免把用户后台使用期间的新修改覆盖掉。 */
             const fresh = readData(root()).data;
@@ -7118,7 +7326,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         }
         if (!src) { json(res, 200, { ok: false, reason: '没有找到成绩包或解压目录', steps }); return; }
         const st = new Date();
-        let dirName = st.getFullYear() + pad(st.getMonth() + 1) + pad(st.getDate()) + '-' + pad(st.getHours()) + pad(st.getMinutes()) + '-' + className;
+        /* 目录名带秒：同一分钟内连续分析语文/物理/化学/道法/历史时不会落到同一目录互相覆盖。 */
+        let dirName = st.getFullYear() + pad(st.getMonth() + 1) + pad(st.getDate()) + '-' + pad(st.getHours()) + pad(st.getMinutes()) + pad(st.getSeconds()) + '-' + className;
         runDirName = dirName;
         let dir = join(root(), 'teaching', 'my-workbench', 'analysis', dirName);
         mkdirSync(dir, { recursive: true });
@@ -7262,30 +7471,50 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         mark('diagnose', '逐人逐题诊断', hasDiag ? 'done' : 'fail', hasDiag ? '诊断完成' : r.out.slice(0, 120));
         if (!hasDiag) { a = saveRec(data, cls, examName, dir, dirName, allP, steps, 'failed'); json(res, 200, { ok: false, analysis: a, steps, reason: '诊断失败' }); return; }
 
-        /* 英语：不进入数学裁题/错题库/变式流水线，直接基于逐题得分 + 原卷（可选）生成学科专家分析。 */
-        if (analysisSubject === '英语' && hasDiag) {
-          mark('english', '英语专家分析（题型板块 × 高频考点）', 'doing', '');
+        /* 所有学科都生成专家分析：数学按选择/填空/解答给专家建议；语文/英语/物理/化学/道法/历史按学科板块。 */
+        if (hasDiag) {
+          const exKey = analysisSubject === '英语' ? 'english' : (isMathSubject ? 'math_expert' : 'subject_expert');
+          const exLabel = analysisSubject + '学科专家分析（题型板块 × 高频考点）';
+          mark(exKey, exLabel, 'doing', '');
           try {
             const attach0 = (Array.isArray(b.files) ? b.files : []).filter((f) => f && (f.kind === 'paper' || f.kind === 'answer')).map((f) => String(f.path || '')).filter(Boolean);
-            const exArgs = [join(sk, 'english_expert.py'), '--diag', join(dir, 'diagnosis.json'), '--scores', join(dir, 'scores.json'), '--out', join(dir, 'english_expert.json')];
-            for (const p0 of attach0) exArgs.push(/paper/i.test(basename(p0)) ? '--paper' : '--answer', p0);
+            const exArgs = [join(sk, 'subject_expert.py'), '--subject', analysisSubject, '--diag', join(dir, 'diagnosis.json'), '--scores', join(dir, 'scores.json'), '--out', join(dir, 'subject_expert.json')];
+            if (!isMathSubject) for (const p0 of attach0) exArgs.push(/paper/i.test(basename(p0)) ? '--paper' : '--answer', p0);
             let exr = exec(exArgs);
-            /* 用英语板块（听力/单选/完形/阅读/任务型/词汇/写作）重跑一次诊断，让学生薄弱知识点与失分题不再是“第N题”。 */
-            try {
-              const et = join(dir, 'english_topics.json');
+            /* 非数学：用学科板块（如语文阅读/作文、物理实验/计算、化学用语/实验等）重跑一次诊断，让学生薄弱知识点与失分题不再是“第N题”；数学保留原知识点。 */
+            if (!isMathSubject) try {
+              const et = join(dir, 'subject_topics.json');
               if (existsSync(et)) {
                 const d2 = dArgs.slice(); const ip = d2.indexOf('--paper'); if (ip >= 0) d2.splice(ip, 2); d2.push('--paper', et);
                 const dr2 = exec(d2);
                 if (dr2.ok && existsSync(join(dir, 'diagnosis.json'))) exr = exec(exArgs);
               }
             } catch { /* 保留第一轮专家分析 */ }
-            const exOk = exr.ok && existsSync(join(dir, 'english_expert.json'));
-            mark('english', '英语专家分析（题型板块 × 高频考点）', exOk ? 'done' : 'fail', exOk ? '已生成：题型板块得分、高频考点、四周提分行动、分层建议（薄弱点已按英语板块标注）' : String(exr.out || '').slice(0, 120));
-          } catch (eEx) { mark('english', '英语专家分析（题型板块 × 高频考点）', 'fail', String((eEx && eEx.message) || eEx).slice(0, 120)); }
+            const exOk = exr.ok && existsSync(join(dir, 'subject_expert.json'));
+            if (exOk) {
+              try { if (analysisSubject === '英语') { copyFileSync(join(dir, 'subject_expert.json'), join(dir, 'english_expert.json')); copyFileSync(join(dir, 'subject_topics.json'), join(dir, 'english_topics.json')); } } catch { /* 忽略 */ }
+            }
+            mark(exKey, exLabel, exOk ? 'done' : 'fail', exOk ? ('已生成：' + analysisSubject + '板块得分、高频考点、四周提分行动、分层建议（薄弱点已按学科板块标注）') : String(exr.out || '').slice(0, 120));
+          } catch (eEx) { mark(exKey, exLabel, 'fail', String((eEx && eEx.message) || eEx).slice(0, 120)); }
         }
-        /* 错题库 → 每人练习：数学必须有原卷，同步执行；其他学科跳过数学专属部分。 */
+        /* 非数学：先建学科错题库（题号/板块/得分率/失分学生，不伪造原卷），再后台生成同类型变式。 */
+        let subjectBankN = 0;
+        if (!isMathSubject) {
+          try {
+            const sb = exec([join(sk, 'build_subject_bank.py'), '--diag', join(dir, 'diagnosis.json'), '--scores', join(dir, 'scores.json'), '--expert', join(dir, 'subject_expert.json'), '--out', join(dir, '错题库'), '--exam', examName || '本次考试', '--subject', analysisSubject, '--max-rate', '0.70']);
+            try { subjectBankN = Number((JSON.parse(readFileSync(join(dir, '错题库', 'index.json'), 'utf8')) || {}).count) || 0; } catch { subjectBankN = 0; }
+          } catch { subjectBankN = 0; }
+        }
+        /* 非数学：专家分析完成后立刻在后台调用当前模型生成同类型变式题组（与报告生成并行；不新开会话）。 */
+        let subjectVarLaunch = null;
+        let subjectVariantDoc = '';
+        let subjectPracticeOk = false;
+        if (!isMathSubject) {
+          try { subjectVarLaunch = await launchSubjectVariants(ctx, dir, examName, className, mark); if (subjectVarLaunch && subjectVarLaunch.skipped) mark('variants', '生成同类型变式', 'skip', subjectVarLaunch.reason || ''); } catch (eV) { subjectVarLaunch = { ok: false, skipped: true, reason: String((eV && eV.message) || eV).slice(0, 120) }; mark('variants', '生成同类型变式', 'skip', subjectVarLaunch.reason); }
+        }
+        /* 数学：错题库 + 每人练习；其他学科：同类型变式题组 + 分层练习（后面生成）。 */
         if (isMathSubject) mark('practice', '建错题库 + 每人练习', 'doing', '');
-        else mark('practice', '建错题库 + 每人练习', 'skip', '非数学学科（' + analysisSubject + '）：数学错题库、变式与补弱练习不适用，已跳过');
+        else mark('practice', '同类型变式题 + 分层练习', 'wait', '准备生成学科同类型变式题组…');
         const allF = (Array.isArray(b.files) ? b.files : []);
         /* 兜底：今天上传过的原卷/答题卡/答案若没随请求带上，也从 uploads 目录捡回来 */
         try {
@@ -7516,7 +7745,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           practiceOk = true;
           practiceNote = '等变式就绪后统一生成个人练习';
         } else if (!paperFiles.length) {
-          practiceNote = isMathSubject ? '未上传原卷：已跳过班级错题库、变式与个人练习；报告、Excel（含答题卡）不受影响，需要时可补传原卷后重新分析' : ('非数学学科（' + analysisSubject + '）：数学错题库、同构变式与补弱练习不适用，已跳过' + (analysisSubject === '英语' ? '；英语题型板块、高频考点、四周行动与分层提升已写入诊断报告与 Excel' : ''));
+          practiceNote = isMathSubject ? '未上传原卷：已跳过班级错题库、变式与个人练习；报告、Excel（含答题卡）不受影响，需要时可补传原卷后重新分析' : ('非数学学科（' + analysisSubject + '）：数学错题库、同构变式与补弱练习不适用，已跳过；' + analysisSubject + '学科板块、高频考点、四周行动与分层提升已写入诊断报告与 Excel');
         } else {
           practiceNote = '原卷已收到（' + basename(paperFiles[0]) + '），但错题库未产出题卡：' + (bankOut.replace(/\s+/g, ' ').slice(0, 120) || '无输出');
         }
@@ -7579,8 +7808,9 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         r = exec(rArgs);
         let okRep = r.ok && existsSync(docx) && existsSync(xlsx);
         mark('report', '生成 Word / Excel', okRep ? 'done' : 'fail', okRep ? ('报告与 Excel 已生成' + (sheetCount ? '（含答题卡 ' + sheetCount + ' 张）' : '')) : r.out.slice(0, 150));
-                if (!paperFiles.length) {
-          mark('variants', '生成同构变式', 'skip', isMathSubject ? '未上传原卷：本次不生成变式与个人练习（报告、Excel、答题卡不受影响）' : ('非数学学科（' + analysisSubject + '）：不生成数学同构变式与补弱练习，成绩诊断报告/Excel 已生成'));
+                if (isMathSubject) {
+        if (!paperFiles.length) {
+          mark('variants', '生成同构变式', 'skip', '未上传原卷：本次不生成变式与个人练习（报告、Excel、答题卡不受影响）');
         } else {
           /* 变式：缺哪个单元就自动开 AI 会话补齐（已有部分变式也会补齐），最多等 10 分钟 */
           try {
@@ -7601,6 +7831,32 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
               mark('variants', '生成同构变式', 'fail', '缺变式：' + mv1.miss.map((u) => '第' + u.no + '题').join('、') + '（' + (evNote ? '自动补齐失败：' + evNote : '补弱练习未生成；补齐后可点「重新生成补弱练习」') + '）');
             }
           } catch { /* 忽略 */ }
+        }
+        } else {
+          /* 非数学学科：等待后台同类型变式 → 生成教师版/学生版/逐人变式练习（不依赖数学原卷裁图）。 */
+          try {
+            const ev = await ensureSubjectVariants(ctx, dir, examName, className, mark);
+            if (ev.ok) {
+              let nv = 0; try { const sv = JSON.parse(readFileSync(join(dir, 'subject_variants.json'), 'utf8')); nv = sv && sv.items ? Object.keys(sv.items).length : 0; } catch { nv = 0; }
+              mark('variants', '生成同类型变式', 'done', '已生成 ' + nv + ' 个板块的同类型变式题组（' + analysisSubject + '，含答案与解析）');
+              const pr = await Promise.resolve(runPy([join(sk, 'subject_practice.py'), '--dir', dir, '--out-dir', join(dir, 'practice'), '--subject', analysisSubject, '--class-name', className || '', '--exam-name', examName || ''], dir));
+              let man = null; try { man = JSON.parse(readFileSync(join(dir, 'practice', 'manifest.json'), 'utf8')); } catch { man = null; }
+              const vd = join(dir, 'practice', '同类型变式题组-教师版.docx');
+              subjectPracticeOk = !!(pr.ok && man && existsSync(vd));
+              if (subjectPracticeOk) {
+                subjectVariantDoc = 'practice\\同类型变式题组-教师版.docx';
+                mark('practice', '同类型变式题 + 分层练习', 'done', '已生成同类型变式教师版/学生版 + 每人变式练习 ' + String(man.count || 0) + ' 份（' + analysisSubject + '）');
+              } else {
+                mark('practice', '同类型变式题 + 分层练习', 'fail', '变式题已生成，但练习文档未生成：' + String((pr && pr.out) || '').replace(/\s+/g, ' ').slice(0, 120));
+              }
+            } else if (ev.skipped) {
+              mark('variants', '生成同类型变式', 'skip', ev.reason || '后台模型不可用，跳过同类型变式');
+              mark('practice', '同类型变式题 + 分层练习', 'skip', '未生成同类型变式练习：' + (ev.reason || '模型不可用'));
+            } else {
+              mark('variants', '生成同类型变式', 'fail', ev.reason || '同类型变式生成失败');
+              mark('practice', '同类型变式题 + 分层练习', 'fail', '同类型变式未齐全：' + (ev.reason || '请重试'));
+            }
+          } catch (eV2) { mark('variants', '生成同类型变式', 'fail', String((eV2 && eV2.message) || eV2).slice(0, 120)); mark('practice', '同类型变式题 + 分层练习', 'fail', '同类型变式/练习生成异常'); }
         }
         /* 考点兜底：若 topics.json 缺失或仍是自动标注的泛化词（选择题/填空/解答…），用变式自带的考点补齐 */
         try {
@@ -7767,9 +8023,9 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         if (weakOk) { try { r = exec(rArgs); okRep = r.ok && existsSync(docx) && existsSync(xlsx); } catch { /* 忽略 */ } }
         const practiceOptional = !paperFiles.length;   /* 新用户没传原卷 / 非数学学科：跳过数学练习不影响已生成的成绩报告 */
         const allOk = okRep && (weakOk || practiceOptional);   /* 有原卷仍要求补弱练习成功；缺变式时如实报错，不再假装完成 */
-        const runMeta = { subject: analysisSubject, examName, docx: docxName, xlsx: xlsxName, at: nowIso() };
+        const runMeta = { subject: analysisSubject, examName, docx: docxName, xlsx: xlsxName, variantDoc: subjectVariantDoc, at: nowIso() };
         try { writeFileSync(join(dir, 'analysis-meta.json'), JSON.stringify(runMeta, null, 2), 'utf8'); } catch { /* 忽略 */ }
-        a = saveRec(data, cls, examName, dir, dirName, allF, steps, allOk ? 'done' : 'failed', { subject: analysisSubject, docx: docxName, xlsx: xlsxName });
+        a = saveRec(data, cls, examName, dir, dirName, allF, steps, allOk ? 'done' : 'failed', { subject: analysisSubject, docx: docxName, xlsx: xlsxName, variantDoc: subjectVariantDoc });
         try { a.answerCount = sheetCount; } catch { /* 忽略 */ }
         /* 结束即自动同步：整体学情（最新分析）、班级名单、错题库、诊断趋势——页面无需刷新即可看到 */
         let synced = { ok: false };
