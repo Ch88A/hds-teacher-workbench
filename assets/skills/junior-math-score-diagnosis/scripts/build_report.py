@@ -320,7 +320,8 @@ def add_english_expert_docx(doc, expert):
     if not expert:
         return
     ex = expert.get('exam') or {}
-    h1(doc, "八、英语学科专家提分建议")
+    _esubj = str(expert.get('subject') or '英语').strip() or '英语'
+    h1(doc, f"八、{_esubj}学科专家提分建议")
     for line in (expert.get('overview') or []):
         para(doc, "· " + str(line), BODY, 9.4, False, DARK, after=3)
     para(doc, "（一）题型板块得分与失分", HEAD, 10.5, True, DARK, before=8, after=3)
@@ -382,6 +383,7 @@ def add_english_expert_xlsx(wb, expert, head_fill, head_font, border, wrap, full
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
+    _esubj = str(expert.get('subject') or '英语').strip() or '英语'
     def sheet(title, headers, rows, widths):
         ws = wb.create_sheet(title)
         ws.append(headers)
@@ -401,26 +403,26 @@ def add_english_expert_xlsx(wb, expert, head_fill, head_font, border, wrap, full
     rows = []
     for s in (expert.get('sections') or []):
         rows.append([s.get('label'), s.get('range'), s.get('full'), s.get('avg'), s.get('rate'), s.get('zero'), s.get('lost'), s.get('priority'), s.get('status'), s.get('train'), '、'.join(x.get('no', '') for x in (s.get('weak_items') or []))])
-    sheet('英语板块得分', ['板块', '题号', '满分', '班均', '得分率%', '零分人数', '合计失分', '优先级', '诊断', '专项训练', '重点题号'], rows, [14, 12, 8, 8, 10, 10, 10, 8, 14, 56, 28])
+    sheet(f'{_esubj}板块得分', ['板块', '题号', '满分', '班均', '得分率%', '零分人数', '合计失分', '优先级', '诊断', '专项训练', '重点题号'], rows, [14, 12, 8, 8, 10, 10, 10, 8, 14, 56, 28])
     rows = []
     for x in (expert.get('high_freq_points') or []):
         rows.append([x.get('section'), x.get('point'), x.get('evidence'), x.get('train')])
-    sheet('英语高频考点', ['板块', '高频考点', '本班证据', '专项训练'], rows, [14, 40, 40, 56])
+    sheet(f'{_esubj}高频考点', ['板块', '高频考点', '本班证据', '专项训练'], rows, [14, 40, 40, 56])
     rows = []
     for x in (expert.get('tiers') or []):
         rows.append([x.get('tier'), x.get('count'), '、'.join(x.get('names') or []), x.get('focus'), x.get('action')])
-    sheet('英语分层提升', ['层次', '人数', '学生名单', '提分重点', '行动'], rows, [12, 8, 64, 28, 56])
+    sheet(f'{_esubj}分层提升', ['层次', '人数', '学生名单', '提分重点', '行动'], rows, [12, 8, 64, 28, 56])
     rows = []
     for x in (expert.get('student_actions') or []):
         wsx = '；'.join(f"{w.get('section')} {w.get('rate')}%" for w in (x.get('weak_sections') or []))
         rows.append([x.get('name'), x.get('total'), wsx, '、'.join(x.get('weak_topics') or []), x.get('next_step')])
-    sheet('英语学生提升', ['姓名', '总分', '薄弱板块（得分率）', '主要失分题', '下一步'], rows, [12, 8, 42, 28, 56])
+    sheet(f'{_esubj}学生提升', ['姓名', '总分', '薄弱板块（得分率）', '主要失分题', '下一步'], rows, [12, 8, 42, 28, 56])
     rows = []
     for x in (expert.get('teaching_plan') or []):
         rows.append([x.get('week'), x.get('focus'), x.get('actions'), x.get('check')])
-    sheet('英语四周行动', ['周次', '主攻', '课堂/作业动作', '可检测目标'], rows, [12, 28, 68, 44])
+    sheet(f'{_esubj}四周行动', ['周次', '主攻', '课堂/作业动作', '可检测目标'], rows, [12, 28, 68, 44])
     if expert.get('vocab_high_freq'):
-        sheet('英语高频词', ['单词', '原卷出现次数'], [[x.get('word'), x.get('count')] for x in expert.get('vocab_high_freq')], [16, 16])
+        sheet(f'{_esubj}高频词', ['单词', '原卷出现次数'], [[x.get('word'), x.get('count')] for x in expert.get('vocab_high_freq')], [16, 16])
 
 
 def build_docx(d, manifest, commentary, out, class_paper=None, english_expert=None):
@@ -1539,7 +1541,7 @@ def main(argv=None):
     ap.add_argument("--school-rank", help="综合成绩表（取本学科单科校内排名）")
     ap.add_argument("--answer-pdf", help="整卷答题卡 PDF（放个下载链接）")
     ap.add_argument("--commentary", help="教师观察稿（纯文本，## 小标题）")
-    ap.add_argument("--english-expert", help="英语学科专家分析 JSON（默认自动读取 diag 同目录 english_expert.json）")
+    ap.add_argument("--english-expert", "--subject-expert", dest="english_expert", help="学科专家分析 JSON（默认自动读取 diag 同目录 subject_expert.json，兼容 english_expert.json）")
     ap.add_argument("--only", choices=["docx", "xlsx"])
     a = ap.parse_args(argv)
 
@@ -1550,10 +1552,13 @@ def main(argv=None):
         with open(a.practice_manifest, "r", encoding="utf-8-sig") as f:
             manifest = json.load(f)
     english_expert = None
-    _exp_path = a.english_expert or os.path.join(os.path.dirname(os.path.abspath(a.diag)), "english_expert.json")
+    _edir = os.path.dirname(os.path.abspath(a.diag))
+    _exp_path = a.english_expert or os.path.join(_edir, "subject_expert.json")
+    if not os.path.exists(_exp_path):
+        _exp_path = os.path.join(_edir, "english_expert.json")
     try:
         _subj0 = str((d.get("exam") or {}).get("subject") or "数学").strip() or "数学"
-        if _subj0 == "英语" and _exp_path and os.path.exists(_exp_path):
+        if _exp_path and os.path.exists(_exp_path):
             with open(_exp_path, "r", encoding="utf-8-sig") as _ef:
                 english_expert = json.load(_ef)
     except Exception:

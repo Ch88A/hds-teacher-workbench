@@ -28,7 +28,8 @@ import sys
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-Q_RE = re.compile(r"^[一二三四五六七八九十]\.(\d+(?:-\d+)?)\s*[（(]\s*满分\s*(\d+(?:\.\d+)?)\s*分")
+# 兼容「一.1」「一.1.1」「一.1-2」：语文/化学/道法/历史等主观题常按小问给分，不能只认最外层数字。
+Q_RE = re.compile(r"^[一二三四五六七八九十]\.(\d+(?:\.\d+)*(?:-\d+)?)\s*[（(]\s*满分\s*(\d+(?:\.\d+)?)\s*分")
 
 
 def norm(v) -> str:

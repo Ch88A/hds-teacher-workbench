@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""非数学学科同类型变式题组：教师版（含答案/解析）+ 学生版 + 按学生薄弱板块生成个人练习。
+
+读取 subject_expert.json + subject_variants.json + diagnosis.json；输出到 practice/。
+变式由同类型题组构成：阅读/实验/材料/写作等以完整材料+2–3 小题呈现；选择题以题组呈现，均在 stem 内自洽。
+"""
+from __future__ import annotations
+import argparse, json, os, re, sys, datetime
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+from docx import Document
+from docx.shared import Pt, Cm, RGBColor
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml.ns import qn
+
+def load(p, default=None):
+    try:
+        with open(p, 'r', encoding='utf-8-sig') as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+def set_run_font(run, size=10.5, bold=False, color=None, name='宋体'):
+    run.font.name = name
+    run._element.rPr.rFonts.set(qn('w:eastAsia'), name)
+    run.font.size = Pt(size)
+    run.bold = bold
+    if color:
+        run.font.color.rgb = RGBColor(*color)
+
+def para(doc, text='', size=10.5, bold=False, color=None, align=None, space_after=3, first_indent=False):
+    p = doc.add_paragraph()
+    if align is not None:
+        p.alignment = align
+    p.paragraph_format.space_after = Pt(space_after)
+    p.paragraph_format.line_spacing = 1.25
+    if first_indent:
+        p.paragraph_format.first_line_indent = Pt(21)
+    if text:
+        r = p.add_run(str(text))
+        set_run_font(r, size, bold, color)
+    return p
+
+def safe_name(s):
+    s = re.sub(r'[\\/:*?"<>|\r\n]+', '_', str(s or '')).strip(' ._')
+    return s[:60] or '学生'
+
+def add_header(doc, title, sub, note=''):
+    para(doc, title, 18, True, (31, 59, 87), WD_ALIGN_PARAGRAPH.CENTER, 6)
+    if sub:
+        para(doc, sub, 10.5, False, (90, 98, 110), WD_ALIGN_PARAGRAPH.CENTER, 4)
+    if note:
+        para(doc, note, 9.5, False, (120, 120, 120), WD_ALIGN_PARAGRAPH.CENTER, 8)
+
+def render_variant(doc, v, with_answer=True, start_no=1):
+    typ = str(v.get('type') or '题组')
+    lvl = str(v.get('level') or '')
+    full = v.get('full')
+    meta = ('【' + typ + (' · ' + lvl + '层' if lvl else '') + ((' · 约' + str(full) + '分') if full else '') + '】')
+    para(doc, meta, 10, True, (180, 83, 9), None, 2)
+    stem = str(v.get('stem') or '').strip()
+    for ln in stem.split('\n'):
+        if ln.strip():
+            para(doc, ln.rstrip(), 10.5, False, None, None, 2)
+    opts = v.get('options') if isinstance(v.get('options'), list) else []
+    for o in opts:
+        if isinstance(o, dict):
+            para(doc, '    ' + str(o.get('key') or '') + '. ' + str(o.get('text') or ''), 10.5, False, None, None, 1)
+    subs = v.get('sub_questions') if isinstance(v.get('sub_questions'), list) else []
+    for i, q in enumerate(subs):
+        if isinstance(q, dict):
+            para(doc, '(' + str(i + 1) + ') ' + str(q.get('q') or q.get('stem') or ''), 10.5, False, None, None, 2)
+    if with_answer:
+        para(doc, '', 6, False, None, None, 2)
+        para(doc, '【参考答案】', 10.5, True, (18, 128, 138), None, 2)
+        for ln in str(v.get('answer') or '').split('\n'):
+            if ln.strip():
+                para(doc, ln, 10.5, False, (20, 20, 20), None, 1)
+        para(doc, '【解析】', 10.5, True, (18, 128, 138), None, 2)
+        for ln in str(v.get('analysis') or '').split('\n'):
+            if ln.strip():
+                para(doc, ln, 10.5, False, (60, 60, 60), None, 1)
+    else:
+        for _ in range(4):
+            para(doc, ' ', 10.5, False, None, None, 6)
+
+def make_doc(heading, sub, sections, variants, teacher=True, note='', name='', class_name='', exam='', weak_line=''):
+    doc = Document()
+    sec = doc.sections[0]
+    sec.top_margin = Cm(1.8); sec.bottom_margin = Cm(1.8); sec.left_margin = Cm(2.0); sec.right_margin = Cm(2.0)
+    st0 = doc.styles['Normal']; st0.font.name = '宋体'; st0.font.size = Pt(10.5)
+    st0._element.rPr.rFonts.set(qn('w:eastAsia'), '宋体')
+    add_header(doc, heading, sub, note)
+    if not teacher:
+        para(doc, '姓名：____________　　班级：____________　　学号：____________', 10.5, False, (40, 40, 40), None, 8)
+    if weak_line:
+        para(doc, weak_line, 10, False, (180, 83, 9), None, 8)
+    for idx, s in enumerate(sections):
+        key = s.get('key'); arr = variants.get(key) or []
+        if not arr:
+            continue
+        if idx > 0:
+            doc.add_page_break()
+        label = s.get('label') or key
+        rate = s.get('rate')
+        ev = '原卷 ' + str(s.get('range') or '') + '｜满分 ' + str(s.get('full') or '') + ' 分｜得分率 ' + (str(rate) + '%' if rate is not None else '—') + '｜合计失分 ' + str(s.get('lost') or 0) + ' 分'
+        para(doc, str(idx + 1) + '. ' + label, 14, True, (31, 59, 87), None, 3)
+        if teacher:
+            para(doc, ev, 9.5, False, (100, 100, 100), None, 3)
+            if s.get('weak_items'):
+                para(doc, '重点失分题：' + '、'.join('第' + str(x.get('no')) + '题（' + str(x.get('rate')) + '%）' for x in s.get('weak_items', [])[:4]), 9.5, False, (100, 100, 100), None, 3)
+            if s.get('points'):
+                para(doc, '同类型考点：' + '；'.join(s.get('points') or [])[:400], 9.5, False, (100, 100, 100), None, 5)
+        for v in arr:
+            render_variant(doc, v, with_answer=teacher)
+    if teacher:
+        para(doc, '', 6)
+        para(doc, '使用建议：先讲评原卷同类型失分题，再用本变式题组当堂限时练；学生版可作课后作业，个人练习按每人薄弱板块打印。', 9.5, False, (90, 98, 110), None, 3)
+    return doc
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='非数学学科同类型变式题组 → Word 教师版/学生版/个人练习')
+    ap.add_argument('--dir', required=True)
+    ap.add_argument('--out-dir', default='')
+    ap.add_argument('--subject', default='')
+    ap.add_argument('--class-name', default='')
+    ap.add_argument('--exam-name', default='')
+    a = ap.parse_args(argv)
+    d = a.dir
+    expert = load(os.path.join(d, 'subject_expert.json'), {}) or {}
+    variants_raw = load(os.path.join(d, 'subject_variants.json'), {}) or {}
+    items = variants_raw.get('items') if isinstance(variants_raw.get('items'), dict) else {}
+    subj = a.subject or expert.get('subject') or '学科'
+    exam = a.exam_name or (expert.get('exam') or {}).get('name') or ''
+    cls = a.class_name or ''
+    sections = expert.get('sections') or []
+    by_key = {str(s.get('key')): s for s in sections}
+    ordered = []
+    for s in (expert.get('priority_sections') or []):
+        k = str(s.get('key'))
+        if items.get(k):
+            ordered.append(by_key.get(k) or s)
+    for s in sections:
+        k = str(s.get('key'))
+        if items.get(k) and s not in ordered:
+            ordered.append(s)
+    if not ordered:
+        print('没有可用的学科变式数据')
+        return 2
+    out_dir = a.out_dir or os.path.join(d, 'practice')
+    personal = os.path.join(out_dir, '个人练习')
+    os.makedirs(personal, exist_ok=True)
+    subtitle = (cls + ' · ' if cls else '') + (exam or '本次考试') + ' · ' + subj
+    files = []
+    teach_name = '同类型变式题组-教师版.docx'
+    stud_name = '同类型变式练习-学生版.docx'
+    teacher_doc = make_doc(subj + ' · 同类型变式题组（教师版）', subtitle, ordered, items, True, '按本班失分最重板块生成｜同类型变式，不是原题｜答案与解析仅供教师使用', class_name=cls, exam=exam)
+    tp = os.path.join(out_dir, teach_name); teacher_doc.save(tp); files.append(teach_name)
+    student_doc = make_doc(subj + ' · 同类型变式练习（学生版）', subtitle, ordered, items, False, '先独立完成，再对照教师版答案订正', class_name=cls, exam=exam)
+    sp = os.path.join(out_dir, stud_name); student_doc.save(sp); files.append(stud_name)
+    # 按学生薄弱板块生成个人练习
+    per = []
+    actions = expert.get('student_actions') or []
+    label_to_key = {str(s.get('label')): str(s.get('key')) for s in sections}
+    all_keys = [str(s.get('key')) for s in ordered]
+    for st in actions:
+        nm = str(st.get('name') or '').strip()
+        if not nm:
+            continue
+        weak_keys = []
+        for w in (st.get('weak_sections') or []):
+            k = label_to_key.get(str(w.get('section')))
+            if k and k in all_keys and k not in weak_keys:
+                weak_keys.append(k)
+        if not weak_keys:
+            weak_keys = all_keys[:2]
+        pick = [by_key[k] for k in weak_keys if k in by_key and items.get(k)][:2] or ordered[:2]
+        if not pick:
+            continue
+        weak_line = '本次薄弱板块：' + '、'.join(str(w.get('section')) + ('（' + str(w.get('rate')) + '%）' if w.get('rate') is not None else '') for w in (st.get('weak_sections') or [])[:3]) if st.get('weak_sections') else ''
+        doc = make_doc(subj + ' · 学生补弱练习（个人版）', subtitle, pick, items, False, '按你本次最薄弱的板块选出的同类型变式；先独立做，再对照教师版订正', class_name=cls, exam=exam, weak_line=weak_line)
+        # 在姓名行填入姓名
+        for p0 in doc.paragraphs:
+            if p0.text.startswith('姓名：'):
+                p0.text = '姓名：' + nm + '　　' + ('班级：' + cls if cls else '班级：____________') + '　　学号：____________'
+                break
+        fn = '补弱练习-' + safe_name(nm) + '.docx'
+        doc.save(os.path.join(personal, fn))
+        per.append({'name': nm, 'file': '个人练习/' + fn, 'sections': [s.get('label') for s in pick]})
+    manifest = {'subject': subj, 'exam': exam, 'className': cls, 'generatedAt': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), 'teacherDoc': teach_name, 'studentDoc': stud_name, 'classFiles': files, 'perStudent': per, 'count': len(per), 'sections': [s.get('label') for s in ordered]}
+    with open(os.path.join(out_dir, 'manifest.json'), 'w', encoding='utf-8') as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+    print(f'✅ {subj}同类型变式：{len(ordered)} 个板块；教师版/学生版已生成；个人练习 {len(per)} 份 → {out_dir}')
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())
