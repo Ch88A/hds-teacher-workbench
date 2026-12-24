@@ -4201,16 +4201,34 @@ window.__ModuleLoader__.load({
           return { ...dd, courses: cs };
         });
       }
-                              function addPeriod() {
+      /* 左侧节次一列：时间顺序排列并按新顺序重排 index；自动名「第N节」随顺序重编号，自定义的早读/晚自习等不动。 */
+      function tidyPeriods(ps) {
+        const sorted = ps.slice().sort((a, b) => ((toMin(a.start) || 0) - (toMin(b.start) || 0)));
+        let no = 0;
+        return sorted.map((p, i) => {
+          const label = String(p.label || '').trim();
+          let nextLabel = label;
+          if (!label || /^第\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3})\s*节$/.test(label)) { no += 1; nextLabel = '第' + no + '节'; }
+          return { ...p, index: i + 1, label: nextLabel };
+        });
+      }
+      function setPeriodLabel(idx, val) {
+        const p = periods[idx]; if (!p) return;
+        const label = String(val || '').trim().slice(0, 20) || ('第' + (idx + 1) + '节');
+        if (label === String(p.label || '').trim()) return;
         pushHist();
-        setD((dd) => { const ps = (dd.periods || []).slice(); const last = ps[ps.length - 1]; const st = last ? toMin(last.end) + 10 : 8 * 60; const id = 'p' + (Date.now().toString(36)); ps.push({ id, index: ps.length + 1, section: last ? last.section : 'morning', start: fmt(st), end: fmt(st + 45) }); return { ...dd, periods: ps }; });
+        setD((dd) => { const ps = (dd.periods || []).map((x, i) => i === idx ? { ...x, label } : x); return { ...dd, periods: ps }; });
+      }
+      function addPeriod() {
+        pushHist();
+        setD((dd) => { const ps = (dd.periods || []).slice(); const last = ps[ps.length - 1]; const st = last ? toMin(last.end) + 10 : 8 * 60; const id = 'p' + (Date.now().toString(36)); ps.push({ id, index: ps.length + 1, label: '第' + (ps.length + 1) + '节', section: last ? last.section : 'morning', start: fmt(st), end: fmt(st + 45) }); return { ...dd, periods: ps }; });
       }
       function delPeriod(idx) {
         const p = periods[idx]; if (!p) return;
         const used = courses.filter((c) => c.periodStartId === p.id).length;
         if (used && !window.confirm('这一节有 ' + used + ' 门课，删除会一起删掉，确定？')) return;
         pushHist();
-        setD((dd) => ({ ...dd, periods: dd.periods.filter((x) => x.id !== p.id), courses: dd.courses.filter((c) => c.periodStartId !== p.id && c.periodEndId !== p.id) }));
+        setD((dd) => ({ ...dd, periods: tidyPeriods(dd.periods.filter((x) => x.id !== p.id)), courses: dd.courses.filter((x) => x.periodStartId !== p.id && x.periodEndId !== p.id) }));
       }
       function addDay(n) { pushHist(); setD((dd) => ({ ...dd, weekdays: Array.from(new Set((dd.weekdays || [1, 2, 3, 4, 5]).concat([n]))).sort((a, b) => a - b) })); }
       function delDay(n) {
@@ -4220,7 +4238,7 @@ window.__ModuleLoader__.load({
       }
       function setPeriodTime(idx, which, val) {
         const v = hm(val); if (!/^\d{2}:\d{2}$/.test(v)) return;
-        pushHist(); setD((dd) => { const ps = dd.periods.slice(); const p = { ...ps[idx], [which]: v }; if (which === 'end' && ps[idx + 1]) { const ns = toMin(p.end) + 10; ps[idx + 1] = { ...ps[idx + 1], start: fmt(ns) }; } if (which === 'start' && ps[idx - 1]) { const pe = toMin(p.start) - 10; ps[idx - 1] = { ...ps[idx - 1], end: fmt(pe) }; } ps[idx] = p; return { ...dd, periods: ps }; });
+        pushHist(); setD((dd) => { const ps = dd.periods.slice(); const p = { ...ps[idx], [which]: v }; if (which === 'end' && ps[idx + 1]) { const ns = toMin(p.end) + 10; ps[idx + 1] = { ...ps[idx + 1], start: fmt(ns) }; } if (which === 'start' && ps[idx - 1]) { const pe = toMin(p.start) - 10; ps[idx - 1] = { ...ps[idx - 1], end: fmt(pe) }; } ps[idx] = p; return { ...dd, periods: tidyPeriods(ps) }; });
       }
             function clearAll() { if (!window.confirm('清空当前课表？此操作会删除所有课程和节次设置。')) return; pushHist(); setD((dd) => ({ ...dd, periods: [], courses: [] })); }
       function testNotify() {
@@ -4305,7 +4323,11 @@ window.__ModuleLoader__.load({
               periods.map((p, pIdx) => h('tr', { key: p.id },
                 h('td', { style: { border: '1px solid #1f2937', borderRadius: 7, padding: '5px 3px', textAlign: 'center', background: '#fff', whiteSpace: 'nowrap', lineHeight: 1.28 } },
                   h('div', { style: { fontSize: 11, color: '#6b7280' } }, (p.section === 'morning' ? '上午' : p.section === 'afternoon' ? '下午' : '晚上')),
-                  h('div', { style: { fontWeight: 600, fontSize: 13 } }, p.label || ('第 ' + (pIdx + 1) + ' 节')),
+                  edit ? h('input', {
+                    key: p.id + '|' + (p.label || ''), defaultValue: p.label || ('第' + (pIdx + 1) + '节'), title: '节次名称可自定义，例如：第2节、晚自习', 'aria-label': '节次名称', maxLength: 20, placeholder: '第' + (pIdx + 1) + '节',
+                    onBlur: (e) => setPeriodLabel(pIdx, e.target.value), onKeyDown: (e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') e.currentTarget.value = p.label || ('第' + (pIdx + 1) + '节'); },
+                    style: { width: '82px', maxWidth: '100%', boxSizing: 'border-box', fontWeight: 600, fontSize: 12.5, textAlign: 'center', border: '1px solid #cbd5e1', borderRadius: 4, padding: '1px 2px', background: '#fff', color: '#1f2329' },
+                  }) : h('div', { style: { fontWeight: 600, fontSize: 13 } }, p.label || ('第' + (pIdx + 1) + '节')),
                   edit ? h('div', { style: { display: 'flex', gap: 2, justifyContent: 'center' } },
                     h('input', { defaultValue: p.start, size: 5, style: { width: 44, fontSize: 11, textAlign: 'center' }, onBlur: (e) => setPeriodTime(pIdx, 'start', e.target.value) }),
                     h('span', null, '–'),
@@ -4404,6 +4426,8 @@ window.__ModuleLoader__.load({
       const [classPick, setClassPick] = useState('');
       const [qtClsId, setQtClsId] = useState('');
       const [qtAcc, setQtAcc] = useState((((data.settings || {}).qitian || {}).account) || '');
+      const subjectInit0 = String(((((data.settings || {}).qitian || {}).teachingSubject || (data.settings || {}).analysisSubject || ((data.settings || {}).profile || {}).subject) || '数学')).trim() || '数学';
+      const [subjectPick, setSubjectPick] = useState(subjectInit0);
       const [qtMsg, setQtMsg] = useState('');
       const prof0 = (data.profile || (data.settings && data.settings.profile)) || {};
       const myNames0 = Array.isArray(prof0.classes) ? prof0.classes.filter(Boolean) : [];
@@ -4411,6 +4435,15 @@ window.__ModuleLoader__.load({
       const cls = mine.find((x) => x.id === qtClsId) || (data.classes || []).find((x) => x.id === classId) || (data.classes || [])[0] || null;
       const recentExam = (data.exams || []).filter((e) => cls && e.classId === cls.id).slice().sort((x, y) => String(y.date).localeCompare(String(x.date)))[0] || null;
       const hasReport = files.some((x) => !x.kind || x.kind === 'report');
+      /* 多学科：首选本次七天账号所选考试的已发布学科，再保留教师资料学科和常见学科兜底。 */
+      const subjectChoices = (function () {
+        const out = [];
+        const push = (s0) => { const v = String(s0 == null ? '' : s0).trim(); if (v && out.indexOf(v) < 0) out.push(v); };
+        for (const s0 of (selExam && Array.isArray(selExam.subjects) ? selExam.subjects : [])) push(s0);
+        push(prof0.subject);
+        for (const s0 of ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理', '道德与法治', '科学', '信息技术', '体育', '音乐', '美术']) push(s0);
+        return out;
+      })();
       /* 工作台清空/重置后 analysisEpoch 会变：旧的本地缓存（结果/进度/消息）一律作废，避免“新用户”看到旧记录 */
       WBA.epoch = Number(((data && data.settings) || {}).analysisEpoch || 0);
       /* 挂载时恢复上次分析界面状态；若上次分析仍在后台跑，轮询最新结果 */
@@ -4436,7 +4469,7 @@ window.__ModuleLoader__.load({
               await new Promise((res2) => setTimeout(res2, 4000));
               if (stop) break;
               try {
-                const r0 = await actions.getRaw('analysis/latest?classId=');
+                const r0 = await actions.getRaw('analysis/latest?classId=&subject=' + encodeURIComponent(subjectPick));
                 if (r0 && r0.ok && r0.running) { if (!stop && Array.isArray(r0.steps) && r0.steps.length) setSteps(r0.steps); miss = 0; continue; }
                 if (r0 && r0.ok && r0.found && r0.analysis) {
                   const recT = Date.parse(r0.analysis.date || r0.analysis.createdAt || 0) || 0;
@@ -4471,7 +4504,7 @@ window.__ModuleLoader__.load({
           }
           /* 没有本地进度时（或本地缓存的结果已过期，如后台补完了上次失败的分析）：从服务端取最近一次分析恢复 */
           try {
-            const r0 = await actions.getRaw('analysis/latest?classId=');
+            const r0 = await actions.getRaw('analysis/latest?classId=&subject=' + encodeURIComponent(subjectPick));
             if (!stop && r0 && r0.ok && !r0.running && r0.found && r0.analysis) {
               const res0 = wbRecRes(r0.analysis);
               const lastRes = WBA.last && WBA.last.result;
@@ -4499,6 +4532,7 @@ window.__ModuleLoader__.load({
             const ok = !!(st && st.ok && st.loggedIn);
             if (!alive) return;
             setQtLogged(ok);
+            if (ok && st && st.teachingSubject) setSubjectPick((cur) => (cur === '数学' || !cur) ? st.teachingSubject : cur);
             if (alive) {
               if (ok) {
                 openExamPick();
@@ -4533,7 +4567,7 @@ window.__ModuleLoader__.load({
           reportOk: !!(statusOk && (!repStep || repStep.status !== 'fail')),
           practiceOk: !pFail,
           reason: fail0 ? ((fail0.label ? fail0.label + '：' : '') + String(fail0.detail || '')) : '',
-          analysis: { id: an.id, classId: an.classId || '', className: an.className || '', examName: an.examName, date: an.date || an.createdAt, dir: an.dir, answerCount: Number((an && an.answerCount) || 0) },
+          analysis: { id: an.id, classId: an.classId || '', className: an.className || '', examName: an.examName, date: an.date || an.createdAt, dir: an.dir, answerCount: Number((an && an.answerCount) || 0), subject: an.subject || '', docxName: an.docxName || '', xlsxName: an.xlsxName || '' },
           steps: st0,
         };
       }
@@ -4544,6 +4578,7 @@ window.__ModuleLoader__.load({
           const r = await actions.postRaw('qitian/login', { account: qtAcc, password: qtPwd, remember: true });
           if (!r || !r.ok) { setQtMsg('登录失败：' + ((r && r.reason) || '')); return; }
           setQtPwd(''); setQtLogged(true); setQtAsk(false);
+          if (r.teachingSubject) setSubjectPick(r.teachingSubject);
           clearOldRun();
           await openExamPick();
         } catch (e) { setQtMsg('登录失败：' + String((e && e.message) || e)); }
@@ -4555,6 +4590,7 @@ window.__ModuleLoader__.load({
           const r = await actions.getRaw('qitian/exams');
           const list = ((r && r.exams) || []).filter((x) => !/折合/.test(String(x.examName || '')));
           setQExams(list);
+          if (r && r.teachingSubject) setSubjectPick((cur) => (cur === '数学' || !cur) ? r.teachingSubject : cur);
           setExamAsk(true);
           setQtMsg('');
         } catch (e) { setQtMsg('取考试列表失败：' + String((e && e.message) || e)); }
@@ -4563,9 +4599,11 @@ window.__ModuleLoader__.load({
       /* 选完考试 → 弹出班级下拉框，选完班级再下载答题卡 */
       function chooseExam(guid) {
         const ex = qExams.find((x) => x.examGuid === guid) || {};
+        const exSubs = Array.isArray(ex.subjects) ? ex.subjects.map((x) => String(x || '').trim()).filter(Boolean) : [];
         clearOldRun();
         setExamAsk(false);
-        setSelExam({ examGuid: guid, examName: ex.examName || '' });
+        setSelExam({ examGuid: guid, examName: ex.examName || '', subjects: exSubs });
+        if (exSubs.length) setSubjectPick((cur) => exSubs.indexOf(cur) >= 0 ? cur : (exSubs.indexOf(prof0.subject) >= 0 ? prof0.subject : (exSubs.find((s) => s !== '体育' && s !== '音乐' && s !== '美术') || exSubs[0])));
         setClassPick('');
         setClassAsk(true);
       }
@@ -4626,7 +4664,7 @@ window.__ModuleLoader__.load({
           setSheetFetched(true);
         };
         try {
-          const r = await actions.postRaw('analysis/qitian-sheets', { classId: c0.id, examGuid: arg.examGuid || '', examName: arg.examName || '' });
+          const r = await actions.postRaw('analysis/qitian-sheets', { classId: c0.id, examGuid: arg.examGuid || '', examName: arg.examName || '', subject: subjectPick });
           if (r && r.ok && r.done) {
             const fl = r.files || [];
             addFiles(fl);
@@ -4662,7 +4700,7 @@ window.__ModuleLoader__.load({
         const t2 = setInterval(async () => {
           try {
             if (!cls) return;
-            const r0 = await actions.getRaw('analysis/latest?classId=');
+            const r0 = await actions.getRaw('analysis/latest?classId=&subject=' + encodeURIComponent(subjectPick));
             if (!alive) return;
             if (r0 && r0.ok && r0.running && Array.isArray(r0.steps) && r0.steps.length) setSteps(r0.steps);
           } catch (e) { /* 忽略 */ }
@@ -4742,7 +4780,7 @@ window.__ModuleLoader__.load({
         for (let i = 0; i < 900; i += 1) {
           await new Promise((r2) => setTimeout(r2, 2500));
           try {
-            const r0 = await actions.getRaw('analysis/latest?classId=');
+            const r0 = await actions.getRaw('analysis/latest?classId=&subject=' + encodeURIComponent(subjectPick));
             if (r0 && r0.ok && r0.running) {
               miss = 0;
               if (Array.isArray(r0.steps) && r0.steps.length) setSteps(r0.steps);
@@ -4791,7 +4829,7 @@ window.__ModuleLoader__.load({
         wbaSave({ classId: cls.id, busy: true, t0: t, startedAt, steps: [], result: null, msg: '正在分析…' });
         try {
           try {
-            const r0 = await actions.postRaw('analysis/rebuild-run', { classId: cls.id, className: cls.name, examName: '', files: files.map((f) => ({ path: f.path, name: f.name, kind: f.kind || 'report' })) });
+            const r0 = await actions.postRaw('analysis/rebuild-run', { classId: cls.id, className: cls.name, examName: '', subject: subjectPick, files: files.map((f) => ({ path: f.path, name: f.name, kind: f.kind || 'report' })) });
             if (r0 && r0.started) setMsg('正在分析…（后台运行中，可切换页面或刷新，不会中断）');
           } catch (e0) {
             /* 请求可能被页面切换/刷新/网络抖动打断：后台任务可能已经启动，继续轮询结果即可 */
@@ -4874,6 +4912,17 @@ window.__ModuleLoader__.load({
             selExam ? h('span', { style: { fontSize: '12.5px', color: '#6b7280' } }, '本次考试：' + selExam.examName) : null,
             qtClsId ? h('span', { style: { fontSize: '12.5px', color: '#6b7280' } }, '班级：' + ((mine.find((x) => x.id === qtClsId) || {}).name || '')) : null,
             (qtLogged && qExams.length) ? h('button', { type: 'button', className: 'wb-btn ghost', style: { padding: '3px 10px', fontSize: '12px' }, onClick: () => { setClassAsk(false); clearOldRun(); setExamAsk(true); } }, '重新选择考试') : null) : null,
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px', padding: '9px 11px', borderRadius: '9px', background: '#F0F8F8', border: '1px solid #B9DEDF' } },
+            h('span', { style: { fontSize: '12.5px', fontWeight: 600, color: '#0F5C65' } }, '本次分析学科'),
+            h('select', { className: 'wb-select', style: { width: '150px', height: '30px', background: '#fff', color: '#1f2329', fontWeight: 600 }, value: subjectPick, onChange: (e) => {
+              const v = e.target.value; setSubjectPick(v);
+              if (selExam && qtClsId) {
+                setFiles((prev) => prev.filter((x) => x.kind !== 'sheet')); setSheetFetched(false);
+                setQtMsg('学科已切换为「' + v + '」。请点上方「重新选择考试」再选一次班级，下载「' + v + '」答题卡；或直接上传该学科的原始分报告。');
+              } else if (files.some((x) => x.kind === 'report')) { setQtMsg('学科已切换为「' + v + '」；请确认上传的是该学科的原始分报告（支持语文、数学、英语、物理、化学、生物、政治、历史、地理等）。'); }
+            } }, subjectChoices.map((s0) => h('option', { key: s0, value: s0 }, s0))),
+            h('span', { style: { fontSize: '11.5px', color: '#4a5058', lineHeight: 1.55 } }, (selExam && Array.isArray(selExam.subjects) && selExam.subjects.length) ? ('已读取七天账号这场考试发布的学科：' + selExam.subjects.join(' / ')) : '按七天账号所选考试的学科，或按上传报表文件名自动识别学科'),
+          ),
           h('label', {
             style: { display: 'block', border: '1.5px dashed ' + (qtBusy ? '#b9c2cc' : 'rgba(18,128,138,.6)'), borderRadius: '12px', padding: '18px', textAlign: 'center', color: qtBusy ? '#9aa1ab' : '#12808A', cursor: qtBusy ? 'not-allowed' : 'pointer', background: qtBusy ? '#f4f6f8' : 'rgba(18,128,138,.06)' },
             onDragOver: (e) => { e.preventDefault(); },
@@ -4887,7 +4936,7 @@ window.__ModuleLoader__.load({
           },
             h('input', { type: 'file', multiple: true, style: { display: 'none' }, onChange: (e) => { upload(e.target.files); e.target.value = ''; } }),
             h('div', { style: { fontSize: '14px', fontWeight: 600 } }, '把七天网络的「原始分报告」压缩包拖进来，或点这块区域选择'),
-            h('div', { style: { fontSize: '12px', color: '#8f959e', marginTop: '4px' } }, '确认后会调用 junior-math-score-diagnosis 技能：读 8 张报表 → 诊断 → Word + Excel'),
+            h('div', { style: { fontSize: '12px', color: '#8f959e', marginTop: '4px' } }, '按所选学科（' + subjectPick + '）读报表 → 逐人逐题诊断 → Word + Excel；数学另含错题库与变式，其他学科以成绩统计和逐题诊断为准确认。'),
           ),
           msg ? h('div', { style: { marginTop: '8px', fontSize: '12.5px', color: (result && result.ok === false) ? (result.reportOk ? '#b45309' : '#b4232c') : '#12808A' } }, msg) : null,
           qtMsg ? h('div', { style: { marginTop: '6px', fontSize: '12px', color: '#4a5058' } }, qtMsg) : null,
@@ -4906,8 +4955,8 @@ window.__ModuleLoader__.load({
               : h('div', null, '正在执行…'),
             busy && !steps.length ? h('div', { className: 'wb-note' }, '已用 ' + Math.max(0, Math.round((now - t0) / 1000)) + ' 秒，请勿关闭页面') : null),
           result && result.analysis ? h('div', { className: 'wb-actions', style: { marginTop: '8px' } },
-            h('button', { type: 'button', className: 'wb-btn primary', onClick: () => openPath(result.analysis.dir + '\\数学成绩诊断报告.docx') }, '打开 Word 报告'),
-            h('button', { type: 'button', className: 'wb-btn', onClick: () => openPath(result.analysis.dir + '\\数学成绩诊断数据.xlsx') }, '打开 Excel'),
+            h('button', { type: 'button', className: 'wb-btn primary', onClick: () => openPath(result.analysis.dir + '\\' + (result.analysis.docxName || ((result.analysis.subject || '数学') + '成绩诊断报告.docx'))) }, '打开 Word 报告'),
+            h('button', { type: 'button', className: 'wb-btn', onClick: () => openPath(result.analysis.dir + '\\' + (result.analysis.xlsxName || ((result.analysis.subject || '数学') + '成绩诊断数据.xlsx'))) }, '打开 Excel'),
             (Number(result.analysis.answerCount || 0) > 0 ? h('button', { type: 'button', className: 'wb-btn', onClick: () => openPath(result.analysis.dir + '\\sheets', true) }, '查看答题卡（' + result.analysis.answerCount + ' 张）') : null),
             h('button', { type: 'button', className: 'wb-btn ghost', onClick: () => openPath(result.analysis.dir, true) }, '在文件夹中打开'),
             h('button', { type: 'button', className: 'wb-btn ghost', onClick: () => openPath(String(result.analysis.dir || '').replace(/[ \t]+$/, '').replace(/ \\/g, '\\') + '\\practice\\个人练习', true) }, '查看每人练习目录'),
@@ -4921,7 +4970,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'wb-btn', onClick: async () => {
               setSheetMsg('正在从七天网络取小题得分…');
               try {
-                const r = await actions.postRaw('analysis/items', { classId: cls.id, examName: (recentExam && recentExam.name) || '' });
+                const r = await actions.postRaw('analysis/items', { classId: cls.id, examName: (recentExam && recentExam.name) || '', subject: subjectPick });
                 if (r && r.ok) { setSheetMsg('已取到「' + r.exam + '」的 ' + r.items.length + ' 个小题得分率（' + r.weak.length + ' 题 ≤70%）'); setSheetFetched(true); setSheetAsk(false); advanceMat(0); }
                 else setSheetMsg('没有找到这场的小题得分：' + ((r && r.reason) || ''));
               } catch (e) { setSheetMsg('没有找到这场的小题得分：' + String((e && e.message) || e)); }
@@ -5215,9 +5264,12 @@ window.__ModuleLoader__.load({
       const by = new Map();
       for (const e of (exams || [])) {
         if (!e) continue;
-        const key = wbExamCanon(e.name);
+        /* 同一场考试的不同学科必须分开对比，否则英语和数学成绩会混在一起。 */
+        const subj = String(e.subject || '').trim() || '数学';
+        const baseKey = wbExamCanon(e.name);
+        const key = baseKey + '|' + subj;
         let g0 = by.get(key);
-        if (!g0) { g0 = { key, records: [], labelCounts: {}, latest: 0 }; by.set(key, g0); }
+        if (!g0) { g0 = { key, baseKey, subject: subj, records: [], labelCounts: {}, latest: 0 }; by.set(key, g0); }
         g0.records.push(e);
         const nm = String(e.name || '');
         g0.labelCounts[nm] = (g0.labelCounts[nm] || 0) + 1;
@@ -5226,8 +5278,8 @@ window.__ModuleLoader__.load({
       }
       return Array.from(by.values()).map((g0) => {
         const label = Object.keys(g0.labelCounts).sort((a, b) => (g0.labelCounts[b] - g0.labelCounts[a]) || a.length - b.length || a.localeCompare(b))[0] || '';
-        return { key: g0.key, label, records: g0.records, latest: g0.latest };
-      }).sort((a, b) => (b.latest - a.latest) || String(b.label).localeCompare(String(a.label)));
+        return { key: g0.key, baseKey: g0.baseKey, subject: g0.subject, label, records: g0.records, latest: g0.latest };
+      }).sort((a, b) => (b.latest - a.latest) || String(b.label).localeCompare(String(a.label)) || String(a.subject).localeCompare(String(b.subject)));
     }
 
     function CompareView({ data, actions, onBack }) {
@@ -5253,6 +5305,19 @@ window.__ModuleLoader__.load({
       const [examModal, setExamModal] = useState(false);
       const [qExams, setQExams] = useState([]);
       const [qLoading, setQLoading] = useState(false);
+      const [pickSubject, setPickSubject] = useState(String((examGroups[0] && examGroups[0].subject) || ((data.settings || {}).qitian || {}).teachingSubject || ((data.settings || {}).profile || {}).subject || '数学'));
+      const cmpSubjectNow = pickSubject;
+      const cmpSubjectChoices = (function () {
+        const out = [];
+        const push = (s0) => { const v = String(s0 == null ? '' : s0).trim(); if (v && out.indexOf(v) < 0) out.push(v); };
+        for (const g of examGroups) push(g.subject);
+        for (const ex of qExams) for (const s0 of (Array.isArray(ex.subjects) ? ex.subjects : [])) push(s0);
+        push(((data.settings || {}).qitian || {}).teachingSubject);
+        push(((data.settings || {}).profile || {}).subject);
+        for (const s0 of ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理', '道德与法治', '科学', '信息技术', '体育', '音乐', '美术']) push(s0);
+        return out;
+      })();
+      useEffect(() => { if (activeExam && activeExam.subject) setPickSubject(activeExam.subject); }, [examKey]);
       /* 整年级质量分析报告产物（Word/Excel/PPT）：由后端扫描报告目录，多班对比页直接给打开/下载按钮 */
       const [reports, setReports] = useState([]);
       const [reportMenu, setReportMenu] = useState('');
@@ -5291,14 +5356,18 @@ window.__ModuleLoader__.load({
       async function importExamFromQitian(ex) {
         setSyncMsg('正在导入：' + ex.examName + ' …');
         try {
+          const subj0 = String(pickSubject || '').trim() || '数学';
+          if (Array.isArray(ex.subjects) && ex.subjects.length && ex.subjects.indexOf(subj0) < 0) { actions.toast('这场考试没有发布「' + subj0 + '」学科，可选：' + ex.subjects.join('、'), true, 3600); return; }
+          setSyncMsg('正在导入：' + ex.examName + ' · ' + subj0 + ' …');
           const r = await actions.postRaw('compare/sync', {
             examName: ex.examName,
-            subject: ((data.profile || {}).subject) || '数学',
+            subject: subj0,
             grade: ex.gradeName || ((data.profile || {}).grade) || '',
           });
           if (r && r.ok) {
             await actions.reload();
-            setExamKey(wbExamCanon(ex.examName));
+            setExamKey(wbExamCanon(ex.examName) + '|' + (r.subject || subj0));
+            setPickSubject(r.subject || subj0);
             setSyncMsg('已导入 ' + r.classes + ' 个班、' + r.students + ' 人（' + (r.grade || '') + ' · ' + (r.subject || '数学') + '）');
             setExamModal(false);
           } else {
@@ -5364,7 +5433,7 @@ window.__ModuleLoader__.load({
         try {
           const r = await actions.postRaw('grade-reports/generate', {
             examName,
-            subject: ((data.profile || {}).subject) || '数学',
+            subject: cmpSubjectNow,
             examNames: (activeExam ? activeExam.records : []).map((e) => String((e && e.name) || '')),
           });
           if (r && r.ok) {
@@ -5403,11 +5472,13 @@ window.__ModuleLoader__.load({
           } catch (e0) { /* 继续尝试后端已保存账号的自动登录 */ }
           const r = await actions.postRaw('compare/sync', {
             examName,
-            subject: ((data.profile || {}).subject) || '数学',
+            subject: cmpSubjectNow,
             grade: ((data.profile || {}).grade) || '',
           });
           if (r && r.ok) {
             await actions.reload();
+            setExamKey(wbExamCanon(examName) + '|' + (r.subject || cmpSubjectNow));
+            setPickSubject(r.subject || cmpSubjectNow);
             setSyncMsg('已同步 ' + r.classes + ' 个班、' + r.students + ' 人（' + (r.grade || '') + ' · ' + (r.subject || '数学') + ' · 来自七天网络）');
             actions.toast('已同步 ' + r.classes + ' 个班');
           } else {
@@ -5426,7 +5497,7 @@ window.__ModuleLoader__.load({
         try {
           const r = await actions.getRaw('qitian/exams');
           if (r && r.ok === false) { actions.toast(r.reason || '读取考试列表失败', true); setQExams([]); }
-          else setQExams(((r && r.exams) || []).filter((x) => !/折合/.test(String(x.examName || ''))));
+          else { setQExams(((r && r.exams) || []).filter((x) => !/折合/.test(String(x.examName || '')))); if (r && r.teachingSubject) setPickSubject((cur) => (cur === '数学' || !cur) ? r.teachingSubject : cur); }
         } catch (e) { actions.toast('读取考试列表失败：' + String((e && e.message) || e), true); }
         finally { setQLoading(false); }
       }
@@ -5512,10 +5583,18 @@ window.__ModuleLoader__.load({
         ),
 
         h('div', { className: 'wb-panel' },
-          h('div', { style: { fontSize: '12px', color: '#8f959e', marginBottom: '4px' } },
-            '括号内为年级内排名　｜　' + (examName || '未选考试')
-            + '　｜　本地 ' + rows.length + ' 个班有成绩（共 ' + rowClasses.length + ' 个班）'
-            + '　｜　' + (examAuto ? '成绩来自成绩分析 · 自动同步，同一场考试不重复记录' : '成绩来自考试导入')),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' } },
+            h('div', { style: { fontSize: '12px', color: '#8f959e', flex: '1 1 auto', minWidth: '260px' } },
+              '括号内为年级内排名　｜　' + (examName || '未选考试') + ' · ' + cmpSubjectNow
+              + '　｜　本地 ' + rows.length + ' 个班有成绩（共 ' + rowClasses.length + ' 个班）'
+              + '　｜　' + (examAuto ? '成绩来自成绩分析 · 自动同步，同一场考试不重复记录' : '成绩来自考试导入')),
+            h('span', { style: { fontSize: '12px', fontWeight: 600, color: '#0F5C65' } }, '对比学科'),
+            h('select', { className: 'wb-select', style: { width: '130px', height: '30px', background: '#fff', color: '#1f2329', fontWeight: 600 }, value: pickSubject, onChange: (e) => {
+              const v = e.target.value; setPickSubject(v);
+              const hitG = examGroups.find((g) => g.label === examName && g.subject === v);
+              if (hitG) setExamKey(hitG.key); else actions.toast('本地还没有这场考试的「' + v + '」成绩；已选 ' + v + '，点「同步成绩」从七天账号拉取', false, 3400);
+            } }, cmpSubjectChoices.map((s0) => h('option', { key: s0, value: s0 }, s0))),
+          ),
           syncMsg ? h('div', { style: { fontSize: '12px', marginBottom: '8px', color: /失败/.test(syncMsg) ? '#b4232c' : '#12808A' } }, syncMsg) : null,
 
           rows.length ? h('div', null,
@@ -5570,6 +5649,11 @@ window.__ModuleLoader__.load({
             '还没有可对比的成绩。完成一次成绩分析后会自动同步到这里；也可以点右上角「同步本年级成绩」或「选择考试」从七天网络导入整年级成绩。'),
         ),
         examModal ? h(Modal, { title: '选择要分析的考试（七天网络）', onClose: () => setExamModal(false) },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px', padding: '8px 10px', borderRadius: '8px', background: '#F0F8F8', border: '1px solid #B9DEDF' } },
+            h('span', { style: { fontSize: '12px', fontWeight: 600, color: '#0F5C65' } }, '导入学科'),
+            h('select', { className: 'wb-select', style: { width: '150px', height: '30px', background: '#fff', color: '#1f2329', fontWeight: 600 }, value: pickSubject, onChange: (e) => setPickSubject(e.target.value) }, cmpSubjectChoices.map((s0) => h('option', { key: s0, value: s0 }, s0))),
+            h('span', { style: { fontSize: '11.5px', color: '#4a5058' } }, '按七天账号所选考试发布的学科导入，不再固定数学'),
+          ),
           qLoading ? h('div', { className: 'wb-note' }, '正在读取七天网络考试列表…')
             : (qExams.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '52vh', overflow: 'auto' } },
                 qExams.map((ex) => h('div', {
@@ -6048,6 +6132,27 @@ window.__ModuleLoader__.load({
         return Object.assign({}, r, { picked: pk, err: '' });
       });
       const rtPickClass = (cid) => setRt((r) => (r ? Object.assign({}, r, { classId: cid, picked: {}, err: '' }) : r));
+      async function watchRetestJob(jobId) {
+        for (let i = 0; i < 360; i += 1) {
+          await new Promise((res) => setTimeout(res, 1500));
+          let st = null;
+          try { st = await actions.getRaw('analysis/retest/status?id=' + encodeURIComponent(jobId)); } catch (e) { continue; }
+          if (!st || !st.ok) {
+            if (st && st.ok === false && /不存在/.test(String(st.reason || ''))) { actions.toast('错题重组卷生成任务已丢失：' + st.reason, true, 4000); return; }
+            continue;
+          }
+          if (st.status === 'done' || st.status === 'failed') {
+            if (st.status === 'done' && st.paper) {
+              try { await actions.reload(); } catch (e) { /* 忽略 */ }
+              actions.toast('错题重组卷已生成：' + (st.paper.name || '已放入错题库'), false, 4000);
+            } else {
+              actions.toast('错题重组卷生成失败：' + (st.reason || '未知原因'), true, 4500);
+            }
+            return;
+          }
+        }
+        actions.toast('错题重组卷仍在后台生成，完成后可在错题库查看', false, 4000);
+      }
       const rtGenerate = async (ev) => {
         if (!rt || rt.busy) return;
         const names = rtPickedKeys;
@@ -6056,6 +6161,13 @@ window.__ModuleLoader__.load({
         setRt((r) => Object.assign({}, r, { busy: true, err: '' }));
         try {
           const r = await actions.postRaw('analysis/retest', { scope: rt.mode, classId: rt.mode === 'class' ? rt.classId : '', examNames: names });
+          if (r && r.ok && r.jobId) {
+            /* 新后台任务：接口立刻返回，关闭弹窗，不锁页面；轮询只负责完成后通知。 */
+            setRt(null);
+            actions.toast('错题重组卷已转入后台生成，期间可以继续使用其他功能；完成后会通知你', false, 3200);
+            watchRetestJob(r.jobId);
+            return;
+          }
           if (r && r.ok) {
             actions.toast('已生成：' + ((r.paper && r.paper.name) || '错题重组卷'));
             if (btnRect && actions.burstAt) { try { actions.burstAt(btnRect.left + btnRect.width / 2, btnRect.top + btnRect.height / 2); } catch (eB) { /* 忽略 */ } }
@@ -6106,7 +6218,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'cnt' }, '已选 ' + rtPickedKeys.length + ' 场 / ' + rtExams.length + ' 场'),
           h('button', { type: 'button', className: 'wb-btn', onClick: rtClose }, '取消'),
           h('button', { type: 'button', className: 'wb-btn primary', disabled: rt.busy || !rtPickedKeys.length, onClick: (e) => rtGenerate(e) }, rt.busy ? '正在排版 A3 两栏试卷…' : '生成错题重组卷')),
-        rt.busy ? h('div', { className: 'wb-note', style: { marginTop: '8px', fontSize: '11.5px' } }, '正在按 A3 横向两栏排版（重新编号、配图、留答题空白），约需 15–30 秒，请稍候…') : null,
+        rt.busy ? h('div', { className: 'wb-note', style: { marginTop: '8px', fontSize: '11.5px' } }, '正在提交到后台，马上就好；提交后窗口会关闭，生成会在后台继续，你可以去做别的事。') : null,
       ) : null;
 
       /* ---------- 入口页：年级错题库 / 班级错题库 ---------- */
@@ -6164,8 +6276,7 @@ window.__ModuleLoader__.load({
               myClasses.length ? null : h('div', { className: 'wb-note' }, '还没有任教班级。', h('button', { type: 'button', className: 'lnk', style: { border: 0, background: 'transparent', cursor: 'pointer', font: 'inherit' }, onClick: () => { setClsAsk(false); if (actions.openProfile) actions.openProfile(); } }, '打开个人资料创建/选择')),
               h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginTop: '4px' } },
                 h('button', { type: 'button', className: 'wb-btn', onClick: () => setClsAsk(false) }, '取消')))) : null,
-          rtModal,
-          rt && rt.busy ? h(PageFlip, { title: '正在生成错题重组卷', sub: '识别原卷 · 重新编号 · A3 两栏排版 · 导出 PDF' }) : null);
+          rtModal);
       }
 
       /* ---------- 某班 / 年级 的考试错题库列表 ---------- */

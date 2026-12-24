@@ -90,7 +90,7 @@ def main(argv=None):
     ap.add_argument("--exam", help="考试名称，默认取文件名")
     ap.add_argument("--subject", default="数学")
     ap.add_argument("--date")
-    ap.add_argument("--full-score", type=float, default=150.0)
+    ap.add_argument("--full-score", type=float, default=None, help="不传则自动按各题分值合计（数学150、英语120、物理70等）")
     ap.add_argument("--preview", action="store_true")
     a = ap.parse_args(argv)
 
@@ -136,7 +136,7 @@ def main(argv=None):
         })
 
     full = sum(it["full"] for it in items)
-    if abs(full - a.full_score) > 0.01:
+    if a.full_score is not None and abs(full - a.full_score) > 0.01:
         warns.append(f"各题分值合计 {full:g} 与满分 {a.full_score:g} 不一致，请核对")
     no_answer = [it["no"] for it in items if it.get("answered") is None]
     merged = [it["no"] for it in items if "-" in it["no"]]
@@ -146,7 +146,7 @@ def main(argv=None):
     exam = {
         "name": a.exam or os.path.splitext(os.path.basename(a.input))[0],
         "subject": a.subject,
-        "full_score": full or a.full_score,
+        "full_score": full or a.full_score or 150.0,
         "date": a.date or "",
         "source": os.path.abspath(a.input),
         "sheet": ws.title,

@@ -49,6 +49,34 @@ def lines_for(full, exam=None):
             return full * ratio
     return pick("pass_line", PASS_RATIO), pick("good_line", GOOD_RATIO), pick("top_line", TOP_RATIO)
 
+
+# 非数学学科使用中性表述：分数、题目统计与诊断算法完全复用，只把数学专属的归因文字/提示换掉。
+GENERIC_CAUSE_LABEL = {
+    "concept": "基础概念与规则不清", "calc": "基础技能或表达失误",
+    "model": "审题与理解偏差", "reasoning": "分析与推理链条不完整",
+    "norm": "答题规范或细节丢分", "time": "时间分配或放弃作答",
+    "approach": "思路方法不足", "unknown": "失分原因需结合卷面确认",
+}
+GENERIC_CAUSE_ACTIONS = {
+    "concept": ["回看课本/笔记中「{topic}」的定义、规则和例题，合上书用自己的话复述要点", "把「{topic}」相关错题重做一遍，写清每一步依据"],
+    "calc": ["把「{topic}」失分题的过程重写一遍，每步只做一件事，对照标准答案检查", "限时做 5-8 道同类基础题（{topic}），先求准确再求速度"],
+    "model": ["读题时圈出题干关键词和限制条件，先用自己的话复述题目再作答", "把「{topic}」的 2-3 道错题重读题干，标出导致失分的关键信息"],
+    "reasoning": ["把「{topic}」失分题的推理或论证过程拆成步骤，每一步写出依据", "重做失分题时不看答案，卡住超过 5 分钟再看提示，看完立刻独立重写"],
+    "norm": ["对照评分标准重写「{topic}」失分题，检查关键词、步骤、单位、书写是否齐全", "整理最近 3 次同类丢分，列出自己最容易漏掉的规范要求"],
+    "time": ["按题型分段限时训练，给基础题留足时间，遇到卡题先标记跳过", "练一套同结构题并计时，记录每部分实际用时，找出时间安排薄弱处"],
+    "approach": ["先看标准答案的第一步思路，再合上答案独立做一遍「{topic}」同类题", "把「{topic}」失分题按题型归类，先保证基础题拿分，再攻难题"],
+    "unknown": ["把「{topic}」失分题对照标准答案或找老师面批，确认是知识问题、审题问题还是表达问题"],
+}
+SUBJECT_IS_MATH = True
+
+def apply_subject_mode(subject):
+    global SUBJECT_IS_MATH, CAUSE_LABEL, CAUSE_ACTIONS, TOPIC_TIPS
+    SUBJECT_IS_MATH = '数学' in str(subject or '')
+    if not SUBJECT_IS_MATH:
+        CAUSE_LABEL = GENERIC_CAUSE_LABEL
+        CAUSE_ACTIONS = GENERIC_CAUSE_ACTIONS
+        TOPIC_TIPS = []
+
 CAUSE_LABEL = {
     "concept": "概念与辨析不清",
     "calc": "计算与运算失误",
@@ -160,6 +188,7 @@ def topic_tip(topic):
 
 def build(scores, paper=None, history=None, topn=3, full_score=None):
     exam = dict(scores.get("exam") or {})
+    apply_subject_mode(exam.get("subject") or "数学")
     full = float(full_score or exam.get("full_score") or 150.0)
     exam["full_score"] = full
 
@@ -184,6 +213,10 @@ def build(scores, paper=None, history=None, topn=3, full_score=None):
         if p.get("full"):
             it["full"] = float(p["full"])
 
+    if not SUBJECT_IS_MATH:
+        for it in items:
+            if not it.get("topic") or str(it.get("topic")).strip() in ("", "未标注知识点", "全卷（无逐题数据）"):
+                it["topic"] = "第" + str(it["no"]) + "题"
     missing = [no for no in pmeta if no not in {str(i["no"]) for i in items}]
     students = [s for s in scores.get("students") or []]
     present = [s for s in students if not s.get("absent") and s.get("total") is not None]
@@ -352,11 +385,17 @@ def build(scores, paper=None, history=None, topn=3, full_score=None):
         if weak and all(w.get("relative") for w in weak):
             # 没有达到薄弱阈值：失分只是压轴题的正常区分，不要给「重写计算」这类降级建议
             top = weak[0]
-            suggestions = [
-                f"本次失分集中在{top['topic']}（得分率 {top['rate'] * 100:.0f}%），"
-                f"属压轴题正常区分，每周 2 道同类压轴题保持手感即可",
-                "保持基础题全对：每天 10 分钟限时选择填空，目标 100%",
-            ]
+            if SUBJECT_IS_MATH:
+                suggestions = [
+                    f"本次失分集中在{top['topic']}（得分率 {top['rate'] * 100:.0f}%），"
+                    f"属压轴题正常区分，每周 2 道同类压轴题保持手感即可",
+                    "保持基础题全对：每天 10 分钟限时选择填空，目标 100%",
+                ]
+            else:
+                suggestions = [
+                    f"本次失分集中在{top['topic']}（得分率 {top['rate'] * 100:.0f}%），建议对照标准答案复盘失分点，再做 2-3 道同类基础题巩固",
+                    "把基础题做全对、减少审题和表达丢分，限时训练保持手感",
+                ]
             tip = topic_tip(top["topic"])
             if tip:
                 suggestions.append(tip)
@@ -367,7 +406,7 @@ def build(scores, paper=None, history=None, topn=3, full_score=None):
             for c in causes:
                 suggestions += [a.format(topic=weak[0]["topic"]) for a in CAUSE_ACTIONS.get(c, [])][:2]
             if not weak:
-                suggestions = ["本次无明显薄弱知识点，保持节奏，可向压轴题和高阶综合题推进"]
+                suggestions = ["本次无明显薄弱知识点，保持节奏，可向压轴题和高阶综合题推进"] if SUBJECT_IS_MATH else ["本次各题得分较均衡，继续保持；可把失分题按题号/知识点归类复盘"]
             tips = [topic_tip(w["topic"]) for w in weak]
             tips = [t for t in tips if t]
             if tips:

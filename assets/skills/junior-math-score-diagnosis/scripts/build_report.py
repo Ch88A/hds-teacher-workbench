@@ -334,14 +334,15 @@ def build_docx(d, manifest, commentary, out, class_paper=None):
     sec.right_margin = Cm(1.6)
 
     exam = d.get("exam") or {}
+    subj = str(exam.get("subject") or "数学").strip() or "数学"
     cs = d.get("class_stats") or {}
     full = float(exam.get("full_score") or 150)
     students = [s for s in d.get("students") or [] if not s.get("absent")]
     absent = [s for s in d.get("students") or [] if s.get("absent")]
 
     # 标题
-    para(doc, exam.get("name") or "数学成绩诊断报告", HEAD, 20, True, DARK, "center", before=0, after=2)
-    para(doc, f"{exam.get('subject', '数学')}｜满分 {full:g} 分｜诊断报告",
+    para(doc, exam.get("name") or (subj + "成绩诊断报告"), HEAD, 20, True, DARK, "center", before=0, after=2)
+    para(doc, f"{subj}｜满分 {full:g} 分｜诊断报告",
          BODY, 10.5, False, GRAY, "center", after=8)
 
     info = [f"参考人数 {cs.get('present', 0)} 人"]
@@ -372,8 +373,8 @@ def build_docx(d, manifest, commentary, out, class_paper=None):
     metrics = [
         ("平均分", f"{cs.get('avg')}"), ("中位数", f"{cs.get('median')}"),
         ("最高分", f"{cs.get('max')}"), ("最低分", f"{cs.get('min')}"),
-        ("标准差", f"{cs.get('stdev')}"), ("及格率(≥90)", f"{cs.get('pass_rate')}%"),
-        ("优秀率(≥120)", f"{cs.get('good_rate')}%"), ("高优率(≥135)", f"{cs.get('top_rate')}%"),
+        ("标准差", f"{cs.get('stdev')}"), (f"及格率(≥{cs.get('pass_line', round(full * 0.6, 1)):g})", f"{cs.get('pass_rate')}%"),
+        (f"优秀率(≥{cs.get('good_line', round(full * 0.8, 1)):g})", f"{cs.get('good_rate')}%"), (f"高优率(≥{cs.get('top_line', round(full * 0.9, 1)):g})", f"{cs.get('top_rate')}%"),
     ]
     t = doc.add_table(rows=4, cols=4)
     t.style = "Table Grid"
@@ -607,8 +608,9 @@ def build_docx(d, manifest, commentary, out, class_paper=None):
     # 页脚页码
     footer = sec.footer.paragraphs[0]
     footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r = footer.add_run("数学成绩诊断报告 · 第 ")
-    set_run(r, "数学成绩诊断报告 · 第 ", size=8, color=GRAY)
+    _foot_title = subj + "成绩诊断报告 · 第 "
+    r = footer.add_run(_foot_title)
+    set_run(r, _foot_title, size=8, color=GRAY)
     add_page_field(footer, size=8)
     r2 = footer.add_run(" 页")
     set_run(r2, " 页", size=8, color=GRAY)
@@ -800,8 +802,8 @@ def add_answer_sheet(wb, students, answer_dir, class_name, pdf_path, full,
 
 
 
-def parse_school_rank(path):
-    """从七天「综合成绩表」取数学单科校内排名：考号/姓名 -> 名次。"""
+def parse_school_rank(path, subject="数学"):
+    """从七天「综合成绩表」取指定学科单科校内排名：考号/姓名 -> 名次。"""
     from openpyxl import load_workbook
     wb = load_workbook(path, data_only=True)
     ws = wb.worksheets[0]
@@ -809,7 +811,7 @@ def parse_school_rank(path):
     math_col = None
     for i, r in enumerate(rows[:6]):
         for j, c in enumerate(r):
-            if str(c).strip() == "数学":
+            if str(c).strip() == str(subject):
                 math_col = j
                 hdr_i = i
                 break
@@ -848,6 +850,7 @@ def build_xlsx(d, manifest, out, class_paper=None, student_specs=None,
     from openpyxl.utils import get_column_letter
 
     exam = d.get("exam") or {}
+    subj = str(exam.get("subject") or "数学").strip() or "数学"
     cs = d.get("class_stats") or {}
     full = float(exam.get("full_score") or 150)
     students = d.get("students") or []
@@ -892,7 +895,7 @@ def build_xlsx(d, manifest, out, class_paper=None, student_specs=None,
     }
     stat = {"重点关注": [], "关注": [], "进步显著": [], "稳定": []}
 
-    # ---- 对比口径：优先用“数学单科校排名”（综合成绩表）；两次都没有校排名时改用“班排名”口径 ----
+    # ---- 对比口径：优先用“本学科单科校排名”（综合成绩表）；两次都没有校排名时改用“班排名”口径 ----
     _cur_totals = {}
     for _s0 in students:
         if not _s0.get("absent") and _s0.get("total") is not None:
@@ -1153,7 +1156,7 @@ def build_xlsx(d, manifest, out, class_paper=None, student_specs=None,
     if not _class_nm:
         try:
             _src = str((d.get("exam") or {}).get("source") or (d.get("generated_from") or {}).get("scores_json") or "")
-            _m = re.search(r"-数学-([^-]+)-", _src)
+            _m = re.search(r"-" + re.escape(subj) + r"-([^-]+)-", _src)
             if _m:
                 _class_nm = _m.group(1)
         except Exception:
@@ -1182,9 +1185,9 @@ def build_xlsx(d, manifest, out, class_paper=None, student_specs=None,
     wsx.column_dimensions["D"].width = 8
     # 判定口径说明（第 3 行）
     if rank_mode == "班排名":
-        _mode_note = "两次考试缺少数学单科校排名，本表按“班排名”判定"
+        _mode_note = "两次考试缺少" + subj + "单科校排名，本表按“班排名”判定"
     elif rank_mode == "校排名":
-        _mode_note = "按数学单科校排名判定"
+        _mode_note = "按" + subj + "单科校排名判定"
         if _n_rank_missing:
             _mode_note += f"；校排名缺失 {_n_rank_missing} 人，仅按总分判定"
     else:
@@ -1254,7 +1257,7 @@ def build_xlsx(d, manifest, out, class_paper=None, student_specs=None,
     else:
         _rank_note = ""
         if rank_mode == "班排名":
-            _rank_note = "（两次考试缺少数学单科校排名，本表按班排名判定）"
+            _rank_note = "（两次考试缺少" + subj + "单科校排名，本表按班排名判定）"
         elif _n_rank_missing:
             _rank_note = f"（校排名缺失：{_n_rank_missing} 人缺少本次或上次校排名，这部分学生仅按总分判定）"
         _sum_chk = (f"（四档人数合计 {_n_prev} 人 = 有上次成绩人数" +
@@ -1348,8 +1351,8 @@ def build_xlsx(d, manifest, out, class_paper=None, student_specs=None,
                  ("满分", full), ("参考人数", cs.get("present")), ("缺考", cs.get("absent")),
                  ("平均分", cs.get("avg")), ("中位数", cs.get("median")),
                  ("最高分", cs.get("max")), ("最低分", cs.get("min")),
-                 ("标准差", cs.get("stdev")), ("及格率(≥90)", cs.get("pass_rate")),
-                 ("优秀率(≥120)", cs.get("good_rate")), ("高优率(≥135)", cs.get("top_rate"))]:
+                 ("标准差", cs.get("stdev")), ("及格率(≥%g)" % cs.get('pass_line', round(full * 0.6, 1)), cs.get("pass_rate")),
+                 ("优秀率(≥%g)" % cs.get('good_line', round(full * 0.8, 1)), cs.get("good_rate")), ("高优率(≥%g)" % cs.get('top_line', round(full * 0.9, 1)), cs.get("top_rate"))]:
         ws4.append([k, v])
     ws4.append(["分段人数", ""])
     for b in cb.BANDS:
@@ -1418,8 +1421,8 @@ def main(argv=None):
     ap.add_argument("--student-specs", help="每人卷面内容 JSON（Excel 内嵌阅读用）")
     ap.add_argument("--answer-dir", help="答题卡原图目录（每生一个子目录，内含 p01.jpg）")
     ap.add_argument("--prev-scores", help="上一次考试 diagnosis/scores.json")
-    ap.add_argument("--prev-school-rank", help="上一次考试综合成绩表（数学校内排名）")
-    ap.add_argument("--school-rank", help="综合成绩表（取数学单科校内排名）")
+    ap.add_argument("--prev-school-rank", help="上一次考试综合成绩表（本学科校内排名）")
+    ap.add_argument("--school-rank", help="综合成绩表（取本学科单科校内排名）")
     ap.add_argument("--answer-pdf", help="整卷答题卡 PDF（放个下载链接）")
     ap.add_argument("--commentary", help="教师观察稿（纯文本，## 小标题）")
     ap.add_argument("--only", choices=["docx", "xlsx"])
@@ -1441,10 +1444,11 @@ def main(argv=None):
             student_specs = json.load(f)
 
     made = []
+    _subject = str((d.get("exam") or {}).get("subject") or "数学").strip() or "数学"
     if a.only in (None, "docx") and a.out_docx:
         made.append(build_docx(d, manifest, commentary, a.out_docx, a.class_paper))
     if a.only in (None, "xlsx") and a.out_xlsx:
-        _sr = parse_school_rank(a.school_rank) if a.school_rank and os.path.exists(a.school_rank) else {}
+        _sr = parse_school_rank(a.school_rank, _subject) if a.school_rank and os.path.exists(a.school_rank) else {}
         _pt, _pr = {}, {}
         if a.prev_scores and os.path.exists(a.prev_scores):
             _pj = json.load(open(a.prev_scores, encoding="utf-8"))
@@ -1452,7 +1456,7 @@ def main(argv=None):
                 if _st.get("total") is not None:
                     _pt[_st.get("name")] = _st["total"]
         if a.prev_school_rank and os.path.exists(a.prev_school_rank):
-            _pr = parse_school_rank(a.prev_school_rank)
+            _pr = parse_school_rank(a.prev_school_rank, _subject)
         made.append(build_xlsx(d, manifest, a.out_xlsx, a.class_paper, student_specs,
                               a.answer_dir, a.answer_pdf, _sr, _pt, _pr))
     for m in made:

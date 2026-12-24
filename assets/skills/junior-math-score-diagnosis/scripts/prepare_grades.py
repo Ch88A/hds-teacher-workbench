@@ -115,7 +115,7 @@ def parse_sheet(path: str, want_items: bool):
 
 
 def build_grade(task):
-    grade, grade_file, class_files, topics, exam_override = task
+    grade, grade_file, class_files, topics, exam_override, subject = task
     t0 = time.time()
     src = grade_file
     data = None
@@ -157,7 +157,7 @@ def build_grade(task):
         for it in data["items"]:
             if it["no"] in topics:
                 it["topic"] = topics[it["no"]]
-    data["exam"] = {"name": exam_override or data["exam"] or grade, "subject": "数学",
+    data["exam"] = {"name": exam_override or data["exam"] or grade, "subject": subject or "数学",
                     "full_score": round(sum(i["full"] for i in data["items"]), 2),
                     "date": "", "source": src or "", "sheet": ""}
     present = [s["total"] for s in data["students"] if not s["absent"]]
@@ -219,7 +219,7 @@ def main(argv=None):
                 and os.path.getmtime(out) > max(os.path.getmtime(p) for p in srcs)):
             skipped.append((g, out))
             continue
-        tasks.append((g, e["grade_file"], e["class_files"], topics, a.exam))
+        tasks.append((g, e["grade_file"], e["class_files"], topics, a.exam, a.subject))
 
     results = []
     if tasks:

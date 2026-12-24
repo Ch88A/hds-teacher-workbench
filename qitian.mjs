@@ -80,6 +80,26 @@ export async function loginQitian({ account, password }) {
   }
 }
 
+/* ---------------- 教师身份（App 接口，返回任教学科） ----------------
+ * 网页 fx/User/Info 没有任教学科；教师 App 的 User/GetUserInfo（teacherapi）带回 data.teaching.subject / gradeName / 教材。
+ * 该信息只用于“默认本次分析学科”，教师仍可在成绩分析界面手动选择其他已发布学科。
+ */
+const TEACHERAPI = 'https://teacherapi.7net.cc/api';
+export async function fetchQitianTeacherProfile({ account, password }) {
+  const headers = { 'User-Agent': 'okhttp/3.10.0', version: '3.3.4', 'Content-Type': 'application/json; charset=utf-8', Accept: 'application/json' };
+  try {
+    const lr = await timedFetch(TEACHERAPI + '/User/Login', { method: 'POST', headers, body: JSON.stringify({ userCode: aes(account), password: aes(password) }) }, 15000);
+    const lj = await lr.json().catch(() => ({}));
+    const token = String((lj && lj.data && lj.data.token) || '');
+    if (Number(lj.status) !== 200 || !token) return { ok: false, reason: (lj && lj.message) || ('teacherapi login ' + lj.status) };
+    const ir = await timedFetch(TEACHERAPI + '/User/GetUserInfo', { method: 'POST', headers: { ...headers, token }, body: '{}' }, 15000);
+    const ij = await ir.json().catch(() => ({}));
+    const d = (ij && ij.data) || {};
+    const t = d.teaching || {};
+    return { ok: true, subject: String(t.subject || '').trim(), gradeName: String(t.gradeName || '').trim(), textbookName: String(t.textBookName || '').trim(), textbookPress: String(t.textBookPressName || '').trim(), schoolName: String(d.schoolName || '').trim() };
+  } catch (e) { return { ok: false, reason: String((e && e.message) || e).slice(0, 160) }; }
+}
+
 /* ---------------- fx 通用调用 ---------------- */
 async function fxCall(method, path, opts = {}) {
   if (!session.ticket) throw Object.assign(new Error('还没登录'), { code: 'NOT_LOGGED_IN' });

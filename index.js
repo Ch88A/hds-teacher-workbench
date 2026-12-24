@@ -13,7 +13,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getLicenseStatus, saveStoredLicenseKey } from './license.mjs';
-import { loginQitian, listQitianExams, fetchQitianScores, fetchPaperImages, fetchItemStats, qitianState } from './qitian.mjs';
+import { loginQitian, listQitianExams, fetchQitianScores, fetchPaperImages, fetchItemStats, qitianState, fetchQitianTeacherProfile } from './qitian.mjs';
 
 /** 班级名拆成 { 年级, 班号 }：支持小学/初中/高中，如「三（1）班」「3年级1班」「九年级6班」「高一(2)班」；兼容「九（6）」「6班」。 */
 const WB_CN_NUM = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
@@ -66,6 +66,38 @@ function sameClass(aName, bName) {
   return true;
 }
 
+/* ================= 多学科支持 ================= */
+const WB_COMMON_SUBJECTS = ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理', '道德与法治', '科学', '信息技术', '体育', '音乐', '美术', '心理'];
+const WB_SUBJECT_ALIASES = { '道法': '道德与法治', '思想品德': '道德与法治', '思想政治': '政治', '思政': '政治', '外语': '英语', '英文': '英语', '生物与地理': '生物', '信息': '信息技术', '信息技术教育': '信息技术', '劳作': '劳动', '通用技术': '通用技术' };
+function wbNormSubject(v, fallback = '') {
+  let s = String(v == null ? '' : v).normalize('NFKC').replace(/\s+/g, '').replace(/[（(].*?[)）]/g, '').trim();
+  if (!s) return fallback;
+  s = WB_SUBJECT_ALIASES[s] || s;
+  return s.slice(0, 16);
+}
+function wbExamSubjects(exam) {
+  const raw = Array.isArray(exam && exam.subjects) ? exam.subjects : [];
+  const out = [];
+  for (const x of raw) { const s = wbNormSubject(x); if (s && out.indexOf(s) < 0) out.push(s); }
+  return out;
+}
+/* 学科判定：用户明确选择 > 上次选择 > 教师资料中的任教学科（当本次考试发布了该学科）> 本次考试发布学科 > 资料学科 > 数学。
+   7天账号的考试 PublishKms 是本次可用学科的真实来源，避免把英语/物理考试硬按数学分析。 */
+function wbResolveSubject(explicit, exam, data, fallback = '数学') {
+  const xs = wbExamSubjects(exam);
+  const prof = wbNormSubject((((data || {}).settings || {}).profile || {}).subject || '');
+  const last = wbNormSubject(((data || {}).settings || {}).analysisSubject || '');
+  const req = wbNormSubject(explicit || '');
+  if (req) return req;
+  if (last && (!xs.length || xs.indexOf(last) >= 0)) return last;
+  const teach = wbNormSubject((((data || {}).settings || {}).qitian || {}).teachingSubject || '');
+  if (teach && (!xs.length || xs.indexOf(teach) >= 0)) return teach;
+  if (prof && (!xs.length || xs.indexOf(prof) >= 0)) return prof;
+  if (xs.length) return xs.find((s) => s !== '体育' && s !== '音乐' && s !== '美术') || xs[0];
+  return prof || fallback;
+}
+function wbSubjectFileStem(subject) { return wbNormSubject(subject, '数学') + '成绩诊断'; }
+
 const name = 'my-workbench';
 const inject = ['tools', 'systemPrompt'];
 
@@ -110,7 +142,9 @@ function svcOf(ctx, n) {
 let WB_ROOT = '';
 const wbRoot = () => WB_ROOT || process.cwd();
 
-function saveRec(data, cls, examName, dir, dirName, files, steps, status) {
+function saveRec(data, cls, examName, dir, dirName, files, steps, status, meta) {
+  let m = meta || {};
+  if (!m.subject && dir) { try { m = Object.assign({}, JSON.parse(readFileSync(join(dir, 'analysis-meta.json'), 'utf8')) || {}, m); } catch { /* 旧记录或尚未写入 */ } }
   const rec = {
     id: 'a_' + Date.now().toString(36),
     classId: cls ? cls.id : '', className: cls ? cls.name : '',
@@ -126,10 +160,14 @@ function saveRec(data, cls, examName, dir, dirName, files, steps, status) {
     steps, createdAt: nowIso(),
     at: nowIso(),
     name: (cls ? cls.name + ' · ' : '') + String(examName || '成绩分析'),
+    subject: wbNormSubject(m.subject || '', '') || undefined,
+    reportDocx: String(m.docx || ''),
+    reportXlsx: String(m.xlsx || ''),
     syncedAt: '',
   };
   try {
-    data.analyses = (data.analyses || []).filter((x) => !(x.classId === rec.classId && x.examName === rec.examName));
+    const recSubj = wbNormSubject(rec.subject || '', '数学');
+    data.analyses = (data.analyses || []).filter((x) => !(x.classId === rec.classId && x.examName === rec.examName && wbNormSubject(x.subject || '', '数学') === recSubj));
     data.analyses.push(rec);
     writeData(wbRoot(), data);
   } catch (e) { /* 忽略 */ }
@@ -172,6 +210,7 @@ function syncExamsFromAnalyses(data) {
       const examName = String(a.examName || exm.name || '').trim();
       const key = normExamKey(examName);
       if (!examName || !key) continue;
+      const subjSync = wbNormSubject(a.subject || exm.subject || '数学', '数学');
       const full = Number(exm.full_score) || 150;
       const cls = (data.classes || []).find((x) => x.id === a.classId) || (data.classes || []).find((x) => x.name === a.className) || null;
       const classId = String(a.classId || (cls && cls.id) || '');
@@ -181,6 +220,7 @@ function syncExamsFromAnalyses(data) {
       for (let i = 0; i < exams.length; i += 1) {
         const e = exams[i];
         if (!e || normExamKey(e.name) !== key) continue;
+        if (wbNormSubject(e.subject || '数学', '数学') !== subjSync) continue;
         const sameCls = classId && e.classId ? e.classId === classId
           : (normCls(e.className) && normCls(className) && normCls(e.className) === normCls(className));
         if (sameCls) { idx = i; break; }
@@ -192,7 +232,7 @@ function syncExamsFromAnalyses(data) {
         e.className = className || e.className || '';
         e.name = examName;
         e.full = full || e.full || 150;
-        e.subject = String(e.subject || exm.subject || '数学');
+        e.subject = subjSync;
         e.students = students;
         if (!e.date) e.date = todayStr(at);
         e.analysisId = a.id;
@@ -203,7 +243,7 @@ function syncExamsFromAnalyses(data) {
       } else {
         exams.push({
           id: newId('e_'), classId, className, name: examName, date: todayStr(at),
-          subject: String(a.subject || exm.subject || '数学'), full,
+          subject: subjSync, full,
           source: 'analysis', examGuid: '', summary: '', analysisAt: at, analysisId: a.id,
           skillRuns: [], skill: null, students, createdAt: at,
         });
@@ -270,7 +310,7 @@ function missingVariantUnits(dir) {
 const VAR_JOBS = new Map();      /* dir -> { createdAt, parts:[{file, startedAt, ok}], retries, lastAttemptAt, cwd } */
 const VAR_LAST_ERR = new Map();  /* dir -> 最近一次变式补齐失败原因（显示到页面，方便定位） */
 let ANALYSIS_JOB_ACTIVE = false;   /* 本进程内是否有分析任务在跑（服务重启后自动失效，避免陈旧标记卡住页面） */
-const SHEETS_JOB = { running: false, startedAt: 0, finishedAt: 0, examGuid: '', examName: '', classId: '', className: '', total: 0, done: 0, files: [], failed: [], error: '' };   /* 答题卡下载任务（后台进行，前端轮询进度） */
+const SHEETS_JOB = { running: false, startedAt: 0, finishedAt: 0, examGuid: '', examName: '', classId: '', className: '', subject: '', total: 0, done: 0, files: [], failed: [], error: '' };   /* 答题卡下载任务（后台进行，前端轮询进度） */
 
 function _readVarItems(fp) {
   try { const j = JSON.parse(readFileSync(fp, 'utf8')); const it = j && j.items; return (it && typeof it === 'object') ? it : {}; } catch { return {}; }
@@ -1383,7 +1423,7 @@ function emptyData() {
     analysisJob: null,
     analysisRunning: null,
     settings: {
-      qitian: { account: '', password: '', role: '', lastLoginAt: '' },
+      qitian: { account: '', password: '', role: '', lastLoginAt: '', teachingSubject: '', teachingGrade: '', teachingTextbook: '', teachingSchool: '', teachingAt: '' },
       profile: { name: '', grade: '', subject: '', textbook: '', avatar: 'teacher-math-m', school: '', done: false, updatedAt: '' },
       reminder: { enabled: false, morningBrief: true, advance: 10, channel: 'system', webhook: '', token: '', email: { host: 'smtp.qq.com', port: 465, user: '', pass: '', to: '' }, remindUntil: '', planAt: '', asked: false, memoEnabled: false, memoTime: '20:00', lastMemoReminder: '' },
       weather: { at: 0, city: '', place: null, payload: null },
@@ -1686,6 +1726,9 @@ function normalize(raw) {
       createdAt: a.createdAt || nowIso(),
       at: a.at || a.createdAt || nowIso(),
       name: String(a.name || ''),
+      subject: wbNormSubject(a.subject || '', ''),
+      reportDocx: String(a.reportDocx || ''),
+      reportXlsx: String(a.reportXlsx || ''),
       syncedAt: String(a.syncedAt || ''),
     }));
   }
@@ -1693,7 +1736,7 @@ function normalize(raw) {
   (function dedupeExams() {
     const map = new Map();
     for (const e of d.exams) {
-      const k = (e.classId || e.className || '') + '|' + normExamKey(e.name);
+      const k = (e.classId || e.className || '') + '|' + normExamKey(e.name) + '|' + wbNormSubject(e.subject || '', '数学');
       const prev = map.get(k);
       if (!prev) { map.set(k, e); continue; }
       const score = (x) => Date.parse(x.analysisAt || x.createdAt || 0) || 0;
@@ -1713,9 +1756,15 @@ function normalize(raw) {
       password: String(raw.settings.qitian.password || ''),
       role: String(raw.settings.qitian.role || ''),
       lastLoginAt: String(raw.settings.qitian.lastLoginAt || ''),
+      teachingSubject: wbNormSubject(raw.settings.qitian.teachingSubject || '', ''),
+      teachingGrade: String(raw.settings.qitian.teachingGrade || ''),
+      teachingTextbook: String(raw.settings.qitian.teachingTextbook || ''),
+      teachingSchool: String(raw.settings.qitian.teachingSchool || ''),
+      teachingAt: String(raw.settings.qitian.teachingAt || ''),
     };
   }
   if (raw.settings) {
+    if (raw.settings.analysisSubject) d.settings.analysisSubject = wbNormSubject(raw.settings.analysisSubject, '');
     if (raw.settings.analysisEpoch) d.settings.analysisEpoch = Number(raw.settings.analysisEpoch) || 0;
     if (raw.settings.analysisSyncAt) d.settings.analysisSyncAt = String(raw.settings.analysisSyncAt || '');
     if (raw.settings.analysisSync && typeof raw.settings.analysisSync === 'object') {
@@ -2489,6 +2538,41 @@ const SKILL_SCRIPTS = (() => {
   return cands[1];
 })();
 
+/* 非阻塞子进程：错题重组卷等耗时任务在后台继续，Node 事件循环不被打断。 */
+const wbRetestJobs = globalThis.__hdsRetestJobs || (globalThis.__hdsRetestJobs = new Map());
+function wbAsyncPyEnv(cwd) {
+  const base = process.env;
+  const pys = [WB_ROOT ? join(WB_ROOT, 'pylibs') : '', cwd ? findPylibs(cwd) : '', join(process.cwd(), 'pylibs')];
+  const uniq = Array.from(new Set(pys.filter((x) => x && existsSync(x))));
+  const pp = [...uniq, base.PYTHONPATH].filter(Boolean).join(';');
+  return { ...base, PYTHONPATH: pp };
+}
+function wbSpawnAsync(bin, args, opts) {
+  opts = opts || {};
+  return new Promise((resolve) => {
+    let child = null;
+    try { child = spawn(bin, args, { cwd: opts.cwd, env: opts.env || process.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); }
+    catch (e) { resolve({ ok: false, out: String(e), notFound: true }); return; }
+    let out = '', err = '', done = false, timed = false;
+    let timer = null;
+    const finish = (r) => { if (done) return; done = true; if (timer) clearTimeout(timer); resolve(r); };
+    if (opts.timeout) timer = setTimeout(() => { timed = true; try { child.kill(); } catch { /* 忽略 */ } }, opts.timeout);
+    if (child.stdout) child.stdout.on('data', (d) => { out += d.toString(); if (out.length > 400000) out = out.slice(-400000); });
+    if (child.stderr) child.stderr.on('data', (d) => { err += d.toString(); if (err.length > 100000) err = err.slice(-100000); });
+    child.on('error', (e) => finish({ ok: false, out: String(e), notFound: !!(e && e.code === 'ENOENT') }));
+    child.on('close', (code, signal) => finish({ ok: !timed && code === 0, out: (out + '\n' + err).trim(), code, signal }));
+  });
+}
+async function wbRunPyAsync(args, cwd, timeout) {
+  let last = '找不到 python';
+  for (const bin of pythonCandidates()) {
+    let r = await wbSpawnAsync(bin, args, { cwd, timeout: timeout || 280000, env: wbAsyncPyEnv(cwd) });
+    if (r.ok) return r;
+    last = r.out || last;
+    if (!r.notFound) return r;
+  }
+  return { ok: false, out: last };
+}
 function runPy(args, cwd, env) {
   for (const bin of pythonCandidates()) {
     try {
@@ -3927,17 +4011,19 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       try {
         const u = new URL(req.url, 'http://local');
         const classId = u.searchParams.get('classId') || '';
+        const subjectQ = wbNormSubject(u.searchParams.get('subject') || '', '');
         const { data } = readData(root());
         const cls = (data.classes || []).find((c) => c.id === classId) || null;
         /* classId 为空时表示“当前这次分析（不限定班级）”——页面已不显示班级选择，班级由报表文件名自动识别 */
         const run0 = data.analysisRunning;
         /* 只有本进程任务在跑、或标记还很新时才认为“正在分析”；服务重启后的陈旧标记直接忽略 */
         const runFresh = !!(run0 && (ANALYSIS_JOB_ACTIVE || !run0.startedAt || (Date.now() - Number(run0.startedAt || 0) < 45 * 1000)));
-        if (run0 && runFresh && (!cls || run0.classId === cls.id || run0.className === cls.name) && (Date.now() - Number(run0.startedAt || 0) < 30 * 60 * 1000)) {
-          json(res, 200, { ok: true, found: false, running: true, classId: run0.classId || '', className: run0.className || '', startedAt: run0.startedAt, examName: run0.examName || '', steps: Array.isArray(run0.steps) ? run0.steps : [] });
+        if (run0 && runFresh && (!cls || run0.classId === cls.id || run0.className === cls.name) && (!subjectQ || wbNormSubject(run0.subject || '数学', '数学') === subjectQ) && (Date.now() - Number(run0.startedAt || 0) < 30 * 60 * 1000)) {
+          json(res, 200, { ok: true, found: false, running: true, classId: run0.classId || '', className: run0.className || '', subject: wbNormSubject(run0.subject || '数学', '数学'), startedAt: run0.startedAt, examName: run0.examName || '', steps: Array.isArray(run0.steps) ? run0.steps : [] });
           return;
         }
         let rec = (data.analyses || []).filter((a) => (cls ? (a.classId === cls.id || a.className === cls.name) : true))
+          .filter((a) => !subjectQ || wbNormSubject(a.subject || '数学', '数学') === subjectQ)
           .sort((a, b) => ((Date.parse(b.createdAt || 0) || 0) - (Date.parse(a.createdAt || 0) || 0)))
           .find((a) => a.dir && existsSync(a.dir));
         if (!rec && cls) {
@@ -3958,7 +4044,13 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         }
         let answerCount = Number(rec.answerCount) || 0;
         try { const sd0 = join(rec.dir, 'sheets'); if (existsSync(sd0)) answerCount = readdirSync(sd0, { withFileTypes: true }).filter((e0) => e0.isDirectory()).length; } catch { /* 忽略 */ }
-        json(res, 200, { ok: true, found: true, running: false, analysis: { id: rec.id, classId: rec.classId, className: rec.className, examName: rec.examName, date: rec.createdAt, status: rec.status || 'done', dir: rec.dir, steps: rec.steps || [], answerCount } });
+        let metaRec = {};
+        try { metaRec = JSON.parse(readFileSync(join(rec.dir, 'analysis-meta.json'), 'utf8')) || {}; } catch { metaRec = {}; }
+        let filesRec = []; try { filesRec = readdirSync(rec.dir); } catch { /* 忽略 */ }
+        const subjectRec = wbNormSubject(metaRec.subject || rec.subject || '', '') || '数学';
+        const docxRec = String(metaRec.docx || rec.reportDocx || filesRec.find((n) => /诊断报告\.docx$/.test(n)) || '');
+        const xlsxRec = String(metaRec.xlsx || rec.reportXlsx || filesRec.find((n) => /诊断数据\.xlsx$/.test(n)) || '');
+        json(res, 200, { ok: true, found: true, running: false, analysis: { id: rec.id, classId: rec.classId, className: rec.className, examName: rec.examName, date: rec.createdAt, status: rec.status || 'done', dir: rec.dir, steps: rec.steps || [], answerCount, subject: subjectRec, docxName: docxRec, xlsxName: xlsxRec } });
       } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
     });
 
@@ -4191,7 +4283,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const wanted = new Set(cand.concat([examName]).map(normName));
         try { await autoImportFourRate(); } catch { /* 后面仍可用已填老师生成 */ }
         const { data } = readData(root());
-        const subject = String(b.subject || (data.settings.profile || {}).subject || '数学').trim() || '数学';
+        const subject = wbNormSubject(b.subject || (data.settings.profile || {}).subject || '数学', '数学');
         const grade = String((data.settings.profile || {}).grade || '').trim();
         const ans = (data.analyses || []).filter((a) => wanted.has(normName(a.examName))).sort((a, b2) => String(b2.at || b2.createdAt || '').localeCompare(String(a.at || a.createdAt || '')));
         let sourceFile = '';
@@ -4201,7 +4293,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           const school = pref.find((f) => String(f.path || '').indexOf('学校报表') >= 0);
           if (school || pref[0]) { sourceFile = String((school || pref[0]).path || ''); break; }
         }
-        if (!sourceFile || !existsSync(sourceFile)) { json(res, 200, { ok: false, reason: '这次成绩分析的上传记录里没有找到整年级「小题得分表」。请确认成绩包里包含学校报表的数学小题得分表后再试。' }); return; }
+        if (!sourceFile || !existsSync(sourceFile)) { json(res, 200, { ok: false, reason: '这次成绩分析的上传记录里没有找到整年级「' + subject + '」的「小题得分表」。请确认成绩包里包含学校报表的' + subject + '小题得分表后再试。' }); return; }
         const cut = sourceFile.search(/[\\/](学校报表|班级报表)[\\/]/);
         const reportRoot = cut >= 0 ? sourceFile.slice(0, cut) : dirname(dirname(dirname(sourceFile)));
         const scriptsDir = join(WB_PLUGIN_DIR, 'assets', 'skills', 'junior-math-score-diagnosis', 'scripts');
@@ -4675,7 +4767,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       }
       let seed = (data.exams || []).find((e) => e.name === String(b.examName || '') && e.examGuid) || null;
       let gradeName = String(b.grade || (seed && seed.gradeName) || '');
-      const km = String(b.subject || (data.settings.profile || {}).subject || seed.subject || '数学');
+      let hitEx = null;
       if (!seed) {
         const list = await listQitianExams();
         if (!list.ok) { json(res, 200, { ok: false, reason: list.reason || '取七天网络考试列表失败' }); return; }
@@ -4683,9 +4775,18 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const hit = list.exams.find((e) => e.examName === want)
           || list.exams.find((e) => want && (e.examName.indexOf(want) >= 0 || want.indexOf(e.examName) >= 0));
         if (!hit) { json(res, 200, { ok: false, reason: '七天网络里找不到这场考试：' + want }); return; }
-        seed = { examGuid: hit.examGuid, name: hit.examName, date: String(hit.createdTime || '').slice(0, 10), gradeName: hit.gradeName };
+        hitEx = hit;
+        seed = { examGuid: hit.examGuid, name: hit.examName, date: String(hit.createdTime || '').slice(0, 10), gradeName: hit.gradeName, subjects: hit.subjects || [] };
         gradeName = gradeName || hit.gradeName;
       }
+      const km = wbResolveSubject(b.subject, hitEx || seed, data);
+      const hitSubjects = wbExamSubjects(hitEx || seed);
+      if (hitSubjects.length && hitSubjects.indexOf(km) < 0) { json(res, 200, { ok: false, reason: '这场考试没有发布「' + km + '」学科，可选：' + hitSubjects.join('、') }); return; }
+      let fullScore = Number(b.full) || Number(seed.full) || 0;
+      if (!fullScore) {
+        try { const its = await fetchItemStats({ km, examGuid: seed.examGuid }); if (its && its.ok && its.items && its.items.length) fullScore = its.items.reduce((s0, it) => s0 + (Number(it.full) || 0), 0); } catch { /* 取不到就用 150 */ }
+      }
+      const examFull = fullScore || 150;
       try {
         const sc = await fetchQitianScores({ examGuid: seed.examGuid, km });
         const gradeChar = /九/.test(gradeName) ? '九' : /八/.test(gradeName) ? '八' : /七/.test(gradeName) ? '七' : '';
@@ -4706,18 +4807,18 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           const names = Array.from(new Set(list.map((x) => String(x.studentName || '')).filter(Boolean)));
           cls.students = Array.from(new Set((cls.students || []).concat(names)));
           const students = list.map((x) => ({ name: x.studentName, score: Number(x.score) || 0, no: x.studentCode }));
-          const ex = (data.exams || []).find((e) => e.classId === cls.id && e.name === seed.name);
-          if (ex) { ex.students = students; ex.full = Number(ex.full) || 150; ex.examGuid = seed.examGuid; }
+          const ex = (data.exams || []).find((e) => e.classId === cls.id && e.name === seed.name && wbNormSubject(e.subject || '数学', '数学') === km);
+          if (ex) { ex.students = students; ex.full = examFull; ex.subject = km; ex.examGuid = seed.examGuid; ex.className = cls.name; }
           else {
             data.exams.push({
               id: newId('e_'), classId: cls.id, className: cls.name, name: seed.name,
-              date: seed.date || '', full: 150, students, examGuid: seed.examGuid, createdAt: nowIso(),
+              date: seed.date || '', full: examFull, subject: km, students, examGuid: seed.examGuid, createdAt: nowIso(),
             });
           }
           n++;
         }
         save(data);
-        json(res, 200, { ok: true, classes: n, students: rowsInGrade.length, grade: gradeName, subject: km, examName: seed.name });
+        json(res, 200, { ok: true, classes: n, students: rowsInGrade.length, grade: gradeName, subject: km, full: examFull, examName: seed.name });
       } catch (e) {
         json(res, 200, { ok: false, reason: String((e && e.message) || e) });
       }
@@ -5630,36 +5731,59 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           exams,
         };
         writeFileSync(specPath, JSON.stringify(spec), 'utf8');
-        const rp = runPy([join(WB_PLUGIN_DIR, 'build_retest_paper.py'), specPath], work);
-        if (!rp.ok || !existsSync(outDocx)) {
-          json(res, 200, { ok: false, reason: '生成失败：' + String((rp && rp.out) || '').slice(-160) });
-          return;
-        }
-        let info = {};
-        try { info = JSON.parse(readFileSync(join(work, 'paper_info.json'), 'utf8')); } catch { info = {}; }
-        /* 同时导出 PDF（WPS Writer COM；失败也不影响 Word 交付） */
-        try {
-          execFileSync('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(WB_PLUGIN_DIR, 'docx_to_pdf.ps1'), outDocx, outPdf], { stdio: 'ignore', timeout: 120000 });
-        } catch { /* 忽略 */ }
-        const paper = {
-          id: 'rt_' + Date.now(),
-          name: basename(outDocx),
-          path: outDocx,
-          pdfPath: existsSync(outPdf) ? outPdf : '',
-          pdfName: existsSync(outPdf) ? basename(outPdf) : '',
-          scope, classId: cls ? cls.id : '', className: cls ? cls.name : '',
-          examNames: picked, count: info.count || 0, totalScore: info.totalScore || 0, pages: info.pages || 0,
-          at: nowIso(),
-        };
-        data.retestPapers = [paper, ...(data.retestPapers || [])].slice(0, 30);
-        save(data);
-        try { recordDeliverable(root(), { name: paper.name, path: paper.path, kind: 'docx', source: '错题重组' }); } catch { /* 忽略 */ }
-        json(res, 200, { ok: true, paper });
+        const jobId = 'rtj_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+        const job = { id: jobId, status: 'running', scope, label, examNames: picked, startedAt: nowIso(), name: basename(outDocx) };
+        wbRetestJobs.set(jobId, job);
+        json(res, 200, { ok: true, queued: true, jobId });
+        /* 关键是别在这里 await：响应已经发出，子进程异步跑；其它页面/接口仍由 Node 正常响应。 */
+        (async () => {
+          try {
+            const rp = await wbRunPyAsync([join(WB_PLUGIN_DIR, 'build_retest_paper.py'), specPath], work, 280000);
+            if (!rp.ok || !existsSync(outDocx)) throw new Error('生成失败：' + String((rp && rp.out) || '').slice(-260));
+            let info = {};
+            try { info = JSON.parse(readFileSync(join(work, 'paper_info.json'), 'utf8')); } catch { info = {}; }
+            /* 同时导出 PDF（WPS Writer COM；异步执行，失败也不影响 Word 交付） */
+            try { await wbSpawnAsync('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(WB_PLUGIN_DIR, 'docx_to_pdf.ps1'), outDocx, outPdf], { timeout: 120000 }); } catch { /* 忽略 */ }
+            const paper = {
+              id: 'rt_' + Date.now(),
+              name: basename(outDocx),
+              path: outDocx,
+              pdfPath: existsSync(outPdf) ? outPdf : '',
+              pdfName: existsSync(outPdf) ? basename(outPdf) : '',
+              scope, classId: cls ? cls.id : '', className: cls ? cls.name : '',
+              examNames: picked, count: info.count || 0, totalScore: info.totalScore || 0, pages: info.pages || 0,
+              at: nowIso(),
+            };
+            /* 完成时重新读盘，避免把用户后台使用期间的新修改覆盖掉。 */
+            const fresh = readData(root()).data;
+            fresh.retestPapers = [paper, ...(fresh.retestPapers || [])].slice(0, 30);
+            save(fresh);
+            try { recordDeliverable(root(), { name: paper.name, path: paper.path, kind: 'docx', source: '错题重组' }); } catch { /* 忽略 */ }
+            Object.assign(job, { status: 'done', paper, finishedAt: nowIso() });
+          } catch (e) {
+            Object.assign(job, { status: 'failed', reason: String((e && e.message) || e).slice(0, 300), finishedAt: nowIso() });
+          }
+        })();
       } catch (e) {
         json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 200) });
       }
     });
 
+    /* 错题重组后台任务查询（只读内存任务表；页面切换不影响任务）。 */
+    add('/my-workbench/api/analysis/retest/status', ['GET'], (req, res) => {
+      try {
+        const u = new URL(String(req.url || '/'), 'http://127.0.0.1');
+        const id = String(u.searchParams.get('id') || '');
+        if (id) {
+          const j = wbRetestJobs.get(id);
+          if (!j) { json(res, 200, { ok: false, reason: '生成任务不存在（可能程序重启过）' }); return; }
+          json(res, 200, { ok: true, job: j, status: j.status, paper: j.paper || null, reason: j.reason || '' });
+          return;
+        }
+        const jobs = Array.from(wbRetestJobs.values()).slice(-30).map((j) => ({ id: j.id, status: j.status, scope: j.scope, label: j.label, examNames: j.examNames, startedAt: j.startedAt, finishedAt: j.finishedAt || '', reason: j.reason || '', paper: j.paper || null }));
+        json(res, 200, { ok: true, jobs });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 200) }); }
+    });
     /* 删除一份错题重组卷（连同 Word/PDF 文件） */
     add('/my-workbench/api/retest/delete', ['POST'], async (req, res) => {
       try {
@@ -6194,11 +6318,12 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const grade = gradeFullName(classToken(cn).grade) || '九年级';
         const platName = classDisplayName(cn);
         const examName = String(b.examName || '').replace(/^20\d{2}[.\-]?\d{1,2}[.\-]?\d{1,2}/, '').replace(/[（(].*?[)）]/g, '') || '期中';
-        const r = await fetchItemStats({ km: '数学', examName, examGuid: String(b.examGuid || ''), noConverted: true });
+        const itemSubject = wbNormSubject(b.subject || (data.settings.profile || {}).subject || '数学', '数学');
+        const r = await fetchItemStats({ km: itemSubject, examName, examGuid: String(b.examGuid || ''), noConverted: true });
         if (!r.ok) { json(res, 200, { ok: false, reason: r.reason || '平台上没有小题分析' }); return; }
         const st = (r.stats && (r.stats[platName] || r.stats['全校'])) || {};
         const rows = r.items.map((it) => ({ no: it.no, full: it.full, type: it.type, rate: Math.round(((st[it.no] || {}).rate || 0) * 1000) / 10, avg: (st[it.no] || {}).avg || 0 }));
-        json(res, 200, { ok: true, exam: r.exam, className: platName, items: rows, weak: rows.filter((x) => x.rate > 0 && x.rate <= 70), students: (r.students || []).length });
+        json(res, 200, { ok: true, subject: itemSubject, exam: r.exam, className: platName, items: rows, weak: rows.filter((x) => x.rate > 0 && x.rate <= 70), students: (r.students || []).length });
       } catch (e) {
         json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) });
       }
@@ -6277,6 +6402,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       void String(b.scope || '');
       const stamp = new Date();
       const dirName = stamp.getFullYear() + pad(stamp.getMonth() + 1) + pad(stamp.getDate()) + '-' + pad(stamp.getHours()) + pad(stamp.getMinutes()) + '-' + (cls ? cls.name : '未选班级');
+      const startSubject = wbResolveSubject(b.subject, exam, data);
       const a = {
         id: newId('a_'),
         classId: cls ? cls.id : '',
@@ -6288,6 +6414,9 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         status: 'handoff',
         sessionId: '',
         createdAt: nowIso(),
+        subject: startSubject,
+        reportDocx: wbSubjectFileStem(startSubject) + '报告.docx',
+        reportXlsx: wbSubjectFileStem(startSubject) + '数据.xlsx',
       };
       mkdirSync(a.dir, { recursive: true });
       a.steps = [
@@ -6337,6 +6466,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const q = data.settings.qitian || {};
         const wantG = String(b.examGuid || '');
         const wantC = String(b.classId || '');
+        const reqSubject = wbNormSubject(b.subject || '');
         /* 已有下载在跑：不重复启动 */
         if (SHEETS_JOB.running && (Date.now() - SHEETS_JOB.startedAt < 6 * 60 * 1000)) {
           json(res, 200, { ok: true, started: true, already: true, total: SHEETS_JOB.total, done: SHEETS_JOB.done, exam: SHEETS_JOB.examName });
@@ -6344,8 +6474,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         }
         /* 同一考试同一班级 10 分钟内下过且文件都在：直接复用，不再重复下载 */
         try {
-          if (wantG && SHEETS_JOB.examGuid === wantG && SHEETS_JOB.classId === wantC && SHEETS_JOB.finishedAt && (Date.now() - SHEETS_JOB.finishedAt < 10 * 60 * 1000) && SHEETS_JOB.files.length && SHEETS_JOB.files.every((f) => existsSync(f.path))) {
-            json(res, 200, { ok: true, done: true, cached: true, exam: SHEETS_JOB.examName, got: SHEETS_JOB.files.length, total: SHEETS_JOB.total, files: SHEETS_JOB.files, failed: SHEETS_JOB.failed || [], reason: '' });
+          if (wantG && SHEETS_JOB.examGuid === wantG && SHEETS_JOB.classId === wantC && (!reqSubject || SHEETS_JOB.subject === reqSubject) && SHEETS_JOB.finishedAt && (Date.now() - SHEETS_JOB.finishedAt < 10 * 60 * 1000) && SHEETS_JOB.files.length && SHEETS_JOB.files.every((f) => existsSync(f.path))) {
+            json(res, 200, { ok: true, done: true, cached: true, subject: SHEETS_JOB.subject, exam: SHEETS_JOB.examName, got: SHEETS_JOB.files.length, total: SHEETS_JOB.total, files: SHEETS_JOB.files, failed: SHEETS_JOB.failed || [], reason: '' });
             return;
           }
         } catch { /* 忽略 */ }
@@ -6371,11 +6501,16 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         if (!hit) hit = b.examGuid ? exs.find((e) => e.examGuid === b.examGuid) : null;
         if (!hit) hit = exs[0];
         if (!hit) { json(res, 200, { ok: false, reason: '平台上没找到考试' }); return; }
-        const sc = await fetchQitianScores({ examGuid: hit.examGuid, km: '数学' });
+        const sheetSubject = wbResolveSubject(b.subject, hit, data);
+        if (Array.isArray(hit.subjects) && hit.subjects.length && hit.subjects.indexOf(sheetSubject) < 0) {
+          json(res, 200, { ok: false, reason: '这场考试的「' + hit.examName + '」没有发布「' + sheetSubject + '」学科，可选：' + hit.subjects.join('、') });
+          return;
+        }
+        const sc = await fetchQitianScores({ examGuid: hit.examGuid, km: sheetSubject });
         const rows = (sc && Array.isArray(sc.rows) ? sc.rows : []).filter((r) => !platName || r.className === platName);
         if (!rows.length) {
           const have = [...new Set(((sc && sc.rows) || []).map((r) => r.className))].slice(0, 6).join('、');
-          json(res, 200, { ok: false, reason: '这场考试里没有 ' + platName + ' 的成绩（平台里是：' + (have || '空') + '）' });
+          json(res, 200, { ok: false, reason: '「' + sheetSubject + '」这场考试里没有 ' + platName + ' 的成绩（平台里是：' + (have || '空') + '）' });
           return;
         }
         const outDir = uploadsDir(root()) + '\\' + todayStr();
@@ -6384,14 +6519,14 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const safeName = (s0) => String(s0 || '').replace(/[\\/:*?"<>|]/g, '_');
         const targets = rows.map((r) => {
           const nm = String(r.studentName || r.studentCode);
-          return { r, name: nm, fp: outDir + '\\sheet-' + safeName(nm) + '.jpg' };
+          return { r, name: nm, fp: outDir + '\\sheet-' + safeName(sheetSubject) + '-' + safeName(nm) + '.jpg' };
         });
         const job = SHEETS_JOB;
         job.running = true; job.startedAt = Date.now(); job.finishedAt = 0;
         job.examGuid = String(hit.examGuid || ''); job.examName = String(hit.examName || '');
-        job.classId = cls ? cls.id : ''; job.className = cn;
+        job.classId = cls ? cls.id : ''; job.className = cn; job.subject = sheetSubject;
         job.total = targets.length; job.done = 0; job.files = []; job.failed = []; job.error = '';
-        json(res, 200, { ok: true, started: true, total: targets.length, exam: hit.examName });
+        json(res, 200, { ok: true, started: true, total: targets.length, exam: hit.examName, subject: sheetSubject });
         /* 后台下载：阶段一并发取每人的图片地址（10 路），阶段二并发下载图片（14 路），边下边更新进度 */
         (async () => {
           try {
@@ -6403,7 +6538,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
                 if (i >= targets.length) break;
                 const tg = targets[i];
                 try {
-                  const us = await fetchPaperImages({ examGuid: hit.examGuid, km: '数学', studentCode: tg.r.studentCode });
+                  const us = await fetchPaperImages({ examGuid: hit.examGuid, km: sheetSubject, studentCode: tg.r.studentCode });
                   urls[i] = (us && us[0]) || '';
                 } catch (e) {
                   urls[i] = '';
@@ -6449,7 +6584,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
 
     add('/my-workbench/api/analysis/qitian-sheets/status', ['GET'], async (req, res) => {
       try {
-        json(res, 200, { ok: true, running: SHEETS_JOB.running, startedAt: SHEETS_JOB.startedAt, finishedAt: SHEETS_JOB.finishedAt, examGuid: SHEETS_JOB.examGuid, examName: SHEETS_JOB.examName, classId: SHEETS_JOB.classId, className: SHEETS_JOB.className, total: SHEETS_JOB.total, done: SHEETS_JOB.done, files: SHEETS_JOB.running ? [] : SHEETS_JOB.files, failed: SHEETS_JOB.failed || [], error: SHEETS_JOB.error || '' });
+        json(res, 200, { ok: true, running: SHEETS_JOB.running, startedAt: SHEETS_JOB.startedAt, finishedAt: SHEETS_JOB.finishedAt, examGuid: SHEETS_JOB.examGuid, examName: SHEETS_JOB.examName, classId: SHEETS_JOB.classId, className: SHEETS_JOB.className, subject: SHEETS_JOB.subject || '', total: SHEETS_JOB.total, done: SHEETS_JOB.done, files: SHEETS_JOB.running ? [] : SHEETS_JOB.files, failed: SHEETS_JOB.failed || [], error: SHEETS_JOB.error || '' });
       } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
     });
 
@@ -6570,11 +6705,45 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         let examName = String(b.examName || '').trim();
         try {
           const cur0 = readData(root()).data;
-          cur0.analysisRunning = { classId: cls ? cls.id : '', className, examName, startedAt: Date.now(), dirName, steps: [] };
+          cur0.analysisRunning = { classId: cls ? cls.id : '', className, examName, subject: wbNormSubject(b.subject || '', ''), startedAt: Date.now(), dirName, steps: [] };
           save(cur0);
         } catch { /* 忽略 */ }
         const sk = join(root(), 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts');
         let exec = (args) => runPy(args, dir);
+        /* 本次分析学科：优先用户所选 → 成绩包文件名里的真实学科 → 教师资料/上次选择。
+           这样七天账号里发布的英语/物理/化学等考试不会再被硬按数学处理。 */
+        let analysisSubject = wbNormSubject(b.subject || '');
+        let detectedSubjects = [];
+        try {
+          const lr = exec([join(sk, 'find_class_reports.py'), '--src', src, '--list-classes', '--json']);
+          const rawL = String(lr.out || '');
+          const jsL = JSON.parse(rawL.slice(rawL.indexOf('[')));
+          detectedSubjects = Array.from(new Set((Array.isArray(jsL) ? jsL : []).map((x) => wbNormSubject(x && x.subject)).filter(Boolean)));
+        } catch { /* 旧包或无法列出时仍按用户选择/资料学科 */ }
+        if (!analysisSubject) {
+          const profS = wbNormSubject(((data.settings || {}).profile || {}).subject || '');
+          const lastS = wbNormSubject(((data.settings || {}).analysisSubject) || '');
+          const teachS = wbNormSubject((((data.settings || {}).qitian || {}).teachingSubject) || '');
+          if (lastS && (!detectedSubjects.length || detectedSubjects.indexOf(lastS) >= 0)) analysisSubject = lastS;
+          if (!analysisSubject && teachS && (!detectedSubjects.length || detectedSubjects.indexOf(teachS) >= 0)) analysisSubject = teachS;
+          if (!analysisSubject && profS && (!detectedSubjects.length || detectedSubjects.indexOf(profS) >= 0)) analysisSubject = profS;
+          if (!analysisSubject) analysisSubject = detectedSubjects[0] || teachS || profS || '数学';
+        }
+        analysisSubject = wbNormSubject(analysisSubject, '数学');
+        const isMathSubject = analysisSubject === '数学';
+        const reportStem = wbSubjectFileStem(analysisSubject);
+        if (detectedSubjects.length && detectedSubjects.indexOf(analysisSubject) < 0) {
+          const msgS = '成绩包里没有「' + analysisSubject + '」学科的报表，只找到：' + detectedSubjects.join('、') + '。请选择对应学科或上传该学科的成绩包。';
+          mark('reports', '找 8 张报表', 'fail', msgS);
+          a = saveRec(data, cls, examName, dir, dirName, allP, steps, 'failed', { subject: analysisSubject });
+          try { const f1 = readData(root()).data; delete f1.analysisRunning; save(f1); } catch { /* 忽略 */ }
+          json(res, 200, { ok: false, reportOk: false, practiceOk: false, analysis: a, steps, reason: msgS });
+          return;
+        }
+        data.settings.analysisSubject = analysisSubject;
+        try { const fsx = readData(root()).data; fsx.settings.analysisSubject = analysisSubject; save(fsx); } catch { /* 忽略 */ }
+        try { writeFileSync(join(dir, 'analysis-meta.json'), JSON.stringify({ subject: analysisSubject, examName, docx: reportStem + '报告.docx', xlsx: reportStem + '数据.xlsx', at: nowIso() }, null, 2), 'utf8'); } catch { /* 忽略 */ }
+        try { const runNowD = readData(root()).data; if (runNowD.analysisRunning) { runNowD.analysisRunning.subject = analysisSubject; save(runNowD); } } catch { /* 忽略 */ }
 
         let plat = classDisplayName(className);
         /* 变式按考试复用：本目录没有时从全局变式库取 */
@@ -6585,7 +6754,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           }
         } catch { /* 忽略 */ }
         mark('reports', '找 8 张报表', 'doing', '');
-        let r = exec([join(sk, 'find_class_reports.py'), '--src', src, '--class', plat, '--subject', '数学', '--copy-to', join(dir, 'raw'), '--json']);
+        let r = exec([join(sk, 'find_class_reports.py'), '--src', src, '--class', plat, '--subject', analysisSubject, '--copy-to', join(dir, 'raw'), '--json']);
         let hasRep = /"小题得分表"/.test(r.out);
         /* 成绩包里的报表带了班级名：如果按当前班没找到，就按报表文件名自动识别是哪个班（页面不再让用户选班级） */
         if (!hasRep) {
@@ -6596,7 +6765,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
               const plat2 = classDisplayName(c2.name);
               try { for (const f2 of (existsSync(join(dir, 'raw')) ? readdirSync(join(dir, 'raw')) : [])) rmSync(join(dir, 'raw', f2), { force: true }); } catch { /* 忽略 */ }
               let r2 = null;
-              try { r2 = exec([join(sk, 'find_class_reports.py'), '--src', src, '--class', plat2, '--subject', '数学', '--copy-to', join(dir, 'raw'), '--json']); } catch { r2 = null; }
+              try { r2 = exec([join(sk, 'find_class_reports.py'), '--src', src, '--class', plat2, '--subject', analysisSubject, '--copy-to', join(dir, 'raw'), '--json']); } catch { r2 = null; }
               if (r2 && /"小题得分表"/.test(r2.out)) {
                 cls = c2; className = c2.name; plat = plat2; r = r2; hasRep = true;
                 try {
@@ -6614,7 +6783,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         if (!String(examName || '').trim()) {
           try {
             for (const n0 of readdirSync(join(dir, 'raw'))) {
-              const mm = /-数学-[^-]+-(.+?)-原始分报告/.exec(n0);
+        const escSub = analysisSubject.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const mm = new RegExp('-' + escSub + '-[^-]+-(.+?)-原始分报告').exec(n0);
               if (mm && mm[1]) { examName = mm[1].trim(); runExamName = examName; break; }
             }
           } catch { /* 忽略 */ }
@@ -6647,8 +6817,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         };
         walk(join(dir, 'raw'), 0);
         if (!sheet) { mark('scores', '解析小题得分表', 'fail', '包内没有「小题得分表」'); a = saveRec(data, cls, examName, dir, dirName, allP, steps, 'failed'); try { const f2 = readData(root()).data; delete f2.analysisRunning; save(f2); } catch { /* 忽略 */ } json(res, 200, { ok: false, reportOk: false, practiceOk: false, analysis: a, steps, reason: '包内没有小题得分表' }); return; }
-        r = exec([join(sk, 'load_qitian.py'), '--input', sheet, '--out', join(dir, 'scores.json'), '--exam', examName || '本次考试']);
-        if (!r.ok) r = exec([join(sk, 'load_scores.py'), '--input', sheet, '--out', join(dir, 'scores.json'), '--exam', examName || '本次考试']);
+        r = exec([join(sk, 'load_qitian.py'), '--input', sheet, '--out', join(dir, 'scores.json'), '--exam', examName || '本次考试', '--subject', analysisSubject]);
+        if (!r.ok) r = exec([join(sk, 'load_scores.py'), '--input', sheet, '--out', join(dir, 'scores.json'), '--exam', examName || '本次考试', '--subject', analysisSubject]);
         const hasScores = existsSync(join(dir, 'scores.json')) && r.ok;
         mark('scores', '解析小题得分表', hasScores ? 'done' : 'fail', hasScores ? (r.out.split(/\r?\n/).find((x) => x.trim()) || '已解析').replace(/^.*已写出\s*/, '') : r.out.slice(0, 120));
         if (!hasScores) { a = saveRec(data, cls, examName, dir, dirName, allP, steps, 'failed'); json(res, 200, { ok: false, analysis: a, steps, reason: '小题得分解析失败' }); return; }
@@ -6692,7 +6862,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           }
           for (const x of allF) if (x && x.path && allP.indexOf(String(x.path)) < 0 && x.kind === 'report') allP.push(String(x.path));
         } catch { /* 忽略 */ }
-        const paperFiles = allF.filter((f) => f && f.kind === 'paper').map((f) => String(f.path || '')).filter(Boolean);
+        const paperFiles = isMathSubject ? allF.filter((f) => f && f.kind === 'paper').map((f) => String(f.path || '')).filter(Boolean) : [];
         /* 新用户第一次成绩分析：先自动准备 OCR 依赖（装到 <工作区>/pylibs），否则裁题、自动考点、解析图片全都会静默失败。 */
         if (paperFiles.length) { try { ensureRapidOcrLibs(root(), dir); } catch { /* 下面会如实报缺少裁图 */ } }
         if (!paperFiles.length) {
@@ -6897,15 +7067,17 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           practiceOk = true;
           practiceNote = '等变式就绪后统一生成个人练习';
         } else if (!paperFiles.length) {
-          practiceNote = '未上传原卷：已跳过班级错题库、变式与个人练习；报告、Excel（含答题卡）不受影响，需要时可补传原卷后重新分析';
+          practiceNote = isMathSubject ? '未上传原卷：已跳过班级错题库、变式与个人练习；报告、Excel（含答题卡）不受影响，需要时可补传原卷后重新分析' : ('非数学学科（' + analysisSubject + '）：本次生成成绩统计、逐人逐题诊断的 Word/Excel；数学错题库、同构变式与补弱练习不适用，已跳过');
         } else {
           practiceNote = '原卷已收到（' + basename(paperFiles[0]) + '），但错题库未产出题卡：' + (bankOut.replace(/\s+/g, ' ').slice(0, 120) || '无输出');
         }
         mark('practice', '建错题库 + 每人练习', !paperFiles.length ? 'skip' : (practiceOk ? 'done' : 'fail'), practiceNote);
 
         mark('report', '生成 Word / Excel', 'doing', '');
-        const docx = join(dir, '数学成绩诊断报告.docx');
-        const xlsx = join(dir, '数学成绩诊断数据.xlsx');
+        const docxName = reportStem + '报告.docx';
+        const xlsxName = reportStem + '数据.xlsx';
+        const docx = join(dir, docxName);
+        const xlsx = join(dir, xlsxName);
         const man = join(dir, 'practice', 'manifest.json');
     /* 答题卡：整理成「每生一个子目录 + p01.jpg」的结构，传给报告做缩略图/查看原图 */
         const sheetFiles = allF.filter((f) => f && f.kind === 'sheet').map((f) => String(f.path || '')).filter(Boolean);
@@ -6958,7 +7130,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         let okRep = r.ok && existsSync(docx) && existsSync(xlsx);
         mark('report', '生成 Word / Excel', okRep ? 'done' : 'fail', okRep ? ('报告与 Excel 已生成' + (sheetCount ? '（含答题卡 ' + sheetCount + ' 张）' : '')) : r.out.slice(0, 150));
                 if (!paperFiles.length) {
-          mark('variants', '生成同构变式', 'skip', '未上传原卷：本次不生成变式与个人练习（报告、Excel、答题卡不受影响）');
+          mark('variants', '生成同构变式', 'skip', isMathSubject ? '未上传原卷：本次不生成变式与个人练习（报告、Excel、答题卡不受影响）' : ('非数学学科（' + analysisSubject + '）：不生成数学同构变式与补弱练习，成绩诊断报告/Excel 已生成'));
         } else {
           /* 变式：缺哪个单元就自动开 AI 会话补齐（已有部分变式也会补齐），最多等 10 分钟 */
           try {
@@ -7008,7 +7180,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
                 if (!tp) tp = '未标注知识点';
                 return { no, full: it.full, type: it.type || '', topic: tp };
               });
-              const outT2 = { exam: { name: examName || (sj.exam || {}).name || '', subject: '数学' }, items: tItems };
+              const outT2 = { exam: { name: examName || (sj.exam || {}).name || '', subject: analysisSubject }, items: tItems };
               writeFileSync(join(dir, 'topics.json'), JSON.stringify(outT2, null, 1), 'utf8');
               try {
                 const tpKey2 = String(examName || '').replace(/[\\/:*?"<>|]/g, '_');
@@ -7031,7 +7203,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
               for (const it0 of (scores0.items || [])) baseMap[String(it0.no)] = it0;
               const normItems = items0.filter((x) => baseMap[x.no]).map((x) => ({ no: x.no, full: baseMap[x.no].full, type: baseMap[x.no].type || x.type || '', topic: x.topic || '未标注知识点' }));
               if (normItems.length) {
-                const outT = { exam: { name: examName || (scores0.exam || {}).name || '', subject: '数学' }, items: normItems };
+                const outT = { exam: { name: examName || (scores0.exam || {}).name || '', subject: analysisSubject }, items: normItems };
                 writeFileSync(tfile, JSON.stringify(outT, null, 1), 'utf8');
                 const dgNow = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8'));
                 const nowMap = {};
@@ -7143,9 +7315,11 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
                 const variantsReady = existsSync(join(dir, 'variants.json'));
         /* 练习生成成功后，重建一次报告/Excel，让「练习清单」与链接生效 */
         if (weakOk) { try { r = exec(rArgs); okRep = r.ok && existsSync(docx) && existsSync(xlsx); } catch { /* 忽略 */ } }
-        const practiceOptional = !paperFiles.length;   /* 新用户没传原卷：跳过练习不影响已生成的报告/答题卡 */
+        const practiceOptional = !paperFiles.length;   /* 新用户没传原卷 / 非数学学科：跳过数学练习不影响已生成的成绩报告 */
         const allOk = okRep && (weakOk || practiceOptional);   /* 有原卷仍要求补弱练习成功；缺变式时如实报错，不再假装完成 */
-        a = saveRec(data, cls, examName, dir, dirName, allF, steps, allOk ? 'done' : 'failed');
+        const runMeta = { subject: analysisSubject, examName, docx: docxName, xlsx: xlsxName, at: nowIso() };
+        try { writeFileSync(join(dir, 'analysis-meta.json'), JSON.stringify(runMeta, null, 2), 'utf8'); } catch { /* 忽略 */ }
+        a = saveRec(data, cls, examName, dir, dirName, allF, steps, allOk ? 'done' : 'failed', { subject: analysisSubject, docx: docxName, xlsx: xlsxName });
         try { a.answerCount = sheetCount; } catch { /* 忽略 */ }
         /* 结束即自动同步：整体学情（最新分析）、班级名单、错题库、诊断趋势——页面无需刷新即可看到 */
         let synced = { ok: false };
@@ -7164,7 +7338,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         try {
           /* 以磁盘最新数据为准再合并一次记录（保留同步写入的名单/错题库/同步标记），避免长任务期间其它写入被覆盖 */
           const fresh = readData(root()).data;
-          fresh.analyses = (fresh.analyses || []).filter((x) => x.id !== a.id && !(x.classId === a.classId && x.examName === a.examName));
+          fresh.analyses = (fresh.analyses || []).filter((x) => x.id !== a.id && !(x.classId === a.classId && x.examName === a.examName && wbNormSubject(x.subject || '数学', '数学') === wbNormSubject(a.subject || '数学', '数学')));
           fresh.analyses.push(a);
           delete fresh.analysisRunning;
           save(fresh);
@@ -7244,14 +7418,26 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       const r = await loginQitian({ account, password, role: String(b.role || 'teacher') });
       if (r.ok) {
         const { data } = readData(root());
+        const oldQ = data.settings.qitian || {};
         const keep = b.remember !== false ? password : '';
+        /* 教师 App 接口才带任教学科（fx/User/Info 没有）；失败不阻断网页登录。 */
+        let tp = null;
+        try { tp = await fetchQitianTeacherProfile({ account, password }); } catch { tp = null; }
+        const sameAcc = oldQ.account === account;
+        const tOk = !!(tp && tp.ok);
         data.settings.qitian = {
           account,
           password: keep,
           role: String(b.role || 'teacher'),
           lastLoginAt: nowIso(),
+          teachingSubject: tOk ? wbNormSubject(tp.subject || '', '') : (sameAcc ? (oldQ.teachingSubject || '') : ''),
+          teachingGrade: tOk ? String(tp.gradeName || '') : (sameAcc ? (oldQ.teachingGrade || '') : ''),
+          teachingTextbook: tOk ? String(tp.textbookName || '') : (sameAcc ? (oldQ.teachingTextbook || '') : ''),
+          teachingSchool: tOk ? String(tp.schoolName || '') : (sameAcc ? (oldQ.teachingSchool || '') : ''),
+          teachingAt: tOk ? nowIso() : (sameAcc ? (oldQ.teachingAt || '') : ''),
         };
         save(data);
+        if (tOk) { r.teachingSubject = data.settings.qitian.teachingSubject; r.teachingGrade = data.settings.qitian.teachingGrade; r.teachingTextbook = data.settings.qitian.teachingTextbook; }
       }
       json(res, 200, r);
     });
@@ -7266,6 +7452,10 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         hasPassword: !!q.password,
         role: q.role || 'teacher',
         lastLoginAt: q.lastLoginAt || '',
+        teachingSubject: wbNormSubject(q.teachingSubject || '', ''),
+        teachingGrade: String(q.teachingGrade || ''),
+        teachingTextbook: String(q.teachingTextbook || ''),
+        teachingSchool: String(q.teachingSchool || ''),
       });
     });
 
@@ -7276,6 +7466,24 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         if (q.account && q.password) await loginQitian({ account: q.account, password: q.password });
       }
       const r = await listQitianExams();
+      /* 若旧版本只存了网页登录，补取一次教师 App 资料（任教学科/年级/教材），供默认分析学科。 */
+      try {
+        const { data: dq } = readData(root());
+        const qq = dq.settings.qitian || {};
+        let teachS = wbNormSubject(qq.teachingSubject || '', '');
+        if (qq.account && qq.password && (!teachS || !qq.teachingAt)) {
+          const tp = await fetchQitianTeacherProfile({ account: qq.account, password: qq.password });
+          if (tp && tp.ok) {
+            dq.settings.qitian.teachingSubject = wbNormSubject(tp.subject || '', '');
+            dq.settings.qitian.teachingGrade = String(tp.gradeName || '');
+            dq.settings.qitian.teachingTextbook = String(tp.textbookName || '');
+            dq.settings.qitian.teachingSchool = String(tp.schoolName || '');
+            dq.settings.qitian.teachingAt = nowIso();
+            save(dq); teachS = dq.settings.qitian.teachingSubject;
+          }
+        }
+        if (r && r.ok) { r.teachingSubject = teachS; r.teachingGrade = String((dq.settings.qitian || {}).teachingGrade || ''); }
+      } catch { /* 取不到不影响考试列表 */ }
       json(res, 200, r);
     });
 
@@ -7284,7 +7492,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       const b = await readJson(req);
       const { data } = readData(root());
       const cls = data.classes.find((c) => c.id === b.classId) || data.classes.find((c) => c.name === b.className);
-      const km = String(b.km || '数学');
+      const km = wbNormSubject(b.km || (data.settings.profile || {}).subject || '数学', '数学');
       /* 没登录但记住了密码 → 自动登录 */
       if (!qitianState().loggedIn) {
         const q = data.settings.qitian || {};

@@ -388,3 +388,37 @@
 - 多班对比移除顶部考试下拉框；保留「选择考试」「导入四率表」和「同步成绩」。
 - 成绩包内含四率表时，自动从当前学科的表里读取「任课教师」，在对比表的班级后显示；修复四率解析器的转义错误以及 normalize 丢 class.teacher/fourrateSeen 的持久化问题。
 - 多班对比恢复「生成质量分析报告 PPT」按钮：使用整年级小题得分表生成 Word / Excel / PPT，输出后可打开或下载。
+
+- v2.4.8 已发布（2026-12-24 05:08:33Z）：GitHub main `a3b88d052be7b17564fa0f7f96633d30df0c4ad6`（源码提交 26402e9 + 脚本提交 a3b88d0）；Release id 495649571，Latest；版本包 990200 字节，sha256 b6988c2f…ce9a9。自动别名 workflow run 51515033475 success，两个附件 digest 一致。
+- 市场：既有 PR #25681 已由 fkysly 于 2026-12-23 合并（merge commit 4be87538…），市场条目改为 latest/download 固定别名。实测市场安装链接下载的 tgz sha256 与 v2.4.8 一致；官方市场页 README 文字快照的 2.4.1 只是页面缓存滞后，安装包已自动跟到最新。
+
+
+## 三十六、2026-12-24 v2.4.9 错题重组后台生成不锁页面、新装侧栏入口清单修复
+- 错题重组改为服务端后台任务：`analysis/retest` 立刻返回 jobId，Python 排版与 PowerShell 导出 PDF 全部异步子进程；新增 `analysis/retest/status` 轮询。移除全屏 PageFlip 遮罩；提交后弹窗关闭，原页面/其它页面都能继续点，任务完成后 reload 数据并用 toast 通知，失败会报原因。
+- 每次完成重读最新 data 后再追加 retestPapers，避免覆盖后台使用期间的新修改；同一分钟多个任务的输出目录加随机后缀防碰撞。
+- 新装侧栏不显示：package.json 的 dsh.client 缺少 `immediately: true`，不是 stage-one 预加载 row，全新安装后客户端 factory 不会在首屏启动（开发环境 HMR 掩盖了此问题）。已按当前 DSH UI 插件模板补上。
+
+- 课程表左侧节次：编辑模式可把节次名称改成任意文字（如「第2节」「晚自习」）；删除一节后立即按开始时间排序、重排 index，并把自动编号「第N节」连续重编，早读/晚自习等自定义名称保留。
+
+## 三十七、2026-12-24 v2.5.0 成绩分析多学科支持（按七天账号考试学科）
+
+### 根因
+- 成绩分析整条链路把「数学」写死：`qitian-sheets` 取分/取答题卡 `km:'数学'`、`analysis/items` 的 `km`、`analysis/rebuild-run` 找报表 `--subject 数学`、`load_qitian.py` 默认 150 满分配套、`build_report.py` 标题/页脚/校排名列固定数学、`build_grade_report.py` 标题与 150 阈值固定数学；多班对比按考试名归组不区分学科，同名不同学科会混/覆盖。
+- 实测 7 天网页 `fx/User/Info` 只返回姓名、学校、角色，没有任教学科字段；考试列表每场 `PublishKms` 是全校已发布学科（不是该教师个人学科）。
+- 进一步实测教师 App 接口 `https://teacherapi.7net.cc/api/User/GetUserInfo`（先用同账号密码 AES 登录 `/api/User/Login` 拿 token）返回 `data.teaching.subject`（本机账号=数学）、`gradeName`（九年级）、教材版本、学校；已在 `qitian.mjs` 新增 `fetchQitianTeacherProfile`。该接口无任教班级名单，故班级仍由所选考试/上传包确定。
+
+### 修复
+- 新增 `wbNormSubject` / `wbExamSubjects` / `wbResolveSubject`：用户明确选择 > 上次选择 > 7天教师账号任教学科（若本次考试发布）> 教师资料学科（若本次考试发布）> 考试发布学科 > 资料学科 > 数学；所有入口校验所选学科在本次考试 `PublishKms` 内，并给出可选列表。
+- 登录/考试列表/状态接口会取并保存 `qitian.teachingSubject/teachingGrade/teachingTextbook/teachingSchool`；成绩分析界面首次默认用账号任教学科，考前可在「本次分析学科」手动选择英语/物理等；旧账号在首次读取考试列表时自动补取。
+- 分析主界面增加「本次分析学科」下拉：选择考试后自动读取该场 `PublishKms` 并在列表中展示；下载答题卡、补小题得分、提交分析、恢复结果全部带 `subject`。`qitian-sheets` 按学科取分/取答题卡、按学科命名答题卡、缓存按学科隔离；`analysis/items` 按学科取小题统计。
+- `analysis/rebuild-inner`：从成绩包文件名自动识别实际学科（`find_class_reports --list-classes`），用户选择的学科不在包里时提示可选学科而不是错配；找报表/解析分数都传 `--subject`；报告输出 `{学科}成绩诊断报告.docx` / `{学科}成绩诊断数据.xlsx`；`analysis-meta.json` 记录 subject/docx/xlsx 供恢复和同步。
+- 同名考试不同学科在 `analyses`、`data.exams`、多班对比分组中按 subject 隔离，互不覆盖；`/analysis/latest` 接收 subject，切学科恢复不会串。
+- 多班对比页新增「对比学科」选择，导入考试弹窗可选导入学科；`compare/sync` 校验学科、按 `PublishKms` 解析、从试卷题目分值合计确定满分（取不到才 150），自动同步也保留 subject/full。
+- 脚本：`load_qitian.py` `--full-score` 默认改为自动按各题分值合计（英语120/物理等不再误报 120 vs 150）；`diagnose.py` 非数学使用中性归因/建议，无考点表时按「第N题」逐题诊断；`build_report.py` 标题/页脚/校排名列/班级解析/对比口径按 subject 动态，及格/优秀/高优阈值用真实满分（英语120→72/96/108）；`build_grade_report.py` 标题/汇报人/满分/阈值/PPT 表格按 subject 和真实满分动态，并修复小样本偏度/峰度为 None 时 PPT 崩溃。
+- 非数学学科阶段性边界：本次支持成绩统计+逐题诊断 Word/Excel 与整年级报告；数学专属的错题库、同构变式、补弱练习、重测卷对非数学学科跳过并如实说明。
+
+### 验证
+- 静态回归 `test/multi-subject.mjs` ALL PASS；`node --check`、ESLint 0。
+- 真实英语成绩包（2026109 九年级第一次月考，九7班，45人，71题，满分120）经隔离宿主 `/analysis/rebuild-run`：英语学科识别、报表定位、成绩解析、诊断、Word/Excel 生成（`英语成绩诊断报告.docx`/`英语成绩诊断数据.xlsx`）、自动同步 `exams.subject=英语 full=120`、按数学查询不串记录、非数学跳过数学练习，全部 PASS（`test/multi-subject-e2e.mjs`）。
+- 真实英语 Word/Excel：标题/页脚为英语，无「数学」，阈值 72/96/108，无 150 误报警告；数学对照仍保留 90/120/135 与原数学文案。
+- 真实整年级英语报告（Word/Excel/PPT）生成成功：标题「初中英语质量分析」，满分 120、阈值 72，无数学字样。
