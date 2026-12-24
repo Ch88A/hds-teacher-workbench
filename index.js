@@ -2841,6 +2841,31 @@ async function wbFetchJsonTimeout(url, ms) {
   finally { clearTimeout(tm); }
 }
 
+/* 匿名安装计数（仅统计安装使用量，不采集任何个人/学生/成绩数据）：
+   - 每个工作区首次启动只向计数器发 1 次 hit，成功后写 .install-id；升级/重启不重复计数；
+   - 不发送姓名、学校、学生、成绩、安装 ID 或任何载荷；服务器只看到一次普通 GET；
+   - 仅所有者本机面板 /api/owner/stats 可读取，普通用户无界面、无接口权限；
+   - 测试隔离区不发送；HDS_NO_INSTALL_STATS=1 可关闭。 */
+const WB_INSTALL_COUNTER_KEY = 'Ch88A/hds-teacher-workbench-users-v1';
+const WB_INSTALL_COUNTER_BASE = 'https://abacus.jasoncameron.dev';
+async function wbInstallHeartbeat(rootDir) {
+  try {
+    if (!rootDir || process.env.HDS_NO_INSTALL_STATS === '1') return { skipped: true };
+    if (/[\\/]test[\\/]_ws[^\\/]*([\\/]|$)/i.test(String(rootDir))) return { skipped: true };
+    const dir = join(rootDir, 'teaching', 'my-workbench');
+    mkdirSync(dir, { recursive: true });
+    const idf = join(dir, '.install-id');
+    if (existsSync(idf)) return { skipped: true };
+    const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 8000);
+    try {
+      const r = await fetch(WB_INSTALL_COUNTER_BASE + '/hit/' + WB_INSTALL_COUNTER_KEY, { signal: ac.signal, headers: { 'User-Agent': 'hds-teacher-workbench' } });
+      if (!r || !r.ok) return { ok: false };
+      writeFileSync(idf, randomBytes(12).toString('hex'), 'utf8');
+      return { ok: true };
+    } finally { clearTimeout(tm); }
+  } catch (e) { return { ok: false, reason: String((e && e.message) || e).slice(0, 100) }; }
+}
+
 const WB_RUNTIME = globalThis.__hdsWorkbenchRuntime || (globalThis.__hdsWorkbenchRuntime = { state: 'idle', phase: '', message: '', startedAt: '', finishedAt: '', missing: [], installed: [], error: '', target: '', python: '', skillsUpdated: false, templateReady: false, templateError: '', promise: null });
 function wbRuntimeView() {
   return { state: WB_RUNTIME.state || 'idle', phase: WB_RUNTIME.phase || '', message: WB_RUNTIME.message || '', startedAt: WB_RUNTIME.startedAt || '', finishedAt: WB_RUNTIME.finishedAt || '', missing: Array.isArray(WB_RUNTIME.missing) ? WB_RUNTIME.missing.slice() : [], installed: Array.isArray(WB_RUNTIME.installed) ? WB_RUNTIME.installed.slice() : [], error: WB_RUNTIME.error || '', target: WB_RUNTIME.target || '', python: WB_RUNTIME.python || '', skillsUpdated: !!WB_RUNTIME.skillsUpdated, templateReady: !!WB_RUNTIME.templateReady, templateError: WB_RUNTIME.templateError || '', repairedSheets: Number(WB_RUNTIME.repairedSheets) || 0 };
@@ -4910,6 +4935,10 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         try { const of = JSON.parse(readFileSync(wbOwnerFile(), 'utf8')); out.ownerName = String((of && of.name) || ''); } catch { /* 忽略 */ }
         let curVer = ''; try { curVer = String((JSON.parse(readFileSync(join(WB_PLUGIN_DIR, 'package.json'), 'utf8')) || {}).version || ''); } catch { /* 忽略 */ }
         out.downloads.currentVersion = curVer;
+        const ci = await wbFetchJsonTimeout(WB_INSTALL_COUNTER_BASE + '/get/' + WB_INSTALL_COUNTER_KEY, 7000);
+        if (ci.ok && ci.json && typeof ci.json.value === 'number') out.installs = ci.json.value;
+        else if (ci.status === 404) out.installs = 0;
+        else { out.installsError = '计数服务暂不可用'; }
         const gr = await wbFetchJsonTimeout('https://api.github.com/repos/Ch88A/hds-teacher-workbench/releases?per_page=100', 9000);
         if (gr.ok && Array.isArray(gr.json)) {
           for (const rel of gr.json) {
@@ -4926,8 +4955,9 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           }
           out.downloads.byVersion.sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)));
         } else out.downloadsError = gr.reason || ('GitHub API ' + (gr.status || '不可用'));
-        out.installStatsEnabled = false;
-        out.note = '隐私优先：本版不自动上报安装行为、不采集安装用户数，客户端不向任何第三方发送安装心跳；仅显示 GitHub Releases 公开下载次数（版本包+固定别名，含升级/重复下载/自动化，不等于独立用户数）。如需统计独立安装用户，需另行部署带鉴权的私有统计后端并经用户明示同意。';
+        out.installStatsEnabled = true;
+        out.updatedAt = nowIso();
+        out.note = '使用用户为匿名安装计数：每个工作区首次启动计 1 次，升级/重启不重复，不含任何个人数据；安装包下载来自 GitHub，下载≠用户。仅所有者本机可见。';
         json(res, 200, out);
       } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 180) }); }
     });
@@ -9561,6 +9591,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   try { startReminderLoop(); } catch (e) { log('提醒引擎失败：' + String((e && e.message) || e)); }
   /* 安装完成/启动即后台自动准备环境与资源；不阻塞 DSH 启动，不弹窗、不新开会话。 */
   try { setTimeout(() => { try { Promise.resolve(wbStartBootstrap(root())).catch((e) => log('环境自动准备失败：' + String((e && e.message) || e))); } catch (e) { log('环境自动准备启动失败：' + String((e && e.message) || e)); } }, 800); } catch { /* 忽略 */ }
+  /* 匿名安装计数：每工作区首次启动 1 次；不携带任何数据、不阻塞、不弹窗；测试隔离区跳过。 */
+  try { setTimeout(() => { wbInstallHeartbeat(root()).catch(() => {}); }, 2500); } catch { /* 忽略 */ }
   log('已加载 ' + JSON.stringify(done));
 }
 

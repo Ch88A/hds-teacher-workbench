@@ -1933,9 +1933,6 @@ window.__ModuleLoader__.load({
 
     function HomeView({ data, actions, visitKey }) {
       const [ctData, setCtData] = useState(null);
-      /* 平台所有者私有运营面板：普通用户 data.ownerMode 为 false，不请求、不渲染；服务端接口也会 403。 */
-      const [ownerStats, setOwnerStats] = useState(null);
-      const [ownerErr, setOwnerErr] = useState('');
       const ctSeqRef = useRef(0); /* 只接受最新一次课表拉取；保存广播/后一次刷新会让在途旧响应作废，避免旧课表盖回新课表 */
       const reloadCt = useCallback(async () => {
         const seq0 = ctSeqRef.current + 1; ctSeqRef.current = seq0;
@@ -1955,15 +1952,6 @@ window.__ModuleLoader__.load({
         try { window.addEventListener('wb-course-table-updated', onCourseUpd); } catch (e0) { /* 忽略 */ }
         return () => { try { window.removeEventListener('wb-course-table-updated', onCourseUpd); } catch (e0) { /* 忽略 */ } };
       }, []);
-      useEffect(() => {
-        if (!data.ownerMode) return undefined;
-        let alive = true;
-        (async () => {
-          try { const r = await actions.getRaw('owner/stats'); if (!alive) return; if (r && r.ok) setOwnerStats(r); else setOwnerErr((r && r.reason) || '读取失败'); }
-          catch (e) { if (alive) setOwnerErr(String((e && e.message) || e)); }
-        })();
-        return () => { alive = false; };
-      }, [data.ownerMode]);
       const homeRootRef = useRef(null);
       const [wx, setWx] = useState(null);
       const [wxErr, setWxErr] = useState('');
@@ -2599,31 +2587,9 @@ window.__ModuleLoader__.load({
           h('span', null, (tip.w.className || '') + ' 第' + tip.w.no + '题' + (tip.w.merged ? '（11–14 合并题）' : '') + (tip.w.type ? ' · ' + tip.w.type + '题' : '') + ' · ' + examShort(tip.w.examName) + '（得分率 ' + Math.round((Number(tip.w.rep.rate) || 0) * 100) + '%）')),
         h('div', { className: 'wb-weak-tip-foot' }, '点击查看该知识点错题 →')) : null;
 
-      const ownerCard = data.ownerMode ? h('div', { className: 'wb-panel', style: { marginTop: '14px', border: '1px solid #B9DEDF', background: 'linear-gradient(135deg,#f6fcfc,#ffffff)', boxShadow: '0 2px 10px rgba(18,128,138,.06)' } },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' } },
-          h('b', { style: { fontSize: '14px', color: '#0F5C65' } }, '平台运营'),
-          h('span', { style: { fontSize: '10.5px', padding: '2px 8px', borderRadius: '999px', background: '#0F5C65', color: '#fff', fontWeight: 700, letterSpacing: '.06em' } }, 'OWNER · 仅所有者可见'),
-          ownerStats && ownerStats.ownerName ? h('span', { style: { fontSize: '11.5px', color: '#6b7280' } }, ownerStats.ownerName) : null,
-          h('span', { style: { marginLeft: 'auto', fontSize: '11.5px', color: '#8f959e' } }, ownerStats ? '更新于 ' + String(ownerStats.generatedAt || '').replace('T', ' ').slice(0, 19) : (ownerErr ? '读取失败' : '正在读取…'))),
-        ownerErr && !ownerStats ? h('div', { className: 'wb-note', style: { color: '#b4232c' } }, '平台统计读取失败：' + ownerErr) : null,
-        ownerStats ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: '10px' } },
-          h('div', { style: { background: '#fff', border: '1px solid #E4EEF0', borderRadius: '11px', padding: '12px 14px' } },
-            h('div', { style: { fontSize: '11.5px', color: '#6b7280' } }, '独立安装用户（未采集）'),
-            h('div', { style: { fontSize: '19px', fontWeight: 800, color: '#0F5C65', lineHeight: 1.9 } }, '隐私优先 · 未启用'),
-            h('div', { style: { fontSize: '11px', color: '#8f959e' } }, '本版不自动上报安装行为，客户端不向任何第三方发心跳；仅 GitHub 下载数作参考')),
-          h('div', { style: { background: '#fff', border: '1px solid #E4EEF0', borderRadius: '11px', padding: '12px 14px' } },
-            h('div', { style: { fontSize: '11.5px', color: '#6b7280' } }, '安装包下载（GitHub 全部版本）'),
-            h('div', { style: { fontSize: '28px', fontWeight: 800, color: '#1F3B57', lineHeight: 1.35 } }, ownerStats.downloads && ownerStats.downloads.totalVersioned != null ? String(ownerStats.downloads.totalVersioned) : '—'),
-            h('div', { style: { fontSize: '11px', color: '#8f959e' } }, '固定别名另计 ' + String((ownerStats.downloads && ownerStats.downloads.alias) || 0) + ' 次；下载≠独立用户，含升级/重复/自动化')),
-          h('div', { style: { background: '#fff', border: '1px solid #E4EEF0', borderRadius: '11px', padding: '12px 14px' } },
-            h('div', { style: { fontSize: '11.5px', color: '#6b7280' } }, '当前版本 v' + String((ownerStats.downloads && ownerStats.downloads.currentVersion) || '?') + ' 下载'),
-            h('div', { style: { fontSize: '28px', fontWeight: 800, color: '#1F3B57', lineHeight: 1.35 } }, ownerStats.downloads && ownerStats.downloads.currentVersionDownloads != null ? String(ownerStats.downloads.currentVersionDownloads) : '—'),
-            h('div', { style: { fontSize: '11px', color: '#8f959e' } }, '版本包 + 固定别名'))) : null,
-        h('div', { className: 'wb-note', style: { marginTop: '8px', lineHeight: 1.55 } }, (ownerStats && ownerStats.note) || '此面板只在所有者本机显示；普通用户不显示，接口返回 403，无法获取。')) : null;
       return h('div', { className: 'wb-home', ref: homeRootRef },
         cityModal,
         hero,
-        ownerCard,
         twoCol,
         h('div', { className: 'wb-grid wb-homegrid wb-homegrid-2' + (settle ? ' wb-settle' : '') + (dragKey ? ' wb-dragging' : '') }, gridCards),
         drawerEl,
@@ -7286,6 +7252,36 @@ window.__ModuleLoader__.load({
           checkedAt ? h('div', { className: 'wb-note', style: { marginTop: '6px' } }, '检查时间：' + checkedAt + ' · 当前 v' + cur + ' → 最新 v' + latest) : null));
     }
 
+    /* 平台运营（仅所有者本机可见）：左侧栏小按钮打开，不在首页占用版面；普通用户无入口、不请求。 */
+    function OwnerConsole({ actions }) {
+      const [st, setSt] = useState(null);
+      const [err, setErr] = useState('');
+      const [busy, setBusy] = useState(false);
+      const load = useCallback(async () => {
+        setBusy(true);
+        try { const r = await actions.getRaw('owner/stats'); if (r && r.ok) { setSt(r); setErr(''); } else setErr((r && r.reason) || '读取失败'); }
+        catch (e) { setErr(String((e && e.message) || e)); }
+        finally { setBusy(false); }
+      }, []);
+      useEffect(() => { load(); }, [load]);
+      const tile = (label, value, sub) => h('div', { style: { background: '#fff', border: '1px solid #e4eef0', borderRadius: '10px', padding: '10px 12px' } },
+        h('div', { style: { fontSize: '11.5px', color: '#6b7280' } }, label),
+        h('div', { style: { fontSize: '26px', fontWeight: 800, color: '#0F5C65', lineHeight: 1.35 } }, value),
+        h('div', { style: { fontSize: '10.5px', color: '#8f959e', lineHeight: 1.5 } }, sub));
+      const dl = (st && st.downloads) || {};
+      return h('div', { style: { fontSize: '13px', color: '#2c3440', lineHeight: 1.7 } },
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: '8px' } },
+          tile('使用用户（匿名计数）', st && st.installs != null ? String(st.installs) : '—', '每个安装计 1 次；仅所有者可见'),
+          tile('安装包下载', dl.totalVersioned != null ? String(dl.totalVersioned) : '—', 'GitHub 全部版本；下载≠用户'),
+          tile('当前版本 v' + String(dl.currentVersion || '?') + ' 下载', dl.currentVersionDownloads != null ? String(dl.currentVersionDownloads) : '—', '版本包 + 固定别名')),
+        err ? h('div', { style: { color: '#b4232c', fontSize: '12px', marginTop: '8px' } }, '读取失败：' + err) : null,
+        st && st.updatedAt ? h('div', { style: { fontSize: '11px', color: '#8f959e', marginTop: '8px' } }, '更新时间：' + String(st.updatedAt).replace('T', ' ').slice(0, 19)) : null,
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', marginTop: '10px' } },
+          h('button', { type: 'button', className: 'wb-mini', disabled: busy, onClick: load }, busy ? '刷新中…' : '刷新'),
+          h('span', { style: { fontSize: '11px', color: '#8f959e' } }, '此入口仅所有者本机显示')),
+      );
+    }
+
     function PanelApp() {
       const [data, setData] = useState(null);
       const [view, setViewRaw] = useState({ name: 'home' });
@@ -7311,6 +7307,7 @@ window.__ModuleLoader__.load({
       const [profileOpen, setProfileOpen] = useState(false);
       const [remindOpen, setRemindOpen] = useState(false);
       const [aboutOpen, setAboutOpen] = useState(false);
+      const [ownerOpen, setOwnerOpen] = useState(false);
       const [searchOpen, setSearchOpen] = useState(false);
       const [pageSeq, setPageSeq] = useState(0);
       const [alive, setAlive] = useState({});
@@ -7711,7 +7708,7 @@ window.__ModuleLoader__.load({
         seat: ['#7C4DE0', '#F1EBFE'], bank: ['#D2632C', '#FBEEE6'], compare: ['#26874E', '#E8F6EE'],
         student: ['#0D7D74', '#E4F5F1'],
         analysis: ['#C2410C', '#FDEDE4'], lesson: ['#8B5CF6', '#F4EFFE'], shuoti: ['#0F7A80', '#E7F4F3'], files: ['#5B6472', '#EEF1F5'],
-        remind: ['#B58900', '#FBF3DA'], profile: ['#5B6472', '#EEF1F5'], about: ['#8F959E', '#F2F4F7'],
+        remind: ['#B58900', '#FBF3DA'], profile: ['#5B6472', '#EEF1F5'], about: ['#8F959E', '#F2F4F7'], owner: ['#B45309', '#FEF3C7'],
       };
       const bankCountNow = data ? (data.errorBank || []).length : 0;
       const newBank = bankCountNow > bankSeen;
@@ -7741,6 +7738,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'nav-group-title' }, '设置'),
           navItem('remind', '提醒设置', '⏰', () => setRemindOpen(true)),
           navItem('profile', '个人资料', '⚙️', () => setProfileOpen(true)),
+          data && data.ownerMode ? navItem('owner', '运营', '📈', () => setOwnerOpen(true)) : null,
           navItem('about', '关于', '💡', () => setAboutOpen(true))),
         h('div', { className: 'nav-foot' },
           h('button', { type: 'button', className: 'wb-anim-toggle' + (animOn ? ' on' : ''), title: animOn ? '关闭界面动效' : '开启动效', onClick: toggleAnim },
@@ -7765,6 +7763,7 @@ window.__ModuleLoader__.load({
         profileOpen ? h(ProfileEditor, { data, actions, onClose: () => setProfileOpen(false) }) : null,
         remindOpen ? h(ReminderDialog, { data, actions, onClose: () => setRemindOpen(false) }) : null,
         searchOpen ? h(SearchPanel, { data, actions, onClose: () => setSearchOpen(false) }) : null,
+        ownerOpen ? h(Modal, { title: '平台运营（仅所有者）', onClose: () => setOwnerOpen(false), width: '470px' }, h(OwnerConsole, { actions })) : null,
         aboutOpen ? h(Modal, { title: '关于HDS教师工作台', onClose: () => setAboutOpen(false) },
           h('div', { className: 'wb-note', style: { lineHeight: 1.9, fontSize: '13px' } },
             '前台版本：v' + ((data && data.version) || '?') + '　后台版本：' + ((data && data.hostVersion) || '?') + ((data && data.build) ? '（' + data.build + '）' : '（旧版）'),
