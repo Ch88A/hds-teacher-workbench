@@ -536,6 +536,7 @@ practice/specs.json               # 每人卷面内容（用于 Excel 内嵌阅�
 | `calibrate.py` | 数据校准：满分/总分/越界/重名/题号覆盖 | `--scores --paper --out --json` |
 | `diagnose.py` | 诊断 + 趋势 | `--scores --paper --history --topn` |
 | `build_report.py` | Word + Excel（一个工作簿装全部） | `--diag --out-docx --out-xlsx --practice-manifest --class-paper --commentary` |
+| `english_expert.py` | 英语专项：8 个题型板块得分、高频考点、四周提分行动、分层与逐生下一步；有原卷 PDF 时补高频词/书面表达题面。build_report 自动读取同目录 english_expert.json，英语报告追加专家页与 6 张英语表 | `--diag --scores --out [--paper PDF] [--answer PDF]` |
 | `build_practice.py` | 练习卷 docx（班级共用） | `--spec --check --print-spec` |
 | `build_student_practice.py` | 每人一份个人练习（写名字、按分段选题） | `--diag --banks --out-dir --manifest --specs-out` |
 | `record_errors.py` | 留存失分≥30% 的错题档案 | `--diag --out --threshold` |

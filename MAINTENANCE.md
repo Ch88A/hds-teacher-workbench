@@ -499,3 +499,28 @@
 - v2.5.3 强制规范班名后，`wb_save_class`/`wb_exam_save`/`wb_bank_save`/`wb_save_timetable`/`wb_add_lesson` 等工具若仍收到「九(7)班」旧写法会找不到规范班 `九（7）班`。新增 `wbFindClassByName`（精确名→规范名→sameClass→包含匹配），以上工具全部改用；`wb_save_class` 也强制规范班名并拒绝不合格式名称。
 - 旧写法仍能调用工具操作正确班级；新测试 `naming-grade-ppt.mjs` 增加工具兼容断言，全部通过；ESLint 通过。
 - 版本 2.5.4。
+
+
+## 四十二、2026-12-24 v2.6.0 新用户英语分析失败修复 + 英语专家级产物
+
+### 根因（新用户英语成绩分析：重复要原卷、分析没有结果/无产物）
+- runRebuildInner 的 paperFiles = isMathSubject ? ... : [] 之后还有 if (!paperFiles.length) for (allP) if (pdf|docx) paperFiles.push(x)：英语用户已经把原卷/答案 PDF 喂进来时，反而被重新当作数学原卷，进入 ensureRapidOcrLibs → pdf_split/pdf_ocr_split → build_error_bank → variants → build_student_practice 数学流水线。
+- 英语没有原题卡/数学变式，weakOk 不成立，而 practiceOptional = !paperFiles.length 因为 paperFiles 非空变成 false；allOk = okRep && (weakOk || practiceOptional) 失败 → 分析记录 failed；即使报告已写出也被判失败。
+- normalize() 丢掉了 analysisRunning.subject 与 lastAnalysisError：英语后台任务运行时 /analysis/latest?subject=英语 识别不到 running；随即 fallback 目录扫描不按学科，把该班旧的数学分析当英语结果返回；客户端等 8 轮后显示“分析没有产生结果（可能被中断或出错）”，真实错误永远看不到。
+- 主拖拽区 upload() 把所有文件都用 kind:'report' 上传，advanceMat 又只看 files[].kind === 'paper'/'answer'，所以即使用户已传原卷/答案，仍会弹“有没有原卷/答案”两次框；非数学还无条件问这两个可选项。
+- 首次安装时 runRebuildInner 等全部依赖（含 PyMuPDF/rapidocr 重包）装完才开始，安装慢时英语报告被拖住，页面只看到 PyMuPDF 安装横幅和失败。
+
+### 修复
+- 数学原卷/裁题/错题库/变式/补弱练习严格只在 isMathSubject 内运行；非数学 paperFiles 永远为空，不再因附带 PDF 触发数学流水线。
+- normalize 保留 analysisRunning.subject 与 lastAnalysisError（含 subject/steps）；/analysis/latest 的目录兜底按 analysis-meta.json / scores.json 学科过滤；本次错误时间晚于旧分析时优先返回真实错误；rebuild-run 错误记录带 subject。
+- 上传自动分类：服务端与前端 guessUploadKind 识别原卷/答案 PDF（xlsx/zip 永远 report；zip 解出的 PDF 也分类）；主拖拽区已传的原卷/答案直接进入 files；英语等非数学点「开始分析」直接开跑，不再问可选的“有没有原卷/答案”；成功后清空附加材料。
+- 运行效率：新增 wbEnsureCoreAnalysisReady，只等 Word/Excel/图片核心库（docx/openpyxl/PIL/lxml）；OCR/PDF 重包后台继续装；仅数学在裁题前等全量 runtime。bootstrap 每装好一个包就从 missing 移除；wbEnsureRuntimeReady 对同进程已结束的失败不再无限重试。
+- 英语专家分析（新增 english_expert.py）：按 120 分常见结构识别 8 个板块（听力理解 1–15、听力填空 16–20、单项选择 21–35、完形填空 36–55、阅读理解 56–72、任务型阅读 73–75、词汇运用 76–80、书面表达 81），计算每板块班均/得分率/零分/失分/优先级/重点题；为失分最重板块生成高频考点 + 本班证据 + 专项训练；4 周提分行动；按高优/优秀/及格/待提升分层；逐生薄弱板块与下一步；有原卷 PDF 文本时补试卷高频复现词与书面表达题面。
+- 英语题号→板块映射另写 english_topics.json，重跑 diagnose 后学生薄弱知识点/失分题从“第N题”变为“听力填空/书面表达”等英语板块；build_report.py 在英语报告追加「八、英语学科专家提分建议」（板块表、高频考点表、四周行动、分层名单、复现词），Excel 追加 6 张英语专项表；数学报告不变。
+
+### 验证
+- 新增 test/english-flow-fixes.mjs ALL PASS：主拖拽区 PDF 自动归 paper/answer、xlsx 不误判、前端分类/非数学免问/成功后清空、英语查询不被旧数学冒充、真实失败原因可见、analysisRunning.subject 持久化。
+- test/multi-subject-e2e.mjs 已扩展为附带原卷+答案 PDF 的真实英语成绩包：之前会进数学流水线失败；修复后英语 8 板块、18 条高频考点、45 人分层/下一步、4 周行动全部生成，步骤 reports:done,scores:done,diagnose:done,english:done,practice:skip,report:done,variants:skip,sync:done 无失败，报告有效。
+- 英语报告渲染检查：Word 13 页，末尾专家页板块表/高频考点表/四周行动/分层建议均未溢出版面；Excel 表含 诊断总表、学情变化说明、小题得分矩阵、知识点得分率、班级统计、英语板块得分、英语高频考点、英语分层提升、英语学生提升、英语四周行动。
+- 全回归：english-flow-fixes、multi-subject-e2e、naming-grade-ppt、bootstrap-and-headless、flow-fixes、student-info、sheet-repair-and-bank-delete、retest-background、multi-subject、timetable 全部通过；ESLint 0、Python compile 0。
+- 版本 2.6.0；技能版本 0.29.0。

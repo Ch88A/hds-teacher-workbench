@@ -4711,6 +4711,15 @@ window.__ModuleLoader__.load({
         return () => { alive = false; clearInterval(t2); };
       }, [busy]);
 
+      function guessUploadKind(nm) {
+        const s = String(nm || '');
+        if (!/\.(pdf|docx?)$/i.test(s)) return 'report';
+        if (/答题卡|answer[-_ ]?sheet|sheet[-_ ]/i.test(s)) return 'sheet';
+        if (/答案|answer|参考答案|解析/i.test(s)) return 'answer';
+        if (/原卷|试卷|试题|题卷|paper|exam[-_ ]?paper/i.test(s)) return 'paper';
+        return 'report';
+      }
+
       async function upload(list) {
         const arr = Array.from(list || []);
         if (!arr.length) return;
@@ -4724,10 +4733,12 @@ window.__ModuleLoader__.load({
             const bytes = new Uint8Array(buf);
             let bin = '';
             for (let k = 0; k < bytes.length; k += 4096) bin += String.fromCharCode.apply(null, bytes.subarray(k, k + 4096));
-            const up = await actions.postRaw('upload', { kind: 'report', name: f.name, data: btoa(bin) });
+            const kGuess = guessUploadKind(f.name);
+            const up = await actions.postRaw('upload', { kind: kGuess, name: f.name, data: btoa(bin) });
             if (!up || !up.ok) throw new Error((up && up.reason) || '上传失败');
             const paths = (up.files && up.files.length) ? up.files : [up.path];
-            for (const p0 of paths) got.push({ path: p0, name: String(p0).split(/[\\/]/).pop() });
+            const kUse = (up && up.kind) || kGuess;
+            for (const p0 of paths) { const bn0 = String(p0).split(/[\\/]/).pop(); const kEach = (up && up.kind && up.kind !== 'report') ? up.kind : guessUploadKind(bn0 || f.name); got.push({ path: p0, name: bn0, kind: kEach }); }
           } catch (e) { actions.toast('上传失败：' + String((e && e.message) || e), true); }
         }
         setUpBusy(false);
@@ -4765,6 +4776,8 @@ window.__ModuleLoader__.load({
         /* 开始 → 先问三个材料，走完后自动开跑，不需要再点一次 */
         const hasSheet = sheetFetched || files.some((x) => /小题得分/.test(String(x.name || '')));
         if (!hasSheet) { setSheetAsk(true); setSheetMsg(''); return; }
+        /* 数学需要原卷裁题，缺料时再问；英语等其他学科原卷/答案是可选的，已上传的会自动带上，不重复弹框。 */
+        if (subjectPick !== '数学') { setMatStep(0); setMatStage('ask'); runNow(); return; }
         advanceMat(0);
       }
 
@@ -4820,7 +4833,7 @@ window.__ModuleLoader__.load({
         else m0 = '分析失败：' + ((r && r.reason) || '未知原因');
         setMsg(m0);
         wbaSave({ classId: cidOut, busy: false, startedAt: 0, steps: r.steps || [], result: r, msg: m0 });
-        if (r.ok) setFiles([]);
+        if (r.ok) { setFiles([]); setExtras([]); setMatList([]); }
         try { actions.reload(); } catch (e) { /* 忽略 */ }
       }
 
@@ -4939,7 +4952,7 @@ window.__ModuleLoader__.load({
           },
             h('input', { type: 'file', multiple: true, style: { display: 'none' }, onChange: (e) => { upload(e.target.files); e.target.value = ''; } }),
             h('div', { style: { fontSize: '14px', fontWeight: 600 } }, '把七天网络的「原始分报告」压缩包拖进来，或点这块区域选择'),
-            h('div', { style: { fontSize: '12px', color: '#8f959e', marginTop: '4px' } }, '按所选学科（' + subjectPick + '）读报表 → 逐人逐题诊断 → Word + Excel；数学另含错题库与变式，其他学科以成绩统计和逐题诊断为准确认。'),
+            h('div', { style: { fontSize: '12px', color: '#8f959e', marginTop: '4px' } }, '按所选学科（' + subjectPick + '）读报表 → 逐人逐题诊断 → Word + Excel；' + (subjectPick === '数学' ? '数学另含错题库、变式与补弱练习。' : subjectPick === '英语' ? '英语另含题型板块得分、高频考点、四周提分行动与分层建议。' : '其他学科以成绩统计与逐题诊断为主。')),
           ),
           msg ? h('div', { style: { marginTop: '8px', fontSize: '12.5px', color: (result && result.ok === false) ? (result.reportOk ? '#b45309' : '#b4232c') : '#12808A' } }, msg) : null,
           qtMsg ? h('div', { style: { marginTop: '6px', fontSize: '12px', color: '#4a5058' } }, qtMsg) : null,

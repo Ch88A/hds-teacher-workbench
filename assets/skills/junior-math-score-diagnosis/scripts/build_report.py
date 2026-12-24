@@ -315,7 +315,115 @@ def save_with_fallback(save_fn, path):
         raise
 
 
-def build_docx(d, manifest, commentary, out, class_paper=None):
+def add_english_expert_docx(doc, expert):
+    """英语学科专家页：板块得分 → 高频考点 → 四周行动 → 分层提升（只对英语专家 JSON 生效，数学等原有报告不变）。"""
+    if not expert:
+        return
+    ex = expert.get('exam') or {}
+    h1(doc, "八、英语学科专家提分建议")
+    for line in (expert.get('overview') or []):
+        para(doc, "· " + str(line), BODY, 9.4, False, DARK, after=3)
+    para(doc, "（一）题型板块得分与失分", HEAD, 10.5, True, DARK, before=8, after=3)
+    secs = expert.get('sections') or []
+    heads = ["板块", "题号", "满分", "班均", "得分率", "零分人数", "合计失分", "诊断与优先级"]
+    gen = make_table(doc, heads, [2.8, 2.2, 1.3, 1.4, 1.7, 1.8, 1.8, 9.0], len(secs))
+    for s in secs:
+        row = next(gen)
+        cell_text(row[0], s.get('label') or '', bold=True)
+        cell_text(row[1], str(s.get('range') or ''), align="center")
+        cell_text(row[2], f"{s.get('full'):g}", align="center")
+        cell_text(row[3], f"{s.get('avg'):g}", align="center")
+        rate = s.get('rate')
+        cell_text(row[4], f"{rate}%" if rate is not None else '—', bold=True, align="center",
+                  color=RGBColor(0x9C, 0x00, 0x06) if rate is not None and rate < 60 else (RGBColor(0x7F, 0x60, 0x00) if rate is not None and rate < 78 else RGBColor(0x1E, 0x6B, 0x33)))
+        cell_text(row[5], str(s.get('zero', 0)), align="center")
+        cell_text(row[6], f"{s.get('lost', 0):g}", align="center")
+        cell_text(row[7], f"{s.get('status') or ''}｜{s.get('priority') or ''}优先级：" + '、'.join(x.get('no', '') for x in (s.get('weak_items') or [])[:3]))
+    para(doc, "说明：失分合计 =（板块满分 − 班均分）× 参考人数；优先级综合得分率与失分总量；「重点题」为得分率低于 82% 的题号。", BODY, 8.2, False, GRAY, before=4, after=2)
+    para(doc, "（二）高频考点 × 本班证据 × 专项训练", HEAD, 10.5, True, DARK, before=8, after=3)
+    hf = expert.get('high_freq_points') or []
+    gen = make_table(doc, ["板块", "高频考点", "本班证据", "专项训练"], [2.6, 8.0, 5.6, 9.6], len(hf))
+    for x in hf:
+        row = next(gen)
+        cell_text(row[0], x.get('section') or '', bold=True)
+        cell_text(row[1], x.get('point') or '')
+        cell_text(row[2], x.get('evidence') or '', color=GRAY)
+        cell_text(row[3], x.get('train') or '')
+    para(doc, "（三）四周提分行动（按本班最失分板块先讲）", HEAD, 10.5, True, DARK, before=8, after=3)
+    gen = make_table(doc, ["周次", "主攻", "课堂 / 作业动作", "可检测目标"], [2.0, 4.6, 13.0, 6.2], len(expert.get('teaching_plan') or []))
+    for x in (expert.get('teaching_plan') or []):
+        row = next(gen)
+        cell_text(row[0], x.get('week') or '', bold=True)
+        cell_text(row[1], x.get('focus') or '', bold=True)
+        cell_text(row[2], x.get('actions') or '')
+        cell_text(row[3], x.get('check') or '', color=RGBColor(0x1E, 0x6B, 0x33))
+    para(doc, "（四）分层提升建议", HEAD, 10.5, True, DARK, before=8, after=3)
+    tiers = expert.get('tiers') or []
+    gen = make_table(doc, ["层次", "人数", "学生名单", "提分重点与行动"], [2.0, 1.2, 11.0, 11.6], len(tiers))
+    for x in tiers:
+        row = next(gen)
+        cell_text(row[0], x.get('tier') or '', bold=True)
+        cell_text(row[1], str(x.get('count', 0)), align="center")
+        nm = x.get('names') or []
+        cell_text(row[2], '、'.join(nm[:30]) + (' 等' if len(nm) > 30 else ''), size=8.2)
+        cell_text(row[3], (x.get('focus') or '') + '：' + (x.get('action') or ''), size=8.2)
+    vc = expert.get('vocab_high_freq') or []
+    if vc:
+        para(doc, "（五）原卷高频复现词（可用于课前 5 分钟听写/词形转换）", HEAD, 10.5, True, DARK, before=8, after=3)
+        para(doc, '；'.join(f"{x.get('word')}（{x.get('count')}次）" for x in vc), BODY, 9.4, False, DARK, after=3)
+    wp = expert.get('writing_prompt') or ''
+    if wp:
+        para(doc, "书面表达原题（审题用）：" + wp, BODY, 8.8, False, GRAY, before=4, after=2)
+
+
+def add_english_expert_xlsx(wb, expert, head_fill, head_font, border, wrap, full=120):
+    if not expert:
+        return
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    def sheet(title, headers, rows, widths):
+        ws = wb.create_sheet(title)
+        ws.append(headers)
+        for i in range(1, len(headers) + 1):
+            c = ws.cell(row=1, column=i)
+            c.fill, c.font, c.border = head_fill, head_font, border
+            c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+        for r in rows:
+            ws.append(r)
+            for i in range(1, len(headers) + 1):
+                ws.cell(row=ws.max_row, column=i).border = border
+                ws.cell(row=ws.max_row, column=i).alignment = wrap
+        for i, w in enumerate(widths, 1):
+            ws.column_dimensions[get_column_letter(i)].width = w
+        ws.freeze_panes = 'A2'
+        return ws
+    rows = []
+    for s in (expert.get('sections') or []):
+        rows.append([s.get('label'), s.get('range'), s.get('full'), s.get('avg'), s.get('rate'), s.get('zero'), s.get('lost'), s.get('priority'), s.get('status'), s.get('train'), '、'.join(x.get('no', '') for x in (s.get('weak_items') or []))])
+    sheet('英语板块得分', ['板块', '题号', '满分', '班均', '得分率%', '零分人数', '合计失分', '优先级', '诊断', '专项训练', '重点题号'], rows, [14, 12, 8, 8, 10, 10, 10, 8, 14, 56, 28])
+    rows = []
+    for x in (expert.get('high_freq_points') or []):
+        rows.append([x.get('section'), x.get('point'), x.get('evidence'), x.get('train')])
+    sheet('英语高频考点', ['板块', '高频考点', '本班证据', '专项训练'], rows, [14, 40, 40, 56])
+    rows = []
+    for x in (expert.get('tiers') or []):
+        rows.append([x.get('tier'), x.get('count'), '、'.join(x.get('names') or []), x.get('focus'), x.get('action')])
+    sheet('英语分层提升', ['层次', '人数', '学生名单', '提分重点', '行动'], rows, [12, 8, 64, 28, 56])
+    rows = []
+    for x in (expert.get('student_actions') or []):
+        wsx = '；'.join(f"{w.get('section')} {w.get('rate')}%" for w in (x.get('weak_sections') or []))
+        rows.append([x.get('name'), x.get('total'), wsx, '、'.join(x.get('weak_topics') or []), x.get('next_step')])
+    sheet('英语学生提升', ['姓名', '总分', '薄弱板块（得分率）', '主要失分题', '下一步'], rows, [12, 8, 42, 28, 56])
+    rows = []
+    for x in (expert.get('teaching_plan') or []):
+        rows.append([x.get('week'), x.get('focus'), x.get('actions'), x.get('check')])
+    sheet('英语四周行动', ['周次', '主攻', '课堂/作业动作', '可检测目标'], rows, [12, 28, 68, 44])
+    if expert.get('vocab_high_freq'):
+        sheet('英语高频词', ['单词', '原卷出现次数'], [[x.get('word'), x.get('count')] for x in expert.get('vocab_high_freq')], [16, 16])
+
+
+def build_docx(d, manifest, commentary, out, class_paper=None, english_expert=None):
     set_link_base(out)
     doc = Document()
     st = doc.styles["Normal"]
@@ -583,6 +691,9 @@ def build_docx(d, manifest, commentary, out, class_paper=None):
             for sug in (s.get("suggestions") or [])[:3]:
                 para(doc, "→ " + sug, BODY, 9, after=2)
 
+    # 英语学科专家建议（仅英语；数学等原有报告不出现本段）
+    add_english_expert_docx(doc, english_expert)
+
     # 说明
     h1(doc, "说明")
     para(doc, "1. 颜色只表示总分所处区间（≥130 红、120–129 黄、110–119 蓝、90–109 灰、<90 粉），不代表好坏评价。",
@@ -843,7 +954,7 @@ def parse_school_rank(path, subject="数学"):
 
 
 def build_xlsx(d, manifest, out, class_paper=None, student_specs=None,
-                answer_dir=None, answer_pdf=None, school_rank=None, prev_total=None, prev_rank=None):
+                answer_dir=None, answer_pdf=None, school_rank=None, prev_total=None, prev_rank=None, english_expert=None):
     set_link_base(out)
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -1387,6 +1498,9 @@ def build_xlsx(d, manifest, out, class_paper=None, student_specs=None,
             for i in range(1, 5 + len(names)):
                 ws5.cell(row=row, column=i).border = border
 
+    # 英语学科专家分析（板块/高频考点/分层/四周行动）
+    add_english_expert_xlsx(wb, english_expert, head_fill, head_font, border, wrap, full)
+
     # （按要求不再生成「练习清单」表；每人补弱练习统一在 班级学情 → 个人练习 中查看）
 
     answer_tmp = None
@@ -1425,6 +1539,7 @@ def main(argv=None):
     ap.add_argument("--school-rank", help="综合成绩表（取本学科单科校内排名）")
     ap.add_argument("--answer-pdf", help="整卷答题卡 PDF（放个下载链接）")
     ap.add_argument("--commentary", help="教师观察稿（纯文本，## 小标题）")
+    ap.add_argument("--english-expert", help="英语学科专家分析 JSON（默认自动读取 diag 同目录 english_expert.json）")
     ap.add_argument("--only", choices=["docx", "xlsx"])
     a = ap.parse_args(argv)
 
@@ -1434,6 +1549,15 @@ def main(argv=None):
     if a.practice_manifest and os.path.exists(a.practice_manifest):
         with open(a.practice_manifest, "r", encoding="utf-8-sig") as f:
             manifest = json.load(f)
+    english_expert = None
+    _exp_path = a.english_expert or os.path.join(os.path.dirname(os.path.abspath(a.diag)), "english_expert.json")
+    try:
+        _subj0 = str((d.get("exam") or {}).get("subject") or "数学").strip() or "数学"
+        if _subj0 == "英语" and _exp_path and os.path.exists(_exp_path):
+            with open(_exp_path, "r", encoding="utf-8-sig") as _ef:
+                english_expert = json.load(_ef)
+    except Exception:
+        english_expert = None
     commentary = ""
     if a.commentary and os.path.exists(a.commentary):
         with open(a.commentary, "r", encoding="utf-8-sig") as f:
@@ -1446,7 +1570,7 @@ def main(argv=None):
     made = []
     _subject = str((d.get("exam") or {}).get("subject") or "数学").strip() or "数学"
     if a.only in (None, "docx") and a.out_docx:
-        made.append(build_docx(d, manifest, commentary, a.out_docx, a.class_paper))
+        made.append(build_docx(d, manifest, commentary, a.out_docx, a.class_paper, english_expert))
     if a.only in (None, "xlsx") and a.out_xlsx:
         _sr = parse_school_rank(a.school_rank, _subject) if a.school_rank and os.path.exists(a.school_rank) else {}
         _pt, _pr = {}, {}
@@ -1458,7 +1582,7 @@ def main(argv=None):
         if a.prev_school_rank and os.path.exists(a.prev_school_rank):
             _pr = parse_school_rank(a.prev_school_rank, _subject)
         made.append(build_xlsx(d, manifest, a.out_xlsx, a.class_paper, student_specs,
-                              a.answer_dir, a.answer_pdf, _sr, _pt, _pr))
+                              a.answer_dir, a.answer_pdf, _sr, _pt, _pr, english_expert))
     for m in made:
         print(f"✅ {m}（{os.path.getsize(m) // 1024} KB）")
     if not made:

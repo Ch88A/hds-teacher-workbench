@@ -175,6 +175,18 @@ function wbFindClassByName(classes, want) {
   return c || null;
 }
 
+/** 上传材料自动分类：只对 PDF/Word 附件判断原卷/答案，成绩包 xlsx/zip 永远是 report；避免数学/英语用户已传原卷仍被追问。 */
+function wbGuessUploadKind(name, requested) {
+  const rq = String(requested || '').trim();
+  if (rq === 'paper' || rq === 'answer' || rq === 'sheet') return rq;
+  const s = String(name || '');
+  if (!/\.(pdf|docx?)$/i.test(s)) return 'report';
+  if (/答题卡|answer[-_ ]?sheet|sheet[-_ ]/i.test(s)) return 'sheet';
+  if (/答案|answer|参考答案|解析/i.test(s)) return 'answer';
+  if (/原卷|试卷|试题|题卷|paper|exam[-_ ]?paper/i.test(s)) return 'paper';
+  return 'report';
+}
+
 /* ================= 多学科支持 ================= */
 const WB_COMMON_SUBJECTS = ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理', '道德与法治', '科学', '信息技术', '体育', '音乐', '美术', '心理'];
 const WB_SUBJECT_ALIASES = { '道法': '道德与法治', '思想品德': '道德与法治', '思想政治': '政治', '思政': '政治', '外语': '英语', '英文': '英语', '生物与地理': '生物', '信息': '信息技术', '信息技术教育': '信息技术', '劳作': '劳动', '通用技术': '通用技术' };
@@ -1741,7 +1753,12 @@ function normalize(raw) {
   }
   if (raw.analysisRunning && typeof raw.analysisRunning === 'object') {
     const r0 = raw.analysisRunning;
-    d.analysisRunning = { classId: String(r0.classId || ''), className: String(r0.className || ''), examName: String(r0.examName || ''), startedAt: Number(r0.startedAt) || 0, dirName: String(r0.dirName || ''), status: String(r0.status || 'running'), steps: Array.isArray(r0.steps) ? r0.steps.map((x) => ({ key: String(x.key || ''), label: String(x.label || ''), status: String(x.status || 'wait'), detail: String(x.detail || '').slice(0, 200), at: x.at || '' })) : [] };
+    d.analysisRunning = { classId: String(r0.classId || ''), className: String(r0.className || ''), examName: String(r0.examName || ''), subject: wbNormSubject(r0.subject || '数学', '数学'), startedAt: Number(r0.startedAt) || 0, dirName: String(r0.dirName || ''), status: String(r0.status || 'running'), steps: Array.isArray(r0.steps) ? r0.steps.map((x) => ({ key: String(x.key || ''), label: String(x.label || ''), status: String(x.status || 'wait'), detail: String(x.detail || '').slice(0, 200), at: x.at || '' })) : [] };
+  }
+  /* 分析失败的真实原因必须能落盘并被前端读到（旧版 normalize 把它丢了，页面只能显示含糊的“没有产生结果”）。 */
+  if (raw.lastAnalysisError && typeof raw.lastAnalysisError === 'object') {
+    const le0 = raw.lastAnalysisError;
+    d.lastAnalysisError = { at: Number(le0.at) || 0, classId: String(le0.classId || ''), className: String(le0.className || ''), subject: wbNormSubject(le0.subject || '数学', '数学'), reason: String(le0.reason || '').slice(0, 400), steps: Array.isArray(le0.steps) ? le0.steps.slice(0, 60).map((x) => ({ key: String(x.key || ''), label: String(x.label || ''), status: String(x.status || 'wait'), detail: String(x.detail || '').slice(0, 300), at: x.at || '' })) : [] };
   }
   if (raw.analysisJob && typeof raw.analysisJob === 'object') {
     const j = raw.analysisJob;
@@ -2701,6 +2718,7 @@ async function wbRunBootstrapInner(rootDir) {
     if (!probe.ok) { WB_RUNTIME.missing = modules.slice(); WB_RUNTIME.error = '无法启动 Python 依赖探测：' + String(probe.out || '找不到可用 Python').slice(0, 240); WB_RUNTIME.state = 'error'; WB_RUNTIME.phase = '依赖检查失败'; WB_RUNTIME.message = '运行环境检查失败（不影响浏览已生成内容；下次启动会自动重试）'; WB_RUNTIME.finishedAt = nowIso(); wbRuntimeSave(rootDir); return WB_RUNTIME; }
     WB_RUNTIME.python = probe.python || '';
     WB_RUNTIME.missing = probe.missing.slice();
+    WB_RUNTIME.probed = true;
     let missing = probe.missing.slice();
     if (missing.length) {
       const target = join(rootDir, 'pylibs');
@@ -2710,7 +2728,7 @@ async function wbRunBootstrapInner(rootDir) {
         const pkg = WB_RUNTIME_PACKAGES.find((p) => p.module === mod); if (!pkg) continue;
         WB_RUNTIME.phase = '安装 ' + pkg.spec; WB_RUNTIME.message = '首次安装：正在后台下载并安装 ' + pkg.spec + '（不弹窗，不新开会话）…'; wbRuntimeSave(rootDir);
         const ir = await wbRuntimePipInstall(rootDir, pkg.spec, target);
-        if (ir.ok) WB_RUNTIME.installed.push(pkg.spec);
+        if (ir.ok) { WB_RUNTIME.installed.push(pkg.spec); try { const ix = (WB_RUNTIME.missing || []).indexOf(mod); if (ix >= 0) WB_RUNTIME.missing.splice(ix, 1); } catch { /* 忽略 */ } }
         else WB_RUNTIME.error = (WB_RUNTIME.error ? WB_RUNTIME.error + '；' : '') + pkg.spec + ' 安装失败：' + String(ir.out || '').slice(-220);
         wbRuntimeSave(rootDir);
       }
@@ -2754,9 +2772,23 @@ function wbStartBootstrap(rootDir) {
   return WB_RUNTIME.promise;
 }
 async function wbEnsureRuntimeReady(rootDir) {
-  if (WB_RUNTIME.state === 'ready' && !WB_RUNTIME.promise) return WB_RUNTIME;
   if (WB_RUNTIME.promise) return WB_RUNTIME.promise;
+  /* 同一进程已经尝试过（成功或失败）都不反复重装；失败后重启 DSH 会重新 bootstrap。 */
+  if (WB_RUNTIME.state === 'ready' || WB_RUNTIME.finishedAt) return WB_RUNTIME;
   return wbStartBootstrap(rootDir);
+}
+/* 分析只需核心报告库（Word/Excel/答题卡图片）时不必等 OCR/PDF 两个重包；后台仍继续装，分析可先出结果。 */
+async function wbEnsureCoreAnalysisReady(rootDir) {
+  const core = ['docx', 'openpyxl', 'PIL', 'lxml'];
+  let p = wbEnsureRuntimeReady(rootDir);
+  try { p = await Promise.race([p, new Promise((r) => setTimeout(() => r(null), 50))]); } catch { /* 忽略 */ }
+  while (WB_RUNTIME.promise && !WB_RUNTIME.finishedAt) {
+    const rem = Array.isArray(WB_RUNTIME.missing) ? WB_RUNTIME.missing : [];
+    if (WB_RUNTIME.state === 'ready' || WB_RUNTIME.state === 'error') break;
+    if (WB_RUNTIME.probed && !rem.some((m) => core.includes(m))) return WB_RUNTIME;
+    await Promise.race([WB_RUNTIME.promise.catch(() => {}), new Promise((r) => setTimeout(r, 250))]);
+  }
+  return WB_RUNTIME;
 }
 
 function runPy(args, cwd, env) {
@@ -4362,16 +4394,36 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           try {
             const abase = join(root(), 'teaching', 'my-workbench', 'analysis');
             const want = String(cls.name || '').replace(/\s+/g, '');
-            const hit = readdirSync(abase).filter((n0) => n0.replace(/\s+/g, '').indexOf(want) >= 0).sort().pop();
-            if (hit) {
+            const cands = readdirSync(abase).filter((n0) => n0.replace(/\s+/g, '').indexOf(want) >= 0).sort().reverse();
+            for (const hit of cands) {
+              const dd0 = join(abase, hit);
+              /* 目录名看不出学科；必须按本目录的 analysis-meta / scores 学科匹配，绝不能用数学旧目录冒充英语结果。 */
+              if (subjectQ) {
+                let sj0 = '';
+                try { sj0 = String((JSON.parse(readFileSync(join(dd0, 'analysis-meta.json'), 'utf8')) || {}).subject || ''); } catch { /* 忽略 */ }
+                if (!sj0) { try { sj0 = String(((JSON.parse(readFileSync(join(dd0, 'scores.json'), 'utf8')) || {}).exam || {}).subject || ''); } catch { /* 忽略 */ } }
+                if (wbNormSubject(sj0 || '数学', '数学') !== subjectQ) continue;
+              }
               const mm = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(hit);
-              rec = { id: 'dir:' + hit, classId: cls.id, className: cls.name, examName: '', dir: join(abase, hit), status: 'done', steps: [], createdAt: mm ? (mm[1] + '-' + mm[2] + '-' + mm[3] + 'T' + mm[4] + ':' + mm[5] + ':00') : new Date().toISOString() };
+              rec = { id: 'dir:' + hit, classId: cls.id, className: cls.name, examName: '', dir: dd0, status: 'done', steps: [], subject: subjectQ || '数学', createdAt: mm ? (mm[1] + '-' + mm[2] + '-' + mm[3] + 'T' + mm[4] + ':' + mm[5] + ':00') : new Date().toISOString() };
+              break;
             }
           } catch { /* 忽略 */ }
         }
+        const le0 = data.lastAnalysisError;
+        let errRecent = null;
+        if (le0 && (Date.now() - Number(le0.at || 0) < 25 * 60 * 1000)) {
+          const leSubj = wbNormSubject(le0.subject || '数学', '数学');
+          const sameCls = !cls || !le0.classId && !le0.className || le0.classId === cls.id || le0.className === cls.name;
+          if (sameCls && (!subjectQ || leSubj === subjectQ)) errRecent = le0;
+        }
+        /* 本次失败时间晚于旧的同名旧分析 → 必须把真实错误交给页面，不能拿旧记录把失败掩盖成“没有产生结果”。 */
+        if (errRecent && (!rec || Number(errRecent.at || 0) > (Date.parse(rec.createdAt || 0) || 0))) {
+          json(res, 200, { ok: true, found: false, error: errRecent });
+          return;
+        }
         if (!rec) {
-          const le = data.lastAnalysisError;
-          json(res, 200, { ok: true, found: false, error: (le && (Date.now() - Number(le.at || 0) < 25 * 60 * 1000)) ? le : null });
+          json(res, 200, { ok: true, found: false, error: null });
           return;
         }
         let answerCount = Number(rec.answerCount) || 0;
@@ -6461,12 +6513,14 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     /* 上传：base64 存盘 */
     add('/my-workbench/api/upload', ['POST'], async (req, res) => {
       const b = await readJson(req);
-      const kind0 = String(b.kind || 'other');
-      const kind = /^[a-zA-Z0-9_-]{1,24}$/.test(kind0) ? kind0 : 'other';
+      const kindReq0 = String(b.kind || 'other');
+      const kindReq = /^[a-zA-Z0-9_-]{1,24}$/.test(kindReq0) ? kindReq0 : 'other';
       const aid0 = String(b.analysisId || todayStr());
       /* analysisId 只能是单段目录名，不能带 ../、盘符或分隔符 */
       const aid = /^[a-zA-Z0-9_-]{1,64}$/.test(aid0) ? aid0 : todayStr();
       const fname = String(b.name || 'file').replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '_').slice(0, 120);
+      /* 即使用户在主拖拽区把原卷/答案一起拖进来，也自动归到 paper/answer，不再让用户重复上传。 */
+      const kind = wbGuessUploadKind(fname, kindReq);
       const b64 = String(b.data || '');
       if (!b64) { json(res, 400, { ok: false, reason: '没有文件内容' }); return; }
       if (b64.length > 90 * 1024 * 1024) { json(res, 413, { ok: false, reason: '单个文件太大' }); return; }
@@ -6997,7 +7051,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
             try {
               const fr = readData(root()).data;
               if (fr.analysisRunning) {
-                fr.lastAnalysisError = { at: Date.now(), classId: cls0 ? cls0.id : '', className: className0, reason: (fakeRes._last && fakeRes._last.reason) || '分析没有产生结果', steps: (fakeRes._last && fakeRes._last.steps) || [] };
+                fr.lastAnalysisError = { at: Date.now(), classId: cls0 ? cls0.id : '', className: className0, subject: wbNormSubject(b.subject || '数学', '数学'), reason: (fakeRes._last && fakeRes._last.reason) || '分析没有产生结果', steps: (fakeRes._last && fakeRes._last.steps) || [] };
                 delete fr.analysisRunning;
                 save(fr);
               }
@@ -7006,7 +7060,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
             ANALYSIS_JOB_ACTIVE = false;
             try {
               const fr = readData(root()).data;
-              fr.lastAnalysisError = { at: Date.now(), classId: cls0 ? cls0.id : '', className: className0, reason: '服务端出错：' + String((e0 && e0.message) || e0).slice(0, 160), steps: [] };
+              fr.lastAnalysisError = { at: Date.now(), classId: cls0 ? cls0.id : '', className: className0, subject: wbNormSubject(b.subject || '数学', '数学'), reason: '服务端出错：' + String((e0 && e0.message) || e0).slice(0, 160), steps: [] };
               delete fr.analysisRunning;
               save(fr);
             } catch { /* 忽略 */ }
@@ -7040,8 +7094,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       };
       let a = null;
       try {
-        /* 若安装后的后台依赖准备还没结束，先等它（整个过程仍在本后台分析任务里，不新开会话、不弹审批）。 */
-        try { await wbEnsureRuntimeReady(root()); } catch { /* 依赖准备失败也先按现有能力尝试 */ }
+        /* 先只等核心报告库（Word/Excel/图片）；OCR/PDF 重包可继续后台装，不拖住英语等学科出结果。 */
+        try { await wbEnsureCoreAnalysisReady(root()); } catch { /* 依赖准备失败也先按现有能力尝试 */ }
         const { data } = readData(root());
         let cls = data.classes.find((c) => c.id === b.classId) || (data.classes || []).find((c) => c.name === b.className) || null;
         let className = cls ? cls.name : String(b.className || '');
@@ -7097,6 +7151,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         }
         analysisSubject = wbNormSubject(analysisSubject, '数学');
         const isMathSubject = analysisSubject === '数学';
+        /* 数学需要 PDF/OCR 重包；等后台装好再裁题。非数学不阻塞。 */
+        if (isMathSubject) { try { await wbEnsureRuntimeReady(root()); } catch { /* 忽略 */ } }
         const reportStem = wbSubjectFileStem(analysisSubject);
         if (detectedSubjects.length && detectedSubjects.indexOf(analysisSubject) < 0) {
           const msgS = '成绩包里没有「' + analysisSubject + '」学科的报表，只找到：' + detectedSubjects.join('、') + '。请选择对应学科或上传该学科的成绩包。';
@@ -7206,8 +7262,30 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         mark('diagnose', '逐人逐题诊断', hasDiag ? 'done' : 'fail', hasDiag ? '诊断完成' : r.out.slice(0, 120));
         if (!hasDiag) { a = saveRec(data, cls, examName, dir, dirName, allP, steps, 'failed'); json(res, 200, { ok: false, analysis: a, steps, reason: '诊断失败' }); return; }
 
-        /* 错题库 → 每人练习：必须有原卷，同步执行 */
-        mark('practice', '建错题库 + 每人练习', 'doing', '');
+        /* 英语：不进入数学裁题/错题库/变式流水线，直接基于逐题得分 + 原卷（可选）生成学科专家分析。 */
+        if (analysisSubject === '英语' && hasDiag) {
+          mark('english', '英语专家分析（题型板块 × 高频考点）', 'doing', '');
+          try {
+            const attach0 = (Array.isArray(b.files) ? b.files : []).filter((f) => f && (f.kind === 'paper' || f.kind === 'answer')).map((f) => String(f.path || '')).filter(Boolean);
+            const exArgs = [join(sk, 'english_expert.py'), '--diag', join(dir, 'diagnosis.json'), '--scores', join(dir, 'scores.json'), '--out', join(dir, 'english_expert.json')];
+            for (const p0 of attach0) exArgs.push(/paper/i.test(basename(p0)) ? '--paper' : '--answer', p0);
+            let exr = exec(exArgs);
+            /* 用英语板块（听力/单选/完形/阅读/任务型/词汇/写作）重跑一次诊断，让学生薄弱知识点与失分题不再是“第N题”。 */
+            try {
+              const et = join(dir, 'english_topics.json');
+              if (existsSync(et)) {
+                const d2 = dArgs.slice(); const ip = d2.indexOf('--paper'); if (ip >= 0) d2.splice(ip, 2); d2.push('--paper', et);
+                const dr2 = exec(d2);
+                if (dr2.ok && existsSync(join(dir, 'diagnosis.json'))) exr = exec(exArgs);
+              }
+            } catch { /* 保留第一轮专家分析 */ }
+            const exOk = exr.ok && existsSync(join(dir, 'english_expert.json'));
+            mark('english', '英语专家分析（题型板块 × 高频考点）', exOk ? 'done' : 'fail', exOk ? '已生成：题型板块得分、高频考点、四周提分行动、分层建议（薄弱点已按英语板块标注）' : String(exr.out || '').slice(0, 120));
+          } catch (eEx) { mark('english', '英语专家分析（题型板块 × 高频考点）', 'fail', String((eEx && eEx.message) || eEx).slice(0, 120)); }
+        }
+        /* 错题库 → 每人练习：数学必须有原卷，同步执行；其他学科跳过数学专属部分。 */
+        if (isMathSubject) mark('practice', '建错题库 + 每人练习', 'doing', '');
+        else mark('practice', '建错题库 + 每人练习', 'skip', '非数学学科（' + analysisSubject + '）：数学错题库、变式与补弱练习不适用，已跳过');
         const allF = (Array.isArray(b.files) ? b.files : []);
         /* 兜底：今天上传过的原卷/答题卡/答案若没随请求带上，也从 uploads 目录捡回来 */
         try {
@@ -7228,11 +7306,16 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           }
           for (const x of allF) if (x && x.path && allP.indexOf(String(x.path)) < 0 && x.kind === 'report') allP.push(String(x.path));
         } catch { /* 忽略 */ }
-        const paperFiles = isMathSubject ? allF.filter((f) => f && f.kind === 'paper').map((f) => String(f.path || '')).filter(Boolean) : [];
-        /* 新用户第一次成绩分析：先自动准备 OCR 依赖（装到 <工作区>/pylibs），否则裁题、自动考点、解析图片全都会静默失败。 */
-        if (paperFiles.length) { try { ensureRapidOcrLibs(root(), dir); } catch { /* 下面会如实报缺少裁图 */ } }
-        if (!paperFiles.length) {
-          for (const x of allP) if (/\.(pdf|docx)$/i.test(x) && paperFiles.indexOf(x) < 0) paperFiles.push(x);
+        /* 原卷/答案 PDF 只用于数学的错题库/裁题/变式；其他学科（如英语）绝不能因此进入数学裁题流水线。 */
+        let paperFiles = [];
+        const attachFiles = allF.filter((f) => f && (f.kind === 'paper' || f.kind === 'answer')).map((f) => String(f.path || '')).filter(Boolean);
+        if (isMathSubject) {
+          paperFiles = allF.filter((f) => f && f.kind === 'paper').map((f) => String(f.path || '')).filter(Boolean);
+          /* 新用户第一次成绩分析：先自动准备 OCR 依赖（装到 <工作区>/pylibs），否则裁题、自动考点、解析图片全都会静默失败。 */
+          if (paperFiles.length) { try { ensureRapidOcrLibs(root(), dir); } catch { /* 下面会如实报缺少裁图 */ } }
+          if (!paperFiles.length) {
+            for (const x of allP) if (/\.(pdf|docx)$/i.test(x) && paperFiles.indexOf(x) < 0) paperFiles.push(x);
+          }
         }
         const bankDir = join(dir, '错题库');
         const practiceDir = join(dir, 'practice');
@@ -7433,7 +7516,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           practiceOk = true;
           practiceNote = '等变式就绪后统一生成个人练习';
         } else if (!paperFiles.length) {
-          practiceNote = isMathSubject ? '未上传原卷：已跳过班级错题库、变式与个人练习；报告、Excel（含答题卡）不受影响，需要时可补传原卷后重新分析' : ('非数学学科（' + analysisSubject + '）：本次生成成绩统计、逐人逐题诊断的 Word/Excel；数学错题库、同构变式与补弱练习不适用，已跳过');
+          practiceNote = isMathSubject ? '未上传原卷：已跳过班级错题库、变式与个人练习；报告、Excel（含答题卡）不受影响，需要时可补传原卷后重新分析' : ('非数学学科（' + analysisSubject + '）：数学错题库、同构变式与补弱练习不适用，已跳过' + (analysisSubject === '英语' ? '；英语题型板块、高频考点、四周行动与分层提升已写入诊断报告与 Excel' : ''));
         } else {
           practiceNote = '原卷已收到（' + basename(paperFiles[0]) + '），但错题库未产出题卡：' + (bankOut.replace(/\s+/g, ' ').slice(0, 120) || '无输出');
         }
@@ -9225,5 +9308,5 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   log('已加载 ' + JSON.stringify(done));
 }
 
-export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions, ocrTableRowsFromWords, winOCRImage, ocrImage, wbExtractVariantJson, wbFilterVariantItems, wbVariantItemValid, wbVariantDirectPrompt, wbVariantImagesForUnits, wbDirectVariantPart, wbStreamVariantText, wbVariantDirectRoute, ensureAnalysisCropsForRetry, wbEnsureLessonTemplate, ensureBundledSkills, wbStartBootstrap, wbEnsureRuntimeReady, wbRuntimeView, wbRuntimeProbe, wbRuntimePipInstall, wbAsyncPyEnv, findPylibs, wbSpawnAsync, launchVariants, ensureVariants, wbRepairAnswerSheetDirs, wbEnsureAnswerSheetsRepaired, wbRepairAllAnswerSheets, wbDeleteBankCardFiles, wbCanonicalClassName, wbNormalizeAllClassNames, wbGradeFullFromText, wbResolveUserGrade };
+export { readData, writeData, inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions, ocrTableRowsFromWords, winOCRImage, ocrImage, wbExtractVariantJson, wbFilterVariantItems, wbVariantItemValid, wbVariantDirectPrompt, wbVariantImagesForUnits, wbDirectVariantPart, wbStreamVariantText, wbVariantDirectRoute, ensureAnalysisCropsForRetry, wbEnsureLessonTemplate, ensureBundledSkills, wbStartBootstrap, wbEnsureRuntimeReady, wbRuntimeView, wbRuntimeProbe, wbRuntimePipInstall, wbAsyncPyEnv, findPylibs, wbSpawnAsync, launchVariants, ensureVariants, wbRepairAnswerSheetDirs, wbEnsureAnswerSheetsRepaired, wbRepairAllAnswerSheets, wbDeleteBankCardFiles, wbCanonicalClassName, wbNormalizeAllClassNames, wbGradeFullFromText, wbResolveUserGrade };
 export default { apply, inject, name };
