@@ -492,3 +492,10 @@
 ### 验证
 - 新增 `test/naming-grade-ppt.mjs` ALL PASS：命名解析、等价重复拒绝不覆盖名单、非规范名拒绝、真实 8 班迁移、单年级解析/跨年级不乱猜、无同步徽标、背景资源与脚本、单年级三处过滤、无多年级硬编码、无新会话。
 - 更新 `flow-fixes.mjs` / `student-info.mjs` / `student-overview.mjs` 期望为规范班名后通过；bootstrap、sheet-repair/bank-delete、retest、multi-subject 等回归继续通过；ESLint 通过。
+
+
+## 四十一、2026-12-24 v2.5.4 工具层同步兼容统一班名
+
+- v2.5.3 强制规范班名后，`wb_save_class`/`wb_exam_save`/`wb_bank_save`/`wb_save_timetable`/`wb_add_lesson` 等工具若仍收到「九(7)班」旧写法会找不到规范班 `九（7）班`。新增 `wbFindClassByName`（精确名→规范名→sameClass→包含匹配），以上工具全部改用；`wb_save_class` 也强制规范班名并拒绝不合格式名称。
+- 旧写法仍能调用工具操作正确班级；新测试 `naming-grade-ppt.mjs` 增加工具兼容断言，全部通过；ESLint 通过。
+- 版本 2.5.4。

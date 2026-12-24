@@ -163,7 +163,19 @@ function wbResolveUserGrade(rootDir, opts) {
   return uniqueOf((data.classes || []).map((c) => c.name));
 }
 
-/* ================= 多学科支持 ================= *//* ================= 多学科支持 ================= *//* ================= 多学科支持 ================= */
+/* ================= 多学科支持 ================= *//* ================= 多学科支持 ================= *//** 在班级列表里按等价写法找班：精确名 → 规范名 → sameClass → 包含匹配。工具层统一用它，兼容「九(6)班」「九年级6班」等输入。 */
+function wbFindClassByName(classes, want) {
+  const w = String(want || '').trim();
+  if (!w) return null;
+  const arr = Array.isArray(classes) ? classes : [];
+  const can = wbCanonicalClassName(w);
+  let c = arr.find((x) => x.name === w) || (can ? arr.find((x) => x.name === can) : null);
+  if (!c) c = arr.find((x) => sameClass(x.name, w));
+  if (!c) c = arr.find((x) => x.name.includes(w) || (can && x.name.includes(can)));
+  return c || null;
+}
+
+/* ================= 多学科支持 ================= */
 const WB_COMMON_SUBJECTS = ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理', '道德与法治', '科学', '信息技术', '体育', '音乐', '美术', '心理'];
 const WB_SUBJECT_ALIASES = { '道法': '道德与法治', '思想品德': '道德与法治', '思想政治': '政治', '思政': '政治', '外语': '英语', '英文': '英语', '生物与地理': '生物', '信息': '信息技术', '信息技术教育': '信息技术', '劳作': '劳动', '通用技术': '通用技术' };
 function wbNormSubject(v, fallback = '') {
@@ -8878,13 +8890,15 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       output: { schema: { type: 'object' }, render: (_a, v) => text(v.text) },
       execute(rawArgs) {
         const args = rawArgs || {};
-        const nm = String(args.className || '').trim();
+        const rawName = String(args.className || '').trim();
+        const nm = wbCanonicalClassName(rawName);
+        if (!rawName || !nm) return Promise.resolve({ text: '班级名请统一写成「九（7）班」这种格式（年级+（班号）+班），例如：九（7）班、八（3）班、高一（2）班', ok: false });
         const names = Array.isArray(args.students) ? args.students.map(String) : String(args.students || '').split(/[、,，;；\s]+/);
         const students = names.map((s) => s.trim()).filter(Boolean);
-        if (!nm || !students.length) return Promise.resolve({ text: '班级名或名单为空', ok: false });
+        if (!students.length) return Promise.resolve({ text: '班级名单为空', ok: false });
         const { data } = readData(root());
-        let cls = data.classes.find((c) => c.name === nm);
-        if (cls) cls.students = students;
+        let cls = wbFindClassByName(data.classes, nm);
+        if (cls) { cls.name = nm; cls.students = students; }
         else { cls = { id: newId('c_'), name: nm, color: String(args.color || PALETTE[data.classes.length % PALETTE.length]), students, createdAt: nowIso() }; data.classes.push(cls); }
         writeData(root(), data);
         return Promise.resolve({ text: '已记下：' + nm + '｜' + students.length + ' 人', ok: true, className: nm, count: students.length });
@@ -9007,7 +9021,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       execute(rawArgs) {
         const args = rawArgs || {};
         const { data } = readData(root());
-        const cls = data.classes.find((c) => c.name === String(args.className || '').trim()) || data.classes.find((c) => c.name.includes(String(args.className || '').trim()));
+        const cls = wbFindClassByName(data.classes, args.className);
         const rec = {
           id: newId('l_'),
           date: todayStr(args.date),
@@ -9058,7 +9072,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       execute(rawArgs) {
         const args = rawArgs || {};
         const { data } = readData(root());
-        const cls = data.classes.find((c) => c.name === String(args.className || '').trim()) || data.classes.find((c) => c.name.includes(String(args.className || '').trim()));
+        const cls = wbFindClassByName(data.classes, args.className);
         const ex = {
           id: newId('e_'),
           classId: cls ? cls.id : '',
@@ -9116,7 +9130,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const items = Array.isArray(args.items) ? args.items : [];
         if (!items.length) return Promise.resolve({ text: 'items 为空', ok: false, added: 0 });
         const { data } = readData(root());
-        const cls = data.classes.find((c) => c.name === String(args.className || '').trim()) || data.classes.find((c) => c.name.includes(String(args.className || '').trim()));
+        const cls = wbFindClassByName(data.classes, args.className);
         let added = 0;
         for (const it of items) {
           const rec = {
@@ -9155,7 +9169,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const { data } = readData(root);
         if (args.replace === true) data.timetable = [];
         for (const it of items) {
-          const cls = data.classes.find((c) => c.name === String(it.className || '').trim()) || data.classes.find((c) => c.name.includes(String(it.className || '').trim()));
+          const cls = wbFindClassByName(data.classes, it.className);
           data.timetable.push({
             id: newId('t_'),
             weekday: Math.min(7, Math.max(1, Number(it.weekday) || 1)),
