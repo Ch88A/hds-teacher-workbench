@@ -3872,7 +3872,8 @@ window.__ModuleLoader__.load({
         const hd = importHeader(rows);
         if (!hd || !hd.cols || !hd.cols.length) return { ok: false, error: '没有找到周一…周日这一行表头' };
         const days = Array.from(new Set(hd.cols.map((c) => c.w))).sort((a, b) => a - b);
-        const body = rows.slice(hd.index + 1).filter((r) => r && r.some((c) => String(c == null ? '' : c).trim()));
+        const bodyEntries = rows.slice(hd.index + 1).map((r, off) => ({ r, line: hd.index + 2 + off })).filter((x) => x.r && x.r.some((c) => String(c == null ? '' : c).trim()));
+        const body = bodyEntries.map((x) => x.r);
         if (!body.length) return { ok: false, error: '找到表头了，但下面没有课程行' };
         const timeRx = /(\d{1,2})\s*[:：]\s*(\d{2})\s*[–—−~～一至到-]+\s*(\d{1,2})\s*[:：]\s*(\d{2})/;
         const readTime = (s) => {
@@ -3883,12 +3884,14 @@ window.__ModuleLoader__.load({
           return [-1, -1];
         };
         let regular = 0, morning = 0, afternoon = 0, evening = 0, early = 0, eve = 0, missing = 0;
+        const missingRows = [];
         let firstRegularStart = Infinity, earlyStart = Infinity;
-        for (const r of body) {
+        for (const be of bodyEntries) {
+          const r = be.r;
           const first = String(r[0] || '').normalize('NFKC').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
           let [st, en] = readTime(first);
           if (st >= 0 && en >= 0 && en < st && st - en <= 240) { const sw = st; st = en; en = sw; }
-          if (!(st >= 0 && en > st)) missing += 1;
+          if (!(st >= 0 && en > st)) { missing += 1; missingRows.push({ line: be.line, text: first.slice(0, 90) || '（空白节次，但这一行有课程）' }); }
           const isEarly = /早读|早自习|晨读/.test(first);
           const isEve = /晚自习|晚修|夜自修/.test(first);
           const otherSpecial = /午读|午练|午自习|大课间|课间操/.test(first);
@@ -3909,7 +3912,7 @@ window.__ModuleLoader__.load({
         let summary = '上课日：' + dayTxt + '（' + days.length + ' 天）；正课 ' + regular + ' 节（上午 ' + morning + '、下午 ' + afternoon + (evening ? '、晚上 ' + evening : '') + '）';
         summary += early ? '；早读 ' + early + ' 行' : '；未发现早读';
         summary += eve ? '；晚自习 ' + eve + ' 行（不计正课）' : '；未发现晚自习';
-        return { ok: true, days, regular, morning, afternoon, evening, early, eve, missing, badEarly, warnings, summary, blocked: missing > 0 || badEarly };
+        return { ok: true, days, regular, morning, afternoon, evening, early, eve, missing, missingRows, badEarly, warnings, summary, blocked: missing > 0 || badEarly };
       }
       function addImportDay(w) {
         if (!importRows) return;
@@ -3922,7 +3925,7 @@ window.__ModuleLoader__.load({
         setImportRows(rows);
         setMsg('已在表头补上“周' + '一二三四五六日'[w - 1] + '”列，请在新列填课程后确认。');
       }
-      function applyImport() {
+      function applyImport(skipBad) {
         const rows = importRows || []; if (rows.length < 2) { setImportRows(null); return; }
         const hd = importHeader(rows);
         if (!hd || !hd.cols.length) { setMsg('没有找到“周一、周二…”这一行表头。请确认表头行任意一整行写着一周各天，例如：节次时间,周一,周二,周三,周四,周五（可在识别结果文本框里直接改）'); return; }
@@ -3979,21 +3982,31 @@ window.__ModuleLoader__.load({
         const days = Array.from(new Set(cols.map((c) => c.w))).sort((a, b) => a - b);
         /* 时间/早读校验：识别不到就停下来让用户在校对框补，不再悄悄用旧时间/默认 08:00 顶上。 */
         const badTime = cleaned.filter((it) => !(it.startMin >= 0 && it.endMin >= 0 && it.endMin > it.startMin));
-        if (badTime.length) {
-          const badList = badTime.map((it) => String(it.r0[0] || '').replace(/\s+/g, ' ').trim().slice(0, 24) || ('第' + (it.orig + 1) + '行'));
-          setMsg('有 ' + badTime.length + ' 行没有识别到完整时间：' + badList.slice(0, 3).join('、') + '。请在上面的「识别结果确认」里把节次时间补成 HH:MM-HH:MM（例如：早读 07:10-07:40、第1节 08:00-08:40）后再点“覆盖当前课表”。');
+        if (badTime.length && !skipBad) {
+          const badList = badTime.map((it) => {
+            const txt = String(it.r0[0] || '').replace(/\s+/g, ' ').trim().slice(0, 34);
+            return '第' + (hd.index + 2 + it.orig) + '行' + (txt ? '「' + txt + '」' : '');
+          });
+          setMsg('有 ' + badTime.length + ' 行没有识别到完整时间：' + badList.slice(0, 3).join('、') + '。可以直接改文本框，也可以点“跳过有问题的行，导入其余”。');
           return;
         }
-        const earlyRow = cleaned.find((it) => canonicalSpecial(it.label) === '早读');
-        const firstRegular = cleaned.find((it) => !canonicalSpecial(it.label));
-        if (earlyRow && firstRegular && earlyRow.startMin >= firstRegular.startMin) {
-          setMsg('早读时间 ' + pad(Math.floor(earlyRow.startMin / 60)) + ':' + pad(earlyRow.startMin % 60) + ' 不早于第一节，可能识别错了。请在「识别结果确认」里核对早读时间后再导入。');
+        const skippedBad = skipBad ? badTime : [];
+        const useRows = cleaned.filter((it) => skippedBad.indexOf(it) < 0);
+        if (!useRows.length) { setMsg('问题行跳过之后，没有剩下可导入的完整时段。请至少补好一行时间。'); return; }
+        /* 跳过没有时间的问题行后，连续编号，避免课表里出现跳号。 */
+        let useRegularNo = 0;
+        useRows.forEach((it) => { const sp = canonicalSpecial(it.label); if (sp) { it.label = sp; return; } useRegularNo += 1; it.label = '第' + useRegularNo + '节'; });
+        importCount = 0; useRows.forEach((r0) => cols.forEach((col) => { if (String(r0[col.j] == null ? '' : r0[col.j]).trim()) importCount += 1; }));
+        const earlyRow = useRows.find((it) => canonicalSpecial(it.label) === '早读');
+        const firstRegular = useRows.find((it) => !canonicalSpecial(it.label));
+        if (earlyRow && firstRegular && earlyRow.startMin >= firstRegular.startMin && !skipBad) {
+          setMsg('早读时间 ' + pad(Math.floor(earlyRow.startMin / 60)) + ':' + pad(earlyRow.startMin % 60) + ' 不早于第一节，可能识别错了。请在「识别结果确认」里核对早读时间，或点“跳过提醒并导入”。');
           return;
         }
         pushHist();
         const nd = setD((dd) => {
           const oldPeriods = dd.periods || [];
-          const periods = cleaned.map((it, i) => {
+          const periods = useRows.map((it, i) => {
             const old = oldPeriods[i] || {};
             const st = it.startMin >= 0 ? (pad(Math.floor(it.startMin / 60)) + ':' + pad(it.startMin % 60)) : (old.start || '08:00');
             const en = it.endMin >= 0 ? (pad(Math.floor(it.endMin / 60)) + ':' + pad(it.endMin % 60)) : (old.end || '08:45');
@@ -4002,7 +4015,7 @@ window.__ModuleLoader__.load({
           });
           const courses = [];
           const colorFor = (nm) => classColor(nm);
-          cleaned.forEach((it, i) => {
+          useRows.forEach((it, i) => {
             const r0 = it.r0; const p0 = periods[i]; if (!p0) return;
             cols.forEach((col) => {
               const v = String(r0[col.j] == null ? '' : r0[col.j]).trim(); if (!v) return;
@@ -4017,7 +4030,7 @@ window.__ModuleLoader__.load({
           });
           return { ...dd, weekdays: days, periods, courses };
         });
-        const revFixed = cleaned.filter((it) => it.swapped).length;
+        const revFixed = useRows.filter((it) => it.swapped).length;
         const ndp = (nd && nd.periods) || [];
         const regs = ndp.filter((p) => !canonicalSpecial(p.label));
         const mornN = regs.filter((p) => p.section === 'morning').length;
@@ -4030,7 +4043,8 @@ window.__ModuleLoader__.load({
         sum += earlyN ? '，早读 ' + earlyN + ' 行' : '，未发现早读';
         sum += eveN ? '，晚自习 ' + eveN + ' 行（不计正课）' : '，未发现晚自习';
         if (days.indexOf(7) < 0) sum += '；没有识别到周日列';
-        setImportRows(null); setMsg('已识别 ' + cols.length + ' 天、' + cleaned.length + ' 行，生成 ' + importCount + ' 门课' + (revFixed ? '；已自动纠正 ' + revFixed + ' 处起止颠倒的时间（如 早读 07:50–08:00）' : '') + sum + '。请确认下方课表后点保存（可 Ctrl+Z 撤销）');
+        const skippedNote = skippedBad.length ? '；已跳过 ' + skippedBad.length + ' 行没有完整时间的内容（' + skippedBad.map((it) => String(it.r0[0] || '').replace(/\s+/g, ' ').trim().slice(0, 24)).join('、') + '）' : '';
+        setImportRows(null); setMsg('已识别 ' + cols.length + ' 天、' + useRows.length + ' 行，生成 ' + importCount + ' 门课' + skippedNote + (revFixed ? '；已自动纠正 ' + revFixed + ' 处起止颠倒的时间（如 早读 07:50–08:00）' : '') + sum + '。请确认下方课表后点保存（可 Ctrl+Z 撤销）');
       }
 
       function startWizard() {
@@ -4265,18 +4279,21 @@ window.__ModuleLoader__.load({
         importRows ? h('div', { style: { border: '1px solid #e5e7eb', borderRadius: 10, padding: 12, marginBottom: 10 } },
           h('div', { style: { fontWeight: 600, marginBottom: 6 } }, '识别结果确认（可回到文本编辑后再导入）'),
           h('textarea', { value: importRows.map((r) => r.join('\t')).join('\n'), onChange: (e) => setImportRows(e.target.value.split(/\r?\n/).map((l) => l.split(/\t|,|;|，/).map((x) => x.trim()))), rows: 8, style: { width: '100%', fontSize: 12.5, lineHeight: 1.6, fontFamily: 'inherit', padding: 8, borderRadius: 8, border: '1px solid #d9dde3', boxSizing: 'border-box' } }),
-          importPreview ? (importPreview.ok ? h('div', { style: { marginTop: 8, padding: '8px 10px', borderRadius: 8, background: importPreview.blocked ? '#FEF2F2' : '#F0F8F8', border: '1px solid ' + (importPreview.blocked ? '#FECACA' : '#B9DEDF'), fontSize: 12.5, lineHeight: 1.75, color: '#334155' } },
-            h('div', { style: { fontWeight: 600, color: importPreview.blocked ? '#b4232c' : '#0F5C65' } }, '识别预检'),
+          importPreview ? (importPreview.ok ? h('div', { style: { marginTop: 8, padding: '8px 10px', borderRadius: 8, background: importPreview.blocked ? '#FFFBEB' : '#F0F8F8', border: '1px solid ' + (importPreview.blocked ? '#FDE68A' : '#B9DEDF'), fontSize: 12.5, lineHeight: 1.75, color: '#334155' } },
+            h('div', { style: { fontWeight: 600, color: importPreview.blocked ? '#92400E' : '#0F5C65' } }, '识别预检'),
             h('div', { style: { marginTop: 3 } }, importPreview.summary),
-            importPreview.warnings.length ? h('div', { style: { marginTop: 4, color: importPreview.blocked ? '#b4232c' : '#9a6700' } }, '需要确认：' + importPreview.warnings.join('；')) : null,
-            importPreview.blocked ? h('div', { style: { marginTop: 4, color: '#b4232c' } }, '先在上面的文本框里修正这些时间问题，再点“确认无误，覆盖当前课表”。') : null,
+            importPreview.warnings.length ? h('div', { style: { marginTop: 4, color: importPreview.blocked ? '#92400E' : '#9a6700' } }, '识别提醒：' + importPreview.warnings.join('；')) : null,
+            importPreview.missingRows && importPreview.missingRows.length ? h('div', { style: { marginTop: 4, color: '#92400E', lineHeight: 1.65 } },
+              importPreview.missingRows.slice(0, 5).map((x) => h('div', { key: x.line }, '第 ' + x.line + ' 行：' + x.text + '（缺完整起止时间）')),
+              importPreview.missingRows.length > 5 ? '……还有 ' + (importPreview.missingRows.length - 5) + ' 行' : null) : null,
+            importPreview.blocked ? h('div', { style: { marginTop: 4, color: '#92400E' } }, '这些只是识别提醒，不是卡死。可以回文本框改；不想改就点下面「跳过问题行，导入其余」，系统不会替这些行瞎填时间。') : null,
             missingImportDays.length ? h('div', { style: { marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 } },
               h('span', { style: { color: '#6b7280' } }, '缺星期列可补：'),
               missingImportDays.map((w) => h('button', { key: w, type: 'button', onClick: () => addImportDay(w), style: { padding: '4px 8px', border: '1px solid #d9dde3', borderRadius: 7, background: '#fff', color: '#1f2329', cursor: 'pointer', fontSize: 12 } }, '＋周' + '一二三四五六日'[w - 1]))) : null
           ) : h('div', { style: { marginTop: 8, color: '#b4232c', fontSize: 12.5 } }, importPreview.error || '预检未通过')) : null,
           h('div', { style: { fontSize: 12, color: '#6b7280', marginTop: 4 } }, '推荐格式：表头写全有课的星期（含周日，不能漏）；第一列每行写「早读 07:10-07:40」「第1节 08:00-08:40」「晚自习 17:50-21:00」。每行一节，用 Tab 或逗号分隔，可直接改。系统会先统计上课日、上午/下午各几节、早读和晚自习；早读、晚自习不计入正课。'),
           h('div', { style: { marginTop: 8, display: 'flex', gap: 8 } },
-            h('button', { disabled: !importPreview || !importPreview.ok || importPreview.blocked, onClick: applyImport }, '确认无误，覆盖当前课表'),
+            h('button', { disabled: !importPreview || !importPreview.ok, onClick: () => applyImport(!!(importPreview && importPreview.blocked)) }, (importPreview && importPreview.blocked) ? (importPreview.missing > 0 ? ('跳过 ' + importPreview.missing + ' 个问题行，导入其余') : '确认提醒并导入') : '确认无误，覆盖当前课表'),
             h('button', { onClick: () => setImportRows(null) }, '取消'))) : null,
         h('div', { style: { overflowX: 'auto', background: '#f1f5f9', borderRadius: 12, padding: 6, border: '1px solid #1f2937', boxShadow: '0 4px 18px rgba(15,23,42,.06)' } },
           h('table', { style: { width: '100%', borderCollapse: 'separate', borderSpacing: '3px 3px', fontSize: 13, tableLayout: 'fixed' } },
@@ -5239,6 +5256,7 @@ window.__ModuleLoader__.load({
       /* 整年级质量分析报告产物（Word/Excel/PPT）：由后端扫描报告目录，多班对比页直接给打开/下载按钮 */
       const [reports, setReports] = useState([]);
       const [reportMenu, setReportMenu] = useState('');
+      const [reportBusy, setReportBusy] = useState(false);
       useEffect(() => {
         (async () => {
           try { const rr = await actions.getRaw('grade-reports'); if (rr && rr.ok) setReports(Array.isArray(rr.reports) ? rr.reports : []); } catch (e) { /* 旧后端没有该接口时静默 */ }
@@ -5259,13 +5277,13 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         /* 打开就取最新数据：成绩分析完成后后端已同步到 exams，这里 reload 后立即出现在对比里 */
         try { actions.reload(); } catch (e) { /* 忽略 */ }
+        /* 自动补老师不能等七天登录状态：直接扫成绩分析上传包里的四率表。 */
+        actions.postRaw('compare/fourrate/auto', {}).then((r0) => { if (r0 && r0.withTeacher) actions.reload(); }).catch(() => {});
         (async () => {
           try {
             const st = await actions.getRaw('qitian/status');
             /* 自动同步自成绩分析时不需要登录七天网络；只有用户点「同步/选择考试」才提示登录 */
             if (st && st.ok && !st.loggedIn) { /* 保持静默，等用户主动点需要七天的按钮 */ }
-            /* 顺便扫一次下载目录里的四率表，自动补老师 */
-            actions.postRaw('compare/fourrate/auto', {}).then((r0) => { if (r0 && r0.withTeacher) actions.reload(); }).catch(() => {});
           } catch (e) { /* 忽略：没有登录也可以看已同步的成绩 */ }
         })();
       }, []);
@@ -5340,6 +5358,28 @@ window.__ModuleLoader__.load({
       }
       const reportFile = (rep, k) => (rep.files || []).find((x) => x.kind === k);
 
+      async function generateGradeReport() {
+        if (reportBusy) return;
+        setReportBusy(true); setSyncMsg('正在生成整年级质量分析报告（Word / Excel / PPT）…');
+        try {
+          const r = await actions.postRaw('grade-reports/generate', {
+            examName,
+            subject: ((data.profile || {}).subject) || '数学',
+            examNames: (activeExam ? activeExam.records : []).map((e) => String((e && e.name) || '')),
+          });
+          if (r && r.ok) {
+            await actions.reload();
+            if (Array.isArray(r.reports)) setReports(r.reports);
+            setSyncMsg('已生成 Word / Excel / PPT：可点上方「整年级报告」打开或下载' + (r.teacherFilled ? '（含 ' + r.teacherFilled + ' 条教师姓名）' : ''));
+            actions.toast('已生成整年级质量分析报告（Word / Excel / PPT）');
+          } else {
+            const why = (r && r.reason) || '未知原因';
+            setSyncMsg('生成失败：' + why);
+            actions.toast('生成失败：' + why, true, 3600);
+          }
+        } catch (e) { setSyncMsg('生成失败：' + String((e && e.message) || e)); actions.toast('生成失败：' + String((e && e.message) || e), true); }
+        finally { setReportBusy(false); }
+      }
       const avgAll = rows.length
         ? Math.round((rows.reduce((s, x) => s + x.avg * x.count, 0) / rows.reduce((s, x) => s + x.count, 0)) * 10) / 10
         : 0;
@@ -5413,12 +5453,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wb-cmp-tools' },
             h('button', { type: 'button', className: 'wb-btn primary', disabled: syncing, onClick: syncFromQitian, title: '从七天网络同步本年级成绩' },
               syncing ? '同步中…' : '同步成绩'),
-            h('select', {
-              title: '选择要对比的考试（成绩分析完成后自动同步进来，同一场考试不重复）',
-              value: examGroups.some((g) => g.key === examKey) ? examKey : '',
-              onChange: (e) => { setExamKey(e.target.value); setReportMenu(''); },
-              style: { fontSize: '12px', height: '28px', padding: '0 7px', borderRadius: '8px', border: '1px solid #d9dde3', background: '#fff', color: examKey ? '#3f4750' : '#8f959e', maxWidth: '250px' },
-            }, examGroups.length ? examGroups.map((g) => h('option', { key: g.key, value: g.key }, g.label)) : h('option', { value: '' }, '暂无考试')),
+            h('button', { type: 'button', className: 'wb-btn', disabled: reportBusy, onClick: generateGradeReport, title: '用当前整年级成绩生成 Word / Excel / PPT 质量分析报告' }, reportBusy ? '正在生成报告…' : '生成质量分析报告 PPT'),
             myReports.map((rep) => h('div', { key: 'rep-' + rep.id, className: 'wb-cmp-report' },
               h('button', {
                 type: 'button', className: 'wb-cmp-report-trigger',
@@ -6533,6 +6568,7 @@ window.__ModuleLoader__.load({
 
     function Onboarding({ data, actions, onExit }) {
       const p = data.profile || {};
+      const taughtNames = (p.classes || []).filter((nm) => (data.classes || []).some((cl) => cl.name === nm));
       const [avatar, setAvatar] = useState(p.avatar || defaultTeacherAvatar(p.subject || '数学'));
       const [name, setName] = useState(p.name || '');
       const [grade, setGrade] = useState(p.grade || '九年级');
@@ -6566,8 +6602,10 @@ window.__ModuleLoader__.load({
       async function submit() {
         if (busy) return;
         if (!name.trim()) { actions.toast('先填个名字吧', true); return; }
+        const taught = (p.classes || []).filter((nm) => (data.classes || []).some((cl) => cl.name === nm));
+        if (!taught.length) { actions.toast('请先创建至少一个任教班级，再点确定', true); return; }
         setBusy(true);
-        const payload = { name, grade, subject, textbook, avatar, school, classes: p.classes || [], done: true, updatedAt: new Date().toISOString() };
+        const payload = { name, grade, subject, textbook, avatar, school, classes: taught, done: true, updatedAt: new Date().toISOString() };
         try {
           await actions.mutate('profile/save', payload);
           writeLocalProfile(payload);
@@ -6596,7 +6634,8 @@ window.__ModuleLoader__.load({
         h('div', { className: 'wb-field' },
           h('span', null, '任教班级（可创建多个；创建后会出现在「班级学情」）'),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px 10px', alignItems: 'center', minHeight: '26px' } },
-            (data.classes || []).length ? (data.classes || []).map((cl) => h('span', { key: cl.id, style: { display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 9px', borderRadius: 999, background: '#EFF8F7', color: '#1c5f66', fontSize: '12.5px' } }, cl.name + ' · ' + ((cl.students || []).length) + ' 人')) : h('span', { className: 'wb-note' }, '还没有班级，点右侧「＋ 创建班级」开始'),
+            (data.classes || []).filter((cl) => taughtNames.indexOf(cl.name) >= 0).map((cl) => h('span', { key: cl.id, style: { display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 9px', borderRadius: 999, background: '#EFF8F7', color: '#1c5f66', fontSize: '12.5px' } }, cl.name + ' · ' + ((cl.students || []).length) + ' 人')),
+            !taughtNames.length ? h('span', { className: 'wb-note', style: { color: '#b4232c' } }, '还没有班级，点右侧「＋ 创建班级」开始') : null,
             h('button', { type: 'button', className: 'wb-btn', style: { marginLeft: 'auto' }, onClick: () => setClassDialog(true) }, '＋ 创建班级')),
           h('div', { className: 'wb-note', style: { marginTop: '5px' } }, '班级名称和学生名单创建后还可以到「个人资料」修改；班级学情会实时同步。')),
         h('div', { className: 'wb-field' }, h('span', null, '学校（可空）'), h('input', { value: school, placeholder: '如 华时', onChange: (e) => setSchool(e.target.value) })),
@@ -6614,8 +6653,9 @@ window.__ModuleLoader__.load({
           h('input', { value: textbook, placeholder: '如 北师大版', onChange: (e) => setTextbook(e.target.value) })),
         h('div', { className: 'wb-actions' },
           h('button', { type: 'button', className: 'wb-btn', onClick: onExit }, '退出'),
-          h('button', { type: 'button', className: 'wb-btn primary', disabled: busy, onClick: submit }, busy ? '保存中…' : '确定'),
+          h('button', { type: 'button', className: 'wb-btn primary', disabled: busy || !taughtNames.length, onClick: submit, title: taughtNames.length ? '保存资料并进入工作台' : '请先创建至少一个任教班级' }, busy ? '保存中…' : '确定'),
         ),
+        !taughtNames.length ? h('div', { className: 'wb-note', style: { color: '#b4232c', marginTop: '8px', fontWeight: 600 } }, '必须至少创建 1 个任教班级：成绩分析、班级学情、错题和学生信息都需要按班级进行。') : null,
         classDialog ? h(ClassFormModal, { actions, initial: null, onClose: () => setClassDialog(false) }) : null,
       );
     }
@@ -6632,6 +6672,9 @@ window.__ModuleLoader__.load({
       const [classes, setClasses] = useState(p.classes || []);
       const [classDialog, setClassDialog] = useState(null);
       const [busy, setBusy] = useState(false);
+      const [showOther, setShowOther] = useState(false);
+      const ownRows = (data.classes || []).filter((cl) => classes.indexOf(cl.name) >= 0);
+      const otherRows = (data.classes || []).filter((cl) => classes.indexOf(cl.name) < 0);
 
       function classSaved(saved, oldInfo) {
         setClasses((prev) => {
@@ -6645,6 +6688,7 @@ window.__ModuleLoader__.load({
       async function submit() {
         if (busy) return;
         if (!name.trim()) { actions.toast('姓名不能为空', true); return; }
+        if (!classes.length) { actions.toast('至少保留一个任教班级，再保存', true); return; }
         setBusy(true);
         try {
           await actions.mutate('profile/save', { name, grade, subject, textbook, avatar, school, classes });
@@ -6670,13 +6714,23 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wb-field' },
             h('span', null, '任教班级（勾选任教班，可多选；可改班名/名单）'),
             h('div', { style: { display: 'flex', flexDirection: 'column', gap: '7px' } },
-              (data.classes || []).map((cl) => h('div', { key: cl.id, style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '5px 8px', border: '1px solid #e7ebf0', borderRadius: '8px', background: '#fafcff' } },
+              ownRows.map((cl) => h('div', { key: cl.id, style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '5px 8px', border: '1px solid #e7ebf0', borderRadius: '8px', background: '#fafcff' } },
                 h('label', { style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer', flex: '1 1 auto', minWidth: 0 } },
                   h('input', { type: 'checkbox', checked: classes.indexOf(cl.name) >= 0, onChange: (e) => setClasses((prev) => (e.target.checked ? (prev.indexOf(cl.name) >= 0 ? prev : prev.concat([cl.name])) : prev.filter((x) => x !== cl.name))) }),
                   h('b', { style: { fontWeight: 600 } }, cl.name),
                   h('span', { className: 'wb-note' }, (cl.students || []).length + ' 人')),
                 h('button', { type: 'button', className: 'wb-mini', title: '修改班级名称和学生名单', onClick: () => setClassDialog(cl) }, '修改'))),
-              !(data.classes || []).length ? h('span', { className: 'wb-note' }, '还没有班级，点击下方「＋ 创建班级」') : null),
+              !ownRows.length ? h('span', { className: 'wb-note' }, '还没有任教班级，点击下方「＋ 创建班级」') : null,
+              otherRows.length ? h('div', { style: { marginTop: '3px' } },
+                h('button', { type: 'button', className: 'wb-mini', onClick: () => setShowOther((v) => !v) },
+                  (showOther ? '收起' : '显示') + '成绩导入的其他班级（' + otherRows.length + '）'),
+                showOther ? h('div', { className: 'wb-note', style: { marginTop: '6px', lineHeight: 1.6 } }, '这些班级来自成绩分析/整年级导入，默认不属于你的任教班级。只有勾选并保存后才会加入任教班级。',
+                  h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px 12px', marginTop: '6px' } },
+                    otherRows.map((cl) => h('label', { key: cl.id, style: { display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' } },
+                      h('input', { type: 'checkbox', checked: false, onChange: (e) => { if (e.target.checked) setClasses((prev) => prev.indexOf(cl.name) >= 0 ? prev : prev.concat([cl.name])); } }),
+                      cl.name + ' · ' + ((cl.students || []).length) + ' 人')))) : null,
+            ) : null,
+            ),
             h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginTop: '8px' } },
               h('button', { type: 'button', className: 'wb-btn primary', onClick: () => setClassDialog({}) }, '＋ 创建班级'),
               h('span', { className: 'wb-note' }, '创建或改名后立即同步到「班级学情」；勾选后点保存决定哪些班算任教班'))),

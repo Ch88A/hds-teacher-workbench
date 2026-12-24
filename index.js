@@ -834,7 +834,7 @@ function syncAnalysisDeliverables(rootDir, rec, cls) {
 function gradeReportDirs(rootDir) {
   const out = [];
   const seen = new Set();
-  for (const base of [String(rootDir || ''), join(String(rootDir || ''), '2026-11期中分析')]) {
+  for (const base of [String(rootDir || ''), join(String(rootDir || ''), '2026-11期中分析'), join(String(rootDir || ''), 'teaching', 'my-workbench', 'grade-reports')]) {
     if (!base) continue;
     let names = [];
     try { names = readdirSync(base); } catch { names = []; }
@@ -1395,12 +1395,15 @@ function emptyData() {
 function normalize(raw) {
   const d = emptyData();
   if (!raw || typeof raw !== 'object') return d;
+  /* 四率表自动导入的已读文件标记；不保留会在下次读取时丢掉，导致每次重复解析。 */
+  if (raw.settings && Array.isArray(raw.settings.fourrateSeen)) d.settings.fourrateSeen = raw.settings.fourrateSeen.map(String).slice(-80);
   if (Array.isArray(raw.classes)) {
     d.classes = raw.classes.map((c, i) => ({
       id: String(c.id || newId('c_')),
       name: String(c.name || '班级' + (i + 1)).trim() || '班级' + (i + 1),
       color: String(c.color || PALETTE[i % PALETTE.length]),
       students: Array.isArray(c.students) ? c.students.map((s) => String(s).trim()).filter(Boolean) : [],
+      teacher: String(c.teacher || '').trim(),
       createdAt: c.createdAt || nowIso(),
     }));
   }
@@ -2719,7 +2722,9 @@ const LESSON_PY = "import sys, json, re\\nfrom docx import Document\\nfrom docx.
 
 const FOURRATE_PDF_PY = "import sys, json, re\\nimport pdfplumber\\nout = []\\nseen = set()\\ncls_re = re.compile(r\"((?:[一二三四五六七八九]|\\d{1,2})年级|初[一二三]|高[一二三])(\\d+)班\")\\nname_re = re.compile(r\"^[\\u4e00-\\u9fa5]{2,4}$\")\\nwith pdfplumber.open(sys.argv[1]) as pdf:\\n    for page in pdf.pages:\\n        txt = page.extract_text() or \"\"\\n        for line in txt.split(\"\\n\"):\\n            s = line.strip()\\n            m = cls_re.search(s)\\n            if not m:\\n                continue\\n            cname = m.group(0)\\n            if cname in seen:\\n                continue\\n            tail = s[m.end():].strip()\\n            parts = re.split(r\"[\\s]+\", tail)\\n            teacher = \"\"\\n            for p in parts[:3]:\\n                if name_re.match(p):\\n                    teacher = p\\n                    break\\n            if teacher:\\n                seen.add(cname)\\n                out.append({\"className\": cname, \"teacher\": teacher})\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
 
-const FOURRATE_PY = "import sys, json\\nimport openpyxl\\nwb = openpyxl.load_workbook(sys.argv[1], data_only=True)\\nout = []\\nfor ws in wb.worksheets:\\n    ci = ti = -1\\n    start = -1\\n    for r in range(1, min(ws.max_row, 12) + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if any(\"班级\" == v or v.startswith(\"班级\") for v in vals) and any(\"任课教师\" in v or \"教师\" == v for v in vals):\\n            ci = next((i for i, v in enumerate(vals) if \"班级\" in v), -1)\\n            ti = next((i for i, v in enumerate(vals) if \"任课教师\" in v or v == \"教师\"), -1)\\n            start = r + 1\\n            break\\n    if start < 0:\\n        continue\\n    for r in range(start, ws.max_row + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if ci >= len(vals):\\n            continue\\n        cname = vals[ci]\\n        tname = vals[ti] if ti < len(vals) else \"\"\\n        if not cname or \"全校\" in cname:\\n            continue\\n        if not tname or tname in (\"-\", \"—\"):\\n            continue\\n        out.append({\"className\": cname, \"teacher\": tname})\\n    break\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
+const FOURRATE_PY = "import sys, json\\nimport openpyxl\\nwb = openpyxl.load_workbook(sys.argv[1], data_only=True)\\nout = []\\nfor ws in wb.worksheets:\\n    ci = ti = -1\\n    start = -1\\n    for r in range(1, min(ws.max_row, 80) + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if any(\"班级\" == v or v.startswith(\"班级\") for v in vals) and any(\"任课教师\" in v or \"教师\" == v for v in vals):\\n            ci = next((i for i, v in enumerate(vals) if \"班级\" in v), -1)\\n            ti = next((i for i, v in enumerate(vals) if \"任课教师\" in v or v == \"教师\"), -1)\\n            start = r + 1\\n            break\\n    if start < 0:\\n        continue\\n    for r in range(start, ws.max_row + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if ci >= len(vals):\\n            continue\\n        cname = vals[ci]\\n        tname = vals[ti] if ti < len(vals) else \"\"\\n        if not cname or \"全校\" in cname:\\n            continue\\n        if not tname or tname in (\"-\", \"—\"):\\n            continue\\n        out.append({\"className\": cname, \"teacher\": tname})\\n    break\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
+const FOURRATE_PY_FIXED = String(FOURRATE_PY).replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+const FOURRATE_PDF_PY_FIXED = String(FOURRATE_PDF_PY).replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
 
 const EXPORT_PY = "import sys, json\\nfrom openpyxl import Workbook\\nfrom openpyxl.styles import Font, Alignment, PatternFill\\ndata = json.load(open(sys.argv[1], encoding=\"utf-8\"))\\nwb = Workbook(); ws = wb.active; ws.title = data.get(\"title\", \"scores\")[:31]\\nws.append(data[\"heads\"])\\nfor c in ws[1]:\\n    c.font = Font(bold=True); c.fill = PatternFill(\"solid\", fgColor=\"E6F4F1\"); c.alignment = Alignment(horizontal=\"center\")\\nfor r in data[\"rows\"]: ws.append(r)\\nfor i in range(1, len(data[\"heads\"]) + 1):\\n    ws.column_dimensions[chr(64 + i)].width = 14\\nwb.save(sys.argv[2])\\nprint(len(data[\"rows\"]))";
 
@@ -4174,6 +4179,66 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       try { json(res, 200, { ok: true, reports: gradeReports(root()) }); }
       catch (e) { json(res, 200, { ok: false, reports: [], reason: String((e && e.message) || e) }); }
     });
+    /* 多班对比页「生成质量分析报告」：用当前整年级的小题得分表生成 Word / Excel / PPT。
+       上传成绩包里有四率表时，先生成班级任课老师映射，再写进报告数据。 */
+    add('/my-workbench/api/grade-reports/generate', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const examName = String(b.examName || '').trim();
+        const cand = Array.from(new Set((Array.isArray(b.examNames) ? b.examNames : [examName]).map((x) => String(x || '').trim()).filter(Boolean)));
+        if (!examName && !cand.length) { json(res, 200, { ok: false, reason: '请先选择要生成报告的考试' }); return; }
+        const normName = (s) => String(s || '').replace(/[\s.。·•_\-—–/\\:：;；]/g, '').toLowerCase();
+        const wanted = new Set(cand.concat([examName]).map(normName));
+        try { await autoImportFourRate(); } catch { /* 后面仍可用已填老师生成 */ }
+        const { data } = readData(root());
+        const subject = String(b.subject || (data.settings.profile || {}).subject || '数学').trim() || '数学';
+        const grade = String((data.settings.profile || {}).grade || '').trim();
+        const ans = (data.analyses || []).filter((a) => wanted.has(normName(a.examName))).sort((a, b2) => String(b2.at || b2.createdAt || '').localeCompare(String(a.at || a.createdAt || '')));
+        let sourceFile = '';
+        for (const a of ans) {
+          const fsx = (a.files || []).slice();
+          const pref = fsx.filter((f) => /小题得分表/.test(String(f.name || f.path)) && String(f.path || f.name || '').indexOf(subject) >= 0);
+          const school = pref.find((f) => String(f.path || '').indexOf('学校报表') >= 0);
+          if (school || pref[0]) { sourceFile = String((school || pref[0]).path || ''); break; }
+        }
+        if (!sourceFile || !existsSync(sourceFile)) { json(res, 200, { ok: false, reason: '这次成绩分析的上传记录里没有找到整年级「小题得分表」。请确认成绩包里包含学校报表的数学小题得分表后再试。' }); return; }
+        const cut = sourceFile.search(/[\\/](学校报表|班级报表)[\\/]/);
+        const reportRoot = cut >= 0 ? sourceFile.slice(0, cut) : dirname(dirname(dirname(sourceFile)));
+        const scriptsDir = join(WB_PLUGIN_DIR, 'assets', 'skills', 'junior-math-score-diagnosis', 'scripts');
+        const prep = join(scriptsDir, 'prepare_grades.py');
+        const builder = join(scriptsDir, 'build_grade_report.py');
+        if (!existsSync(prep) || !existsSync(builder)) { json(res, 200, { ok: false, reason: '报告生成脚本缺失，请重新安装/更新工作台' }); return; }
+        const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+        const work = join(root(), 'teaching', 'my-workbench', 'tmp', 'grade-report-' + stamp);
+        mkdirSync(work, { recursive: true });
+        const prepArgs = [prep, '--src', reportRoot, '--subject', subject, '--out', work, '--exam', examName || (ans[0] && ans[0].examName) || '本次考试', '--force'];
+        if (/^[七八九]年级$/.test(grade)) prepArgs.push('--grades', grade);
+        let rp = runPy(prepArgs, work);
+        if (!rp.ok) { json(res, 200, { ok: false, reason: '整年级成绩整理失败：' + String(rp.out || '').slice(-240) }); return; }
+        const scoreFiles = readdirSync(work).filter((f) => /^scores-.+\.json$/.test(f));
+        if (!scoreFiles.length) { json(res, 200, { ok: false, reason: '成绩包里没有找到可用的整年级小题得分表（' + String(rp.out || '').slice(-160) + '）' }); return; }
+        let teacherFilled = 0;
+        for (const sf of scoreFiles) {
+          const sfPath = join(work, sf);
+          let sd; try { sd = JSON.parse(readFileSync(sfPath, 'utf8')); } catch { continue; }
+          for (const st of (sd.students || [])) {
+            const cls = (data.classes || []).find((c) => sameClass(c.name, st.class));
+            const tname = cls ? String(cls.teacher || '').trim() : '';
+            if (tname) { st.teacher = tname; teacherFilled++; }
+          }
+          writeFileSync(sfPath, JSON.stringify(sd, null, 2), 'utf8');
+        }
+        const safeName = (examName || '本次考试').replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_');
+        const outDir = join(root(), 'teaching', 'my-workbench', 'grade-reports', '质量分析报告-' + safeName);
+        mkdirSync(outDir, { recursive: true });
+        for (const f of readdirSync(outDir)) if (/\.(docx|xlsx|pptx)$/i.test(f)) rmSync(join(outDir, f), { force: true });
+        const rb = runPy([builder, '--data-dir', work, '--out-dir', outDir, '--title', examName || '本次考试', '--prefix', '质量分析报告'], work);
+        if (!rb.ok) { json(res, 200, { ok: false, reason: '报告生成失败：' + String(rb.out || '').slice(-240) }); return; }
+        const made = readdirSync(outDir).filter((f) => /\.(docx|xlsx|pptx)$/i.test(f));
+        if (!made.some((f) => /\.pptx$/i.test(f))) { json(res, 200, { ok: false, reason: '没有生成 PPT：' + String(rb.out || '').slice(-240) }); return; }
+        json(res, 200, { ok: true, dir: outDir, files: made, teacherFilled, reports: gradeReports(root()) });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 240) }); }
+    });
     add('/my-workbench/api/data', ['GET'], (req, res) => {
       const licData = getLicenseStatus();
       if (!licData.valid) { json(res, 200, { ok: true, licenseRequired: true, license: licData, hostVersion: HOST_VERSION, version: HOST_VERSION, build: BUILD_TAG }); return; }
@@ -5140,7 +5205,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       mkdirSync(work, { recursive: true });
       const isPdf = /\.pdf$/i.test(src);
       const pyF = join(work, isPdf ? 'fourrate_pdf.py' : 'fourrate.py');
-      writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY : FOURRATE_PY, 'utf8');
+      writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY_FIXED : FOURRATE_PY_FIXED, 'utf8');
       const out = join(work, 'fourrate.json');
       const rp = runPy([pyF, src, out], work);
       if (!rp.ok || !existsSync(out)) { json(res, 200, { ok: false, reason: '解析失败：' + String(rp.out || '').slice(0, 160) }); return; }
@@ -5949,7 +6014,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
               if (!/.(xlsx|xls|pdf)$/i.test(f2)) continue;
               const isPdf = /.pdf$/i.test(f2);
               const pyF = join(dir, isPdf ? 'fr_pdf.py' : 'fr.py');
-              writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY : FOURRATE_PY, 'utf8');
+              writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY_FIXED : FOURRATE_PY_FIXED, 'utf8');
               const outJ = join(dir, 'fr.json');
               const rp = runPy([pyF, f2, outJ], dir);
               if (!rp.ok || !existsSync(outJ)) continue;
@@ -7933,7 +7998,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           if (seen.indexOf(key) >= 0) continue;
           const isPdf = /\.pdf$/i.test(n);
           const pyF = join(work, isPdf ? 'fourrate_pdf.py' : 'fourrate.py');
-          writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY : FOURRATE_PY, 'utf8');
+          writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY_FIXED : FOURRATE_PY_FIXED, 'utf8');
           const out = join(work, 'fourrate.json');
           const rp = runPy([pyF, full, out], work);
           if (rp.ok && existsSync(out)) {
@@ -7953,6 +8018,52 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
             }
           }
           data.settings.fourrateSeen = (data.settings.fourrateSeen || []).concat([key]).slice(-60);
+          save(data);
+        }
+      }
+      /* 成绩分析会上传「一分四率表」压缩包/解压目录。不要等用户手动去下载目录找：
+         从 uploads/analysis 里的当前学科四率表直接读取「任课教师」，写回对应班级。 */
+      const subject = String((data.settings.profile || {}).subject || '').trim();
+      if (subject) {
+        const found = [];
+        const collect4 = (dir, depth) => {
+          if (depth > 7) return;
+          let ents = [];
+          try { ents = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+          for (const ent of ents) {
+            const full = join(dir, ent.name);
+            if (ent.isDirectory()) collect4(full, depth + 1);
+            else if (ent.isFile() && /四率|一分四率/i.test(ent.name) && /\.(xlsx|xls|pdf)$/i.test(ent.name)) found.push(full);
+          }
+        };
+        collect4(join(root0, 'teaching', 'my-workbench', 'uploads'), 0);
+        collect4(join(root0, 'teaching', 'my-workbench', 'analysis'), 0);
+        found.sort((a, b) => Number(b.indexOf('学校报表') >= 0) - Number(a.indexOf('学校报表') >= 0));
+        for (const full of found) {
+          const n = basename(full);
+          if (n.indexOf(subject) < 0) continue;
+          let st = null; try { st = statSync(full); } catch { continue; }
+          const key = 'upload2|' + full + '|' + st.size + '|' + Math.round(st.mtimeMs);
+          if (seen.indexOf(key) >= 0) continue;
+          const isPdf = /\.pdf$/i.test(n);
+          const pyF = join(work, isPdf ? 'fourrate_pdf.py' : 'fourrate.py');
+          writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY_FIXED : FOURRATE_PY_FIXED, 'utf8');
+          const out = join(work, 'fourrate.json');
+          const rp = runPy([pyF, full, out], work);
+          if (rp.ok && existsSync(out)) {
+            const rows = JSON.parse(readFileSync(out, 'utf8'));
+            let n2 = 0;
+            for (const r0 of rows || []) {
+              const cls = (data.classes || []).find((c) => sameClass(c.name, r0.className));
+              const tname = String(r0.teacher || '').trim();
+              if (!cls || !tname) continue;
+              cls.teacher = tname;
+              n2++;
+            }
+            if (n2) { log('四率表自动导入（成绩包）：' + n2 + ' 个班的任课老师（' + n + '）'); save(data); }
+          }
+          seen.push(key);
+          data.settings.fourrateSeen = (data.settings.fourrateSeen || []).concat([key]).slice(-80);
           save(data);
         }
       }

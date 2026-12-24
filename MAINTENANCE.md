@@ -379,3 +379,12 @@
 - 恢复现场：release/github-repo 已是 v2.4.6，复制回 my-workbench；profile 去掉坏掉的 canonical 重复依赖，保留 my-workbench link，刷新插件页并关/开 my-workbench 开关（UI 走正常 setup/load）→ 侧栏和 wb_* 工具恢复。未动数据。
 - 验证：新 `test/update-restart-flow.mjs` 增加 3 条静态守门（重开前 delete ELECTRON_RUN_AS_NODE；别名只 unlink junction + 保留源码；失败写回 manifest/lock/重连 junction）全部 PASS；在临时 DSH_HOME + 模拟 profile 中实跑修正后的 helper（simulate=true 跳过杀进程/重启）：alias my-workbench link → canonical 2.4.6 成功，源码保留、state done；再构造版本不匹配失败，manifest 与原 junction 完整还原、state error，源码仍在。旧 update-gate / behavior 测试再跑通过；ESLint 0；node --check 0。
 - 状态：本地 v2.4.7，等上传/发布（v2.4.6 已发布且带上述缺陷）。
+
+
+## 三十五、2026-12-24 v2.4.8 首次必建班级、任教班过滤、多班对比老师与生成报告
+- 课表导入识别预检改为「提醒不拦路」：逐条列出缺时间的实际行号和内容；确认按钮在只有提醒时可点，并提供「跳过 N 个问题行，导入其余」（只跳过时间不完整的行，连续重排节次，不瞎补时间）。
+- 首次设置必须至少创建 1 个任教班级，否则不能保存进入工作台。
+- 个人资料「任教班级」默认只显示用户创建/勾选的任教班；成绩分析自动带入的班级折叠在「显示成绩导入的其他班级」中。
+- 多班对比移除顶部考试下拉框；保留「选择考试」「导入四率表」和「同步成绩」。
+- 成绩包内含四率表时，自动从当前学科的表里读取「任课教师」，在对比表的班级后显示；修复四率解析器的转义错误以及 normalize 丢 class.teacher/fourrateSeen 的持久化问题。
+- 多班对比恢复「生成质量分析报告 PPT」按钮：使用整年级小题得分表生成 Word / Excel / PPT，输出后可打开或下载。
