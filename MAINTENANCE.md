@@ -422,3 +422,31 @@
 - 真实英语成绩包（2026109 九年级第一次月考，九7班，45人，71题，满分120）经隔离宿主 `/analysis/rebuild-run`：英语学科识别、报表定位、成绩解析、诊断、Word/Excel 生成（`英语成绩诊断报告.docx`/`英语成绩诊断数据.xlsx`）、自动同步 `exams.subject=英语 full=120`、按数学查询不串记录、非数学跳过数学练习，全部 PASS（`test/multi-subject-e2e.mjs`）。
 - 真实英语 Word/Excel：标题/页脚为英语，无「数学」，阈值 72/96/108，无 150 误报警告；数学对照仍保留 90/120/135 与原数学文案。
 - 真实整年级英语报告（Word/Excel/PPT）生成成功：标题「初中英语质量分析」，满分 120、阈值 72，无数学字样。
+
+
+## 三十八、2026-12-24 v2.5.1 安装/启动即准备运行环境 + 成绩分析全后台无新会话
+
+### 根因
+- `ensureBundledSkills` 原先只在目标目录不存在时复制一次：工作区已有旧技能时，插件升级后的新脚本永不生效（英语多学科脚本可能仍是旧版）。
+- 运行依赖靠第一功能触发才装：`ensureRapidOcrLibs` 只装 rapidocr 且同步阻塞，PyMuPDF（`fitz`）不在其安装列表；`lesson-template.docx` 未打入 npm 包（首次教案才从 GitHub 下载）；其它 Python 包也未统一自检。
+- 成绩分析仍保留多条 `handoff(ctx,...)` → `sessionController.create()/prompt()` 路径：数学变式直接模型失败会回退开新会话；旧的 `qitian/import`、`runSkillChain` 考点标注也会开新会话，导致会话列表出现新对话并可能触发权限/追问。
+
+### 修复
+- 新 `wbRunBootstrapInner/wbStartBootstrap/wbEnsureRuntimeReady`：插件每次 apply（安装/更新/启动）后 800ms 起在后台自动执行，不阻塞、不弹窗：
+  1. `ensureBundledSkills` 改为逐文件 SHA-256 增量同步（含新增/修改脚本），旧工作区立即拿到最新多学科脚本；
+  2. `lesson-template.docx` 重新纳入 package.json files（2.6MB，SHA 校验通过），并预置；缺包时仍回退原有下载；
+  3. 用当前 DSH Python 探测 `docx/openpyxl/pptx/lxml/PIL/numpy/fitz/requests/rapidocr_onnxruntime`，缺哪个就 `pip install --target <工作区>/pylibs` 装哪个，默认源失败自动试清华镜像；状态写 `.runtime-status.json`。
+- `publicData.runtime` 与 `GET /api/runtime/status` 暴露状态；前端安装后顶部显示「首次安装：后台正在自动准备运行环境」进度条，轮询到 ready/error 后刷新并提示一次；不会调用任何会话/审批。
+- `analysis/rebuild-run` 在后台任务开头 `await wbEnsureRuntimeReady(root())`：若安装后后台依赖未完成，先等它，仍不阻塞页面、不新开会话。
+- 彻底移除成绩分析路径自动开会话：
+  - `launchVariants`/`ensureVariants` 只走无头 `llm.stream` 直接生成变式；无可用模型则 skip 并提示，缺漏则 fail 保留已生成内容；不再 `startVariantPart` / session fallback；
+  - 旧 `qitian/import` 直接返回停用提示（不会开新对话；UI 已不调用它）；
+  - 旧 `runSkillChain` 考点标注 handoff 删除；
+  - `handoff` 函数保留但不被任何功能调用；系统提示词也删除「会开新会话」描述。
+- `ensureRapidOcrLibs` 的同步兜底升级为同时安装 `rapidocr_onnxruntime` + `PyMuPDF`，并避开启动后台安装期间的并发写。
+- 版本 2.5.1；skill VERSION 0.27.2；README 增补「自动环境准备」说明。
+
+### 验证
+- `node --check index.js/client.js/qitian.mjs`、ESLint 0。
+- 代码级 `await handoff(` 调用 0 个；`startVariantPart` 与 session fallback 已删除；`qitian/import` 与旧 topic handoff 不再创建会话。
+- 新 `test/bootstrap-and-headless.mjs`：在带真实 pylibs 的隔离工作区 apply 插件后 runtime 自动到 ready、技能被增量同步（旧脚本被覆盖）、模板预置成功、不调用 sessionController.create/prompt；真实英语成绩包 e2e 仍通过（不依赖 session）；现有 flow/timetable/retest/multi-subject 回归全部通过。

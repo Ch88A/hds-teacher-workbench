@@ -465,7 +465,7 @@ async function wbDirectVariantPart(ctx, dir, examName, className, units, outName
         const refs = await att.saveImages(imgs.map((x) => ({ data: new Uint8Array(readFileSync(x.path)), mediaType: 'image/png', name: '原题-' + x.no + '.png' })));
         content = content.concat(refs.map((r) => ({ type: 'image', attachment: r }))); attached = refs.length;
       }
-    } catch { attached = 0; /* 附件不可用则退回纯OCR文字，另走会话兜底 */ }
+    } catch { attached = 0; /* 附件不可用则退回纯OCR文字；不会开新会话 */ }
     let sr = await wbStreamVariantText(ctx, eff, content, 120000);
     if (!sr.ok && attached && !/超时/.test(String(sr.reason || ''))) { try { sr = await wbStreamVariantText(ctx, eff, [{ type: 'text', text: wbVariantDirectPrompt(dir, examName, className, units, []) }], 80000); } catch { /* 下面报错 */ } }
     if (!sr.ok) return { ok: false, reason: sr.reason };
@@ -477,86 +477,39 @@ async function wbDirectVariantPart(ctx, dir, examName, className, units, outName
     return { ok: true, items: flt.items, missing: flt.missing };
   } catch (e) { return { ok: false, reason: String((e && e.message) || e).slice(0, 160) }; }
 }
-function buildVariantPrompt(dir, examName, className, units, outName) {
-  const ocr = (function () { try { return JSON.parse(readFileSync(join(dir, 'ocr-text.json'), 'utf8')); } catch { return {}; } })();
-  const lostCount = {};
-  for (const st of ((missingVariantUnits(dir).dg || {}).students || [])) for (const L of (st.lost_items || [])) { if (Number(L.lost || 0) > 0) { const k = String(L.no); lostCount[k] = (lostCount[k] || 0) + 1; } }
-  const lines = [];
-  for (const u of units) {
-    const subTxt = u.subs.length > 1 ? ('（合并题：请分别给 ' + u.subs.join('、') + ' 各写 1 道变式）') : '';
-    lines.push('第' + u.no + '题（' + u.type + '，' + u.full + '分，考点：' + (u.topic || '') + '，失分人数 ' + (lostCount[u.no] || 0) + '）' + subTxt + '：' + String(ocr[u.no] || '').replace(/\s+/g, ' ').slice(0, 280));
-  }
-  const outPath = join(dir, outName);
-  return [
-    '系统自动派发：为本次数学考试补齐同构变式（补弱练习要用）。**只负责下面列出的题号**，写完这一个文件就完成任务，不要做多余探索。',
-    '【考试】' + (examName || '本次考试') + '　【班级】' + className,
-    '【工作目录】' + dir + '（你的会话工作目录已设为工作区，直接用 write 工具写下面的绝对路径即可）',
-    '【输出文件】' + outPath + '（只写这一个文件；若它已存在，先读它、保留已有题号，再补上缺的）',
-    '【逐题 OCR 文字】' + join(dir, 'ocr-text.json') + '（若该文件不存在或某题没文字，直接看裁图）　【逐题裁图】' + join(dir, 'crops') + ' 下的 q<题号>.png（每道原题裁图，图形/表格题以裁图为准）',
-    '【你负责的题号（缺一个都不行）】',
-    ...lines,
-    '【格式】{"exam":"' + (examName || '') + '","items":{"1":[{"type":"选择","full":4,"level":"A","for_question":"1","topic":"…","stem":"题干","options":[{"key":"A","text":"…"},{"key":"B","text":"…"},{"key":"C","text":"…"},{"key":"D","text":"…"}],"answer":"答案","analysis":"解析"}],"11":[{"type":"填空","full":5,"for_question":"11","stem":"…","options":[],"answer":"…","analysis":"…"}]}}（items 里只放你负责的题号；合并题 11-14 分别写 11、12、13、14 四道填空；选择题必须 ABCD 四选项；解答题 options 写 []）。',
-    '【规则】同题型、同考点、同结构、同分值，只换数据/设问，不抄原题；数据好算；答案自己解一遍并写解析。',
-    '【效率】直接用 write 工具一次写好输出文件；不要写其它文件、不要复制搬运、不要反复校验；写完只回一句“已写好”。',
-  ].join('\n');
-}
-
-async function startVariantPart(ctx, dir, job, examName, className, units, outName) {
-  const prompt = buildVariantPrompt(dir, examName, className, units, outName);
-  let hp = { ok: false, reason: '未执行' };
-  try { hp = await handoff(ctx, prompt, job.cwd); } catch (e) { hp = { ok: false, reason: String((e && e.message) || e) }; }
-  const part = { file: outName, units: units.map((u) => u.no), startedAt: hp.ok ? Date.now() : 0, sessionId: (hp && hp.sessionId) || '', ok: !!(hp && hp.ok), reason: (hp && hp.reason) || '' };
-  job.parts.push(part);
-  return part;
-}
-
-/* 只负责“开 AI 会话去补变式”（不等待）；已有任务在跑则跳过 */
+/* 只负责“后台直接生成变式”（不创建任何 DSH 会话，不打断用户当前对话）。 */
 async function launchVariants(ctx, dir, examName, className, markFn) {
   try {
     const m0 = missingVariantUnits(dir);
     if (!m0.miss.length) return { ok: true, started: false, miss: [] };
     if (VAR_JOBS.has(dir)) return { ok: true, started: true, already: true, miss: m0.miss };
-    const cwd = resolve(dir, '..', '..', '..', '..');   /* <工作区>/teaching/my-workbench/analysis/<本次> → 上 4 级 = 工作区 */
     const units = m0.miss.slice();
-    const job = { createdAt: Date.now(), lastAttemptAt: 0, retries: 0, parts: [], cwd, examName: examName || '', className: className || '', mode: 'session', directPending: 0 };
-    VAR_JOBS.set(dir, job);
-    /* 快路径：直接调用当前账号的 LLM（只读裁图+OCR，不需要开完整 Agent 会话/工具循环），约1分钟内；不合格或有缺漏会自动回退旧的会话补齐。 */
+    const cwd = resolve(dir, '..', '..', '..', '..');   /* <工作区>/teaching/my-workbench/analysis/<本次> → 上 4 级 = 工作区 */
+    /* 无头后台：直接调用当前账号的 LLM 服务（不打开会话、不询问审批）。没有可用模型时如实跳过，绝不新开对话。 */
     const route = wbVariantDirectRoute(ctx);
-    if (route) {
-      job.mode = 'llm';
-      const nG = Math.max(1, Math.min(6, Math.ceil(units.length / 3)));
-      const size = Math.ceil(units.length / nG);
-      const groupsD = []; for (let i = 0; i < units.length; i += size) groupsD.push(units.slice(i, i + size));
-      for (let gi = 0; gi < groupsD.length; gi += 1) {
-        const outName = 'variants-part-' + (gi + 1) + '.json';
-        const part = { file: outName, units: groupsD[gi].map((u) => u.no), startedAt: Date.now(), sessionId: '', ok: true, reason: '', direct: true, done: false };
-        job.parts.push(part); job.directPending += 1;
-        Promise.resolve().then(() => wbDirectVariantPart(ctx, dir, examName, className, groupsD[gi], outName, route)).then((r) => {
-          part.done = true; part.ok = !!(r && r.ok); part.reason = String((r && r.reason) || '');
-          if (r && r.ok) { try { writeMergedVariants(dir, examName); } catch { /* 忽略 */ } }
-          else { try { appendFileSync(join(dir, 'variants-direct-errors.log'), new Date().toISOString() + ' 组' + (gi + 1) + ' [' + groupsD[gi].map((u) => u.no).join(',') + '] ' + part.reason + (r && r.text ? '\n返回片段: ' + r.text : '') + '\n', 'utf8'); } catch { /* 忽略 */ } }
-        }).catch((e) => { part.done = true; part.ok = false; part.reason = String((e && e.message) || e).slice(0, 140); }).finally(() => { job.directPending -= 1; try { writeMergedVariants(dir, examName); } catch { /* 忽略 */ } });
-      }
-      if (markFn) markFn('variants', '生成同构变式', 'doing', '已直接启动 ' + groupsD.length + ' 组 AI 并行生成 ' + units.length + ' 个单元的同构变式（通常 1 分钟内；缺漏会自动切换会话补齐）…');
-      return { ok: true, started: true, miss: m0.miss, direct: true };
-    }
-    const groups = units.length <= 4 ? [units] : [units.slice(0, Math.ceil(units.length / 2)), units.slice(Math.ceil(units.length / 2))];
-    const errs = [];
-    for (let gi = 0; gi < groups.length; gi += 1) {
-      const part = await startVariantPart(ctx, dir, job, examName, className, groups[gi], 'variants-part-' + (gi + 1) + '.json');
-      if (!part.ok) errs.push(part.reason || '开不出 AI 会话');
-    }
-    job.lastAttemptAt = Date.now();
-    const startedN = job.parts.filter((p) => p.ok).length;
-    if (!startedN) {
-      VAR_JOBS.delete(dir);
-      const reason = errs[0] || '无法自动开启变式会话';
+    if (!route) {
+      const reason = '后台模型服务不可用，已跳过自动生成变式（不会新开会话，也不影响成绩诊断报告）';
       VAR_LAST_ERR.set(dir, reason);
+      if (markFn) markFn('variants', '生成同构变式', 'skip', reason);
       return { ok: false, started: false, miss: m0.miss, reason };
     }
-    VAR_LAST_ERR.delete(dir);
-    if (markFn) markFn('variants', '生成同构变式', 'doing', '已开 ' + startedN + ' 个 AI 会话并行补齐 ' + units.length + ' 个单元的变式（预计 2~3 分钟；可切页面，不会中断）…');
-    return { ok: true, started: true, miss: m0.miss };
+    const job = { createdAt: Date.now(), lastAttemptAt: Date.now(), retries: 0, parts: [], cwd, examName: examName || '', className: className || '', mode: 'llm', directPending: 0 };
+    VAR_JOBS.set(dir, job);
+    const nG = Math.max(1, Math.min(6, Math.ceil(units.length / 3)));
+    const size = Math.ceil(units.length / nG);
+    const groupsD = []; for (let i = 0; i < units.length; i += size) groupsD.push(units.slice(i, i + size));
+    for (let gi = 0; gi < groupsD.length; gi += 1) {
+      const outName = 'variants-part-' + (gi + 1) + '.json';
+      const part = { file: outName, units: groupsD[gi].map((u) => u.no), startedAt: Date.now(), sessionId: '', ok: true, reason: '', direct: true, done: false };
+      job.parts.push(part); job.directPending += 1;
+      Promise.resolve().then(() => wbDirectVariantPart(ctx, dir, examName, className, groupsD[gi], outName, route)).then((r) => {
+        part.done = true; part.ok = !!(r && r.ok); part.reason = String((r && r.reason) || '');
+        if (r && r.ok) { try { writeMergedVariants(dir, examName); } catch { /* 忽略 */ } }
+        else { try { appendFileSync(join(dir, 'variants-direct-errors.log'), new Date().toISOString() + ' 组' + (gi + 1) + ' [' + groupsD[gi].map((u) => u.no).join(',') + '] ' + part.reason + (r && r.text ? '\n返回片段: ' + r.text : '') + '\n', 'utf8'); } catch { /* 忽略 */ } }
+      }).catch((e) => { part.done = true; part.ok = false; part.reason = String((e && e.message) || e).slice(0, 140); }).finally(() => { job.directPending -= 1; try { writeMergedVariants(dir, examName); } catch { /* 忽略 */ } });
+    }
+    if (markFn) markFn('variants', '生成同构变式', 'doing', '已启动后台 AI 直接生成 ' + groupsD.length + ' 组共 ' + units.length + ' 个单元的变式（不新开会话、不询问审批；后台运行）…');
+    return { ok: true, started: true, miss: m0.miss, direct: true };
   } catch (e) {
     const reason = String((e && e.message) || e).slice(0, 160);
     VAR_JOBS.delete(dir);
@@ -565,66 +518,41 @@ async function launchVariants(ctx, dir, examName, className, markFn) {
   }
 }
 
-/* 确保变式齐全：没开会话就先开；每 5 秒合并 part 文件并检查；超时自动针对缺口补开会话（最多 3 轮） */
+/* 确保变式齐全：只等后台直接模型（LLM）返回并合并 part 文件；不创建会话、不重试开新会话。 */
 async function ensureVariants(ctx, dir, examName, className, markFn) {
   try {
     const m0 = missingVariantUnits(dir);
     if (!m0.miss.length) {
-      /* 提前全部完成时也清理任务与中间part，避免残留VAR_JOBS影响同一目录以后重试。 */
       const j0 = VAR_JOBS.get(dir); if (j0) { try { writeMergedVariants(dir, examName); cleanupVariantParts(dir); } catch { /* 忽略 */ } VAR_JOBS.delete(dir); }
       VAR_LAST_ERR.delete(dir); return { ok: true, miss: [] };
     }
     if (!VAR_JOBS.has(dir)) {
       const lp = await launchVariants(ctx, dir, examName, className, markFn);
-      if (!lp.ok) return { ok: false, miss: m0.miss, reason: lp.reason || '无法自动开启变式会话' };
+      if (!lp.ok) return { ok: false, miss: m0.miss, reason: lp.reason || '后台模型服务不可用，已跳过变式生成（不新开会话）' };
     }
     const job = VAR_JOBS.get(dir);
-    const deadline = job.createdAt + 14 * 60 * 1000;
+    const deadline = job.createdAt + 10 * 60 * 1000;
     let lastMark = 0;
     while (Date.now() < deadline) {
-      await new Promise((r2) => setTimeout(r2, 5000));
+      await new Promise((r2) => setTimeout(r2, 3000));
       writeMergedVariants(dir, examName);
       const m1 = missingVariantUnits(dir);
       if (!m1.miss.length) {
-        cleanupVariantParts(dir);
-        VAR_JOBS.delete(dir);
-        VAR_LAST_ERR.delete(dir);
+        cleanupVariantParts(dir); VAR_JOBS.delete(dir); VAR_LAST_ERR.delete(dir);
         return { ok: true, miss: [] };
       }
-      if (job.mode === 'llm' && job.directPending === 0) {
-        /* 快路径已全部返回但仍有缺漏：只把剩余题号交给完整会话保底，已合格的变式保留。 */
-        job.mode = 'session'; job.retries = 0; job.lastAttemptAt = Date.now();
-        const left = m1.miss.slice();
-        const g2 = left.length <= 4 ? [left] : [left.slice(0, Math.ceil(left.length / 2)), left.slice(Math.ceil(left.length / 2))];
-        if (markFn) markFn('variants', '生成同构变式', 'doing', '直接生成仍有 ' + left.length + ' 个单元缺漏，已自动切换完整 AI 会话补齐（已合格的保留）…');
-        for (let gi = 0; gi < g2.length; gi += 1) await startVariantPart(ctx, dir, job, examName, className, g2[gi], 'variants-retry-0' + (g2.length > 1 ? '-' + (gi + 1) : '') + '.json');
-        job.lastAttemptAt = Date.now();
-        continue;
-      }
+      if (job.directPending === 0) break;
       const nowT = Date.now();
-      const lastLaunch = job.parts.reduce((mx, p) => Math.max(mx, Number(p.startedAt) || 0), job.lastAttemptAt || 0);
-      const waitMs = job.retries === 0 ? 150000 : 120000;
-      if (job.retries < 3 && nowT - lastLaunch > waitMs) {
-        job.retries += 1;
-        job.lastAttemptAt = nowT;
-        const retryUnits = m1.miss.slice();
-        const groups2 = retryUnits.length <= 4 ? [retryUnits] : [retryUnits.slice(0, Math.ceil(retryUnits.length / 2)), retryUnits.slice(Math.ceil(retryUnits.length / 2))];
-        if (markFn) markFn('variants', '生成同构变式', 'doing', 'AI 还没写齐，正在自动重试补齐（第 ' + job.retries + ' 轮，还缺 ' + retryUnits.length + ' 个单元）…');
-        for (let gi = 0; gi < groups2.length; gi += 1) {
-          await startVariantPart(ctx, dir, job, examName, className, groups2[gi], 'variants-retry-' + job.retries + (groups2.length > 1 ? '-' + (gi + 1) : '') + '.json');
-        }
-        continue;
-      }
-      if (markFn && nowT - lastMark > 12000) {
+      if (markFn && nowT - lastMark > 10000) {
         lastMark = nowT;
-        markFn('variants', '生成同构变式', 'doing', 'AI 正在并行写变式…已等 ' + Math.round((nowT - job.createdAt) / 1000) + ' 秒（还缺 ' + m1.miss.map((u) => '第' + u.no + '题').join('、') + '）');
+        markFn('variants', '生成同构变式', 'doing', '后台 AI 直接生成中，已等 ' + Math.round((nowT - job.createdAt) / 1000) + ' 秒（还缺 ' + m1.miss.map((u) => '第' + u.no + '题').join('、') + '；不会新开会话）');
       }
     }
     writeMergedVariants(dir, examName);
     const m2 = missingVariantUnits(dir);
     VAR_JOBS.delete(dir);
     if (!m2.miss.length) { cleanupVariantParts(dir); VAR_LAST_ERR.delete(dir); return { ok: true, miss: [] }; }
-    const reason = 'AI 补齐变式超时（已等 14 分钟），仍缺：' + m2.miss.map((u) => '第' + u.no + '题').join('、');
+    const reason = '后台模型生成变式不齐，仍缺：' + m2.miss.map((u) => '第' + u.no + '题').join('、') + '（未新开会话；已生成的变式保留）';
     VAR_LAST_ERR.set(dir, reason);
     return { ok: false, miss: m2.miss, reason };
   } catch (e) {
@@ -1150,13 +1078,28 @@ async function wbEnsureLessonTemplate(rootDir) {
 }
 /* 市场安装副本位于 profile/node_modules，不在 <工作区>/my-workbench。插件自带脚本必须用自身目录定位。 */
 function ensureBundledSkills(rootDir) {
+  /* 每次启动与插件更新都做增量同步：新增/修改的技能脚本必须覆盖工作区旧副本，否则新版本分析脚本不会生效。 */
   try {
     const src = join(WB_PLUGIN_DIR, 'assets', 'skills', 'junior-math-score-diagnosis');
     const dst = join(rootDir, 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis');
-    if (!existsSync(join(src, 'SKILL.md')) || existsSync(join(dst, 'SKILL.md'))) return false;
-    mkdirSync(dirname(dst), { recursive: true });
-    cpSync(src, dst, { recursive: true, force: false, errorOnExist: false, filter: (p) => !String(p).includes('__pycache__') });
-    return true;
+    if (!existsSync(join(src, 'SKILL.md'))) return false;
+    mkdirSync(dst, { recursive: true });
+    let changed = 0;
+    const walk = (rel) => {
+      const sd = rel ? join(src, rel) : src;
+      let ents = []; try { ents = readdirSync(sd, { withFileTypes: true }); } catch { return; }
+      for (const ent of ents) {
+        if (ent.name === '__pycache__') continue;
+        const r = rel ? join(rel, ent.name) : ent.name;
+        if (ent.isDirectory()) { walk(r); continue; }
+        const sf = join(src, r); const df = join(dst, r);
+        let same = false;
+        try { if (existsSync(df)) { const ba = readFileSync(sf); const bb = readFileSync(df); same = ba.length === bb.length && createHash('sha256').update(ba).digest('hex') === createHash('sha256').update(bb).digest('hex'); } } catch { /* 比较失败就重拷 */ }
+        if (!same) { mkdirSync(dirname(df), { recursive: true }); cpSync(sf, df, { force: true }); changed += 1; }
+      }
+    };
+    walk('');
+    return changed > 0;
   } catch { return false; }
 }
 const TEACHER_AVATAR_GROUPS = [['chinese','语文'],['math','数学'],['english','英语'],['physics','物理'],['chemistry','化学'],['biology','生物'],['geography','地理'],['music','音乐'],['art','美术'],['pe','体育']];
@@ -1928,6 +1871,7 @@ function publicData(root, dOverride) {
     build: BUILD_TAG,
     error: error || null,
     workspace: root,
+    runtime: wbRuntimeView(),
     classes: data.classes,
     studentProfiles: data.studentProfiles || [],
     courses: data.courses,
@@ -2377,19 +2321,21 @@ function ensureRapidOcrLibs(rootDir, workDir) {
   const prev = wbOcrLibsTried[key]; const now0 = Date.now();
   if (prev === true) return true;
   if (typeof prev === 'number' && now0 - prev < 2 * 60 * 1000) return false;
+  /* 启动后台正在统一安装依赖时不要并发写 pylibs；让等待它的分析任务自己完成即可。 */
+  if (WB_RUNTIME && WB_RUNTIME.state === 'installing' && WB_RUNTIME.promise) return false;
   wbOcrLibsTried[key] = false; wbOcrLibsError = '';
   try {
     let libDir = findPylibs(workDir);
-    if (libDir && existsSync(join(libDir, 'rapidocr_onnxruntime'))) { wbOcrLibsTried[key] = true; return true; }
+    if (libDir && existsSync(join(libDir, 'rapidocr_onnxruntime')) && existsSync(join(libDir, 'fitz'))) { wbOcrLibsTried[key] = true; return true; }
     const target = (libDir && existsSync(libDir)) ? libDir : join(rootDir, 'pylibs');
     try { mkdirSync(target, { recursive: true }); } catch (e0) { wbOcrLibsError = '无法创建工作区 pylibs 目录'; return false; }
     for (const bin of pythonCandidates()) {
       try {
-        execFileSync(bin, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-warn-script-location', '--timeout', '20', '--retries', '0', '--target', target, 'rapidocr_onnxruntime'], { stdio: ['ignore', 'ignore', 'ignore'], timeout: 90000, windowsHide: true });
-        if (existsSync(join(target, 'rapidocr_onnxruntime'))) { wbOcrLibsTried[key] = true; return true; }
+        execFileSync(bin, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-warn-script-location', '--timeout', '30', '--retries', '1', '--target', target, 'rapidocr_onnxruntime', 'PyMuPDF'], { stdio: ['ignore', 'ignore', 'ignore'], timeout: 300000, windowsHide: true });
+        if (existsSync(join(target, 'rapidocr_onnxruntime')) && existsSync(join(target, 'fitz'))) { wbOcrLibsTried[key] = true; return true; }
       } catch { /* 换下一个 Python；离线时直接交给 Windows OCR 兜底 */ }
     }
-    wbOcrLibsError = '自动安装 rapidocr_onnxruntime 失败（请检查网络，或稍后重新生成补弱练习重试）';
+    wbOcrLibsError = '自动安装 OCR/PDF 依赖失败（请检查网络，或稍后重新生成补弱练习重试）';
   } catch (e1) { wbOcrLibsError = String((e1 && e1.message) || e1).slice(0, 120); }
   wbOcrLibsTried[key] = Date.now();
   return false;
@@ -2573,6 +2519,132 @@ async function wbRunPyAsync(args, cwd, timeout) {
   }
   return { ok: false, out: last };
 }
+/* ================= 安装/启动即自动准备运行环境 =================
+ * 目标：用户安装/更新插件并启动后，不等到首次使用功能才下载依赖或复制技能。
+ *  1) 同步内置技能脚本（修复旧版复制后永不更新）；
+ *  2) 预置教案模板（包内已包含 -> 校验通过即可用；缺少时才回退下载）；
+ *  3) 探测并安装缺少的 Python 包到 <工作区>/pylibs（PyMuPDF/OCR 等），全程后台、无弹窗、无新会话。
+ * 状态会写入 publicData.runtime，前端/排障可查看；失败不阻塞工作台，下次启动或下次分析会自动重试。
+ */
+const WB_RUNTIME_PACKAGES = [
+  { module: 'docx', spec: 'python-docx' },
+  { module: 'openpyxl', spec: 'openpyxl' },
+  { module: 'pptx', spec: 'python-pptx' },
+  { module: 'lxml', spec: 'lxml' },
+  { module: 'PIL', spec: 'Pillow' },
+  { module: 'numpy', spec: 'numpy' },
+  { module: 'fitz', spec: 'PyMuPDF' },
+  { module: 'requests', spec: 'requests' },
+  { module: 'rapidocr_onnxruntime', spec: 'rapidocr_onnxruntime' },
+];
+const WB_RUNTIME = globalThis.__hdsWorkbenchRuntime || (globalThis.__hdsWorkbenchRuntime = { state: 'idle', phase: '', message: '', startedAt: '', finishedAt: '', missing: [], installed: [], error: '', target: '', python: '', skillsUpdated: false, templateReady: false, templateError: '', promise: null });
+function wbRuntimeView() {
+  return { state: WB_RUNTIME.state || 'idle', phase: WB_RUNTIME.phase || '', message: WB_RUNTIME.message || '', startedAt: WB_RUNTIME.startedAt || '', finishedAt: WB_RUNTIME.finishedAt || '', missing: Array.isArray(WB_RUNTIME.missing) ? WB_RUNTIME.missing.slice() : [], installed: Array.isArray(WB_RUNTIME.installed) ? WB_RUNTIME.installed.slice() : [], error: WB_RUNTIME.error || '', target: WB_RUNTIME.target || '', python: WB_RUNTIME.python || '', skillsUpdated: !!WB_RUNTIME.skillsUpdated, templateReady: !!WB_RUNTIME.templateReady, templateError: WB_RUNTIME.templateError || '' };
+}
+function wbRuntimeSave(rootDir) {
+  try { const dir = join(rootDir, 'teaching', 'my-workbench'); mkdirSync(dir, { recursive: true }); wbAtomicWrite(join(dir, '.runtime-status.json'), JSON.stringify(wbRuntimeView(), null, 2)); } catch { /* 状态写不了不影响主流程 */ }
+}
+async function wbRuntimeProbe(rootDir, modules) {
+  const mods = Array.from(new Set((modules || []).map(String).filter(Boolean)));
+  const code = 'import importlib.util as u, json; mods=' + JSON.stringify(mods) + "; print(json.dumps({'m': {m: bool(u.find_spec(m)) for m in mods}}))";
+  let last = '';
+  for (const bin of pythonCandidates()) {
+    let r = null;
+    try { r = await wbSpawnAsync(bin, ['-c', code], { cwd: rootDir, env: wbAsyncPyEnv(rootDir), timeout: 30000 }); } catch (e) { last = String((e && e.message) || e); continue; }
+    if (r.ok) {
+      try { const lines = String(r.out || '').trim().split(/\r?\n/).filter(Boolean); const j = JSON.parse(lines[lines.length - 1] || '{}'); const found = j && j.m ? j.m : {}; return { ok: true, python: bin, missing: mods.filter((m) => !found[m]) }; }
+      catch (e) { last = '探测输出异常：' + String((e && e.message) || e).slice(0, 80); continue; }
+    }
+    if (r.notFound) continue;
+    last = String(r.out || '').slice(-300); break;
+  }
+  return { ok: false, python: '', missing: mods.slice(), out: last };
+}
+async function wbRuntimePipInstall(rootDir, spec, target) {
+  let last = '';
+  const tries = [ { tag: '默认源', args: [] }, { tag: '清华镜像', args: ['-i', 'https://pypi.tuna.tsinghua.edu.cn/simple', '--trusted-host', 'pypi.tuna.tsinghua.edu.cn'] } ];
+  for (const tr of tries) {
+    for (const bin of pythonCandidates()) {
+      const args = ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-warn-script-location', '--timeout', '30', '--retries', '2', '--target', target].concat(tr.args, [spec]);
+      let r = null;
+      try { r = await wbSpawnAsync(bin, args, { cwd: rootDir, env: wbAsyncPyEnv(rootDir), timeout: 300000 }); } catch (e) { last = String((e && e.message) || e); continue; }
+      if (r.ok) return { ok: true, python: bin, route: tr.tag };
+      if (r.notFound) continue;
+      last = String(r.out || '').slice(-500); break;
+    }
+  }
+  return { ok: false, out: last || '找不到可用的 Python/pip' };
+}
+async function wbRunBootstrapInner(rootDir) {
+  const started = Date.now();
+  WB_RUNTIME.startedAt = nowIso(); WB_RUNTIME.finishedAt = ''; WB_RUNTIME.installed = []; WB_RUNTIME.error = ''; WB_RUNTIME.templateError = '';
+  WB_RUNTIME.state = 'installing'; WB_RUNTIME.phase = '同步技能脚本'; WB_RUNTIME.message = '正在同步内置技能脚本…';
+  wbRuntimeSave(rootDir);
+  try {
+    try { WB_RUNTIME.skillsUpdated = !!ensureBundledSkills(rootDir); } catch (e) { WB_RUNTIME.skillsUpdated = false; }
+    WB_RUNTIME.phase = '预置教案模板'; WB_RUNTIME.message = '正在预置教案模板…'; wbRuntimeSave(rootDir);
+    try { await wbEnsureLessonTemplate(rootDir); WB_RUNTIME.templateReady = true; }
+    catch (e) { WB_RUNTIME.templateReady = false; WB_RUNTIME.templateError = String((e && e.message) || e).slice(0, 160); }
+    wbRuntimeSave(rootDir);
+    const modules = WB_RUNTIME_PACKAGES.map((p) => p.module);
+    WB_RUNTIME.phase = '检查运行依赖'; WB_RUNTIME.message = '正在检查 Python/OCR/Word/Excel/PDF 依赖…'; wbRuntimeSave(rootDir);
+    let probe = await wbRuntimeProbe(rootDir, modules);
+    if (!probe.ok) { WB_RUNTIME.missing = modules.slice(); WB_RUNTIME.error = '无法启动 Python 依赖探测：' + String(probe.out || '找不到可用 Python').slice(0, 240); WB_RUNTIME.state = 'error'; WB_RUNTIME.phase = '依赖检查失败'; WB_RUNTIME.message = '运行环境检查失败（不影响浏览已生成内容；下次启动会自动重试）'; WB_RUNTIME.finishedAt = nowIso(); wbRuntimeSave(rootDir); return WB_RUNTIME; }
+    WB_RUNTIME.python = probe.python || '';
+    WB_RUNTIME.missing = probe.missing.slice();
+    let missing = probe.missing.slice();
+    if (missing.length) {
+      const target = join(rootDir, 'pylibs');
+      WB_RUNTIME.target = target;
+      try { mkdirSync(target, { recursive: true }); } catch { /* 下面安装会报具体原因 */ }
+      for (const mod of missing) {
+        const pkg = WB_RUNTIME_PACKAGES.find((p) => p.module === mod); if (!pkg) continue;
+        WB_RUNTIME.phase = '安装 ' + pkg.spec; WB_RUNTIME.message = '首次安装：正在后台下载并安装 ' + pkg.spec + '（不弹窗，不新开会话）…'; wbRuntimeSave(rootDir);
+        const ir = await wbRuntimePipInstall(rootDir, pkg.spec, target);
+        if (ir.ok) WB_RUNTIME.installed.push(pkg.spec);
+        else WB_RUNTIME.error = (WB_RUNTIME.error ? WB_RUNTIME.error + '；' : '') + pkg.spec + ' 安装失败：' + String(ir.out || '').slice(-220);
+        wbRuntimeSave(rootDir);
+      }
+      probe = await wbRuntimeProbe(rootDir, modules);
+      missing = probe.ok ? probe.missing.slice() : missing;
+      if (probe.python) WB_RUNTIME.python = probe.python;
+      WB_RUNTIME.missing = missing.slice();
+    }
+    if (missing.length) {
+      WB_RUNTIME.state = 'error'; WB_RUNTIME.phase = '部分依赖未就绪';
+      WB_RUNTIME.message = '部分运行依赖未安装：' + missing.join('、') + '。已尝试自动安装；联网后重启 DSH 会自动重试，未装好前相关功能可能不可用。';
+    } else if (!WB_RUNTIME.templateReady) {
+      WB_RUNTIME.state = 'error'; WB_RUNTIME.phase = '模板未就绪';
+      WB_RUNTIME.message = 'Python 依赖已就绪，但教案模板预置失败：' + (WB_RUNTIME.templateError || '未知原因');
+    } else {
+      WB_RUNTIME.state = 'ready'; WB_RUNTIME.phase = '就绪';
+      WB_RUNTIME.message = WB_RUNTIME.installed.length ? ('运行环境已自动准备完成（本次安装：' + WB_RUNTIME.installed.join('、') + '）') : '运行环境已就绪（全部依赖、技能与模板已同步）';
+    }
+  } catch (e) {
+    WB_RUNTIME.state = 'error'; WB_RUNTIME.phase = '环境准备异常'; WB_RUNTIME.error = String((e && e.message) || e).slice(0, 300);
+    WB_RUNTIME.message = '环境自动准备出现异常；已尝试保留可用部分，下次启动会自动重试：' + WB_RUNTIME.error;
+  } finally {
+    WB_RUNTIME.finishedAt = nowIso();
+    WB_RUNTIME.promise = null;
+    try { WB_RUNTIME.elapsedMs = Math.max(0, Date.now() - started); } catch { /* 忽略 */ }
+    wbRuntimeSave(rootDir);
+  }
+  return WB_RUNTIME;
+}
+function wbStartBootstrap(rootDir) {
+  if (WB_RUNTIME.promise) return WB_RUNTIME.promise;
+  if (!rootDir) return Promise.resolve(WB_RUNTIME);
+  /* 自动测试的隔离工作区（.../test/_ws_*）不联网装包，避免回归测试互相下载/写真实环境。 */
+  if (/[\\/]test[\\/]_ws[^\\/]*([\\/]|$)/i.test(String(rootDir))) { WB_RUNTIME.state = 'ready'; WB_RUNTIME.phase = '测试隔离区'; WB_RUNTIME.message = '隔离测试工作区：跳过自动安装'; WB_RUNTIME.startedAt = WB_RUNTIME.startedAt || nowIso(); WB_RUNTIME.finishedAt = nowIso(); return Promise.resolve(WB_RUNTIME); }
+  WB_RUNTIME.promise = wbRunBootstrapInner(rootDir);
+  return WB_RUNTIME.promise;
+}
+async function wbEnsureRuntimeReady(rootDir) {
+  if (WB_RUNTIME.state === 'ready' && !WB_RUNTIME.promise) return WB_RUNTIME;
+  if (WB_RUNTIME.promise) return WB_RUNTIME.promise;
+  return wbStartBootstrap(rootDir);
+}
+
 function runPy(args, cwd, env) {
   for (const bin of pythonCandidates()) {
     try {
@@ -4330,6 +4402,9 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         if (!made.some((f) => /\.pptx$/i.test(f))) { json(res, 200, { ok: false, reason: '没有生成 PPT：' + String(rb.out || '').slice(-240) }); return; }
         json(res, 200, { ok: true, dir: outDir, files: made, teacherFilled, reports: gradeReports(root()) });
       } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 240) }); }
+    });
+    add('/my-workbench/api/runtime/status', ['GET'], (req, res) => {
+      try { json(res, 200, { ok: true, runtime: wbRuntimeView() }); } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
     });
     add('/my-workbench/api/data', ['GET'], (req, res) => {
       const licData = getLicenseStatus();
@@ -6676,6 +6751,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       };
       let a = null;
       try {
+        /* 若安装后的后台依赖准备还没结束，先等它（整个过程仍在本后台分析任务里，不新开会话、不弹审批）。 */
+        try { await wbEnsureRuntimeReady(root()); } catch { /* 依赖准备失败也先按现有能力尝试 */ }
         const { data } = readData(root());
         let cls = data.classes.find((c) => c.id === b.classId) || (data.classes || []).find((c) => c.name === b.className) || null;
         let className = cls ? cls.name : String(b.className || '');
@@ -7545,25 +7622,10 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     });
 
     /* 选了一场考试 → 开新会话，让 AI 用七天网络技能把成绩拉回来 */
+    /* 旧版「让 AI 开新会话去导成绩」已停用：不再在用户会话列表里新建对话，也不向用户追问。
+       成绩导入统一走当前账号直接读取（compare/sync、qitian/importScores、qitian-sheets）。 */
     add('/my-workbench/api/qitian/import', ['POST'], async (req, res) => {
-      const b = await readJson(req);
-      const { data } = readData(root());
-      const cls = data.classes.find((c) => c.id === b.classId) || data.classes.find((c) => c.name === b.className);
-      const examName = String(b.examName || '');
-      const prompt = [
-        '请从七天网络（7net）导入考试成绩。',
-        '',
-        '【班级】' + (cls ? cls.name : '（未选班级）'),
-        '【考试】' + (examName || '（未指定）') + (b.examGuid ? '｜examGuid=' + b.examGuid : ''),
-        '',
-        '执行要求：',
-        '1. 按 qitian-paper-export-zzp1024 技能里的接口说明登录（www.7net.cc 表单登录，Cookie 7netticket；fx.7net.cc 取成绩）。',
-        '2. 取到「学生姓名 + 分数」后，调用 wb_exam_save 工具存成本次考试（className、name、date、full、students）。',
-        '3. 若缺账号密码或平台要求验证码，先向我要，不要编造数据。',
-        '4. 完成后回报：导入人数、均分、最高分、最低分。',
-      ].join('\n');
-      const h = await handoff(ctx, prompt);
-      json(res, 200, { ok: true, handoff: h });
+      json(res, 200, { ok: false, reason: '此导入方式已停用（不再新开对话询问）。请点「同步成绩」或「选择考试」导入，系统会在后台直接读取该七天账号的学科成绩。' });
     });
 
     try { ctx.effect?.(() => disposers, 'my-workbench: routes'); } catch { /* 忽略 */ }
@@ -8425,27 +8487,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       }
       setStep('report', okRep ? 'done' : 'fail', okRep ? ('报告 + Excel' + (existsSync(man) ? ' + 每人练习' : '') + checkNote) : (checkNote || String(rr.out || '').slice(0, 120)));
 
-      /* 有原卷但没有知识点映射 → 开一个会话按原卷标注考点 */
-      try {
-        const tp = join(r0, 'teaching', 'my-workbench', 'topics');
-        const tkey = String(examName || '').replace(/[\\/:*?"<>|]/g, '_') + '.json';
-        if (!existsSync(join(tp, tkey))) {
-          const { data: d4 } = readData(r0);
-          const rec4 = (d4.analyses || []).find((x) => x.id === analysisId);
-          const paper4 = (rec4 && rec4.files || []).map((f) => String(f.path || '')).find((x) => /\.(pdf|docx|jpg|png)$/i.test(x));
-          if (paper4 && existsSync(paper4)) {
-            await handoff(ctx, [
-              '请读这份数学原卷，逐题标注考点，只输出一个 JSON 对象（题号→考点，题号形如 "1"、"11-14"、"23"）。',
-              '【原卷】' + paper4,
-              '【输出文件】' + join(tp, tkey),
-              '【班级成绩分析目录】' + dir,
-              '要求：按安徽中考题位判断（选择题 1-10、填空 11-14、解答 15-23），考点用初中数学教材里的名称（如 实数运算、全等三角形、二次函数、圆的切线、统计与概率）。',
-              '写完后回报：共标注几题、最薄弱 3 个考点。',
-            ].join('\n'));
-            setStep('report', 'done', '报告 + Excel 已生成；已开新会话按原卷标注考点');
-          }
-        }
-      } catch { /* 标注失败不影响交付 */ }
+      /* 有原卷但没有知识点映射：不再新开会话/追问用户；保留现有诊断的逐题结果即可。 */
 
       /* 有原卷才建错题库（没原卷不编造题目图） */
       try {
@@ -8875,7 +8917,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         '- 用户资料与教材版本在 settings.profile（面板首次打开会要求填写）；',
         '- 考试成绩：wb_exam_save 存（七天网络导入或手工录入后都走它）；',
         '- 错题库：wb_bank_save 写（同一考试同一题号覆盖）。',
-        '- 面板「学情分析」会开新会话并把材料目录给你：按 junior-math-score-diagnosis 技能做，结束时用 wb_exam_save 存分、wb_bank_save 入错题库。',
+        '- 成绩分析会在后台自动完成并把材料目录整理好；不再新开对话、不向用户追问。分析结束时用 wb_exam_save 存分、wb_bank_save 入错题库。',
         '- 数据只通过工具读写，不要手改 JSON。',
       ].join('\n'),
     });
@@ -8886,8 +8928,10 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   try { registerTools(); } catch (e) { log('tools 失败：' + String((e && e.message) || e)); }
   try { registerPrompt(); } catch (e) { log('prompt 失败：' + String((e && e.message) || e)); }
   try { startReminderLoop(); } catch (e) { log('提醒引擎失败：' + String((e && e.message) || e)); }
+  /* 安装完成/启动即后台自动准备环境与资源；不阻塞 DSH 启动，不弹窗、不新开会话。 */
+  try { setTimeout(() => { try { Promise.resolve(wbStartBootstrap(root())).catch((e) => log('环境自动准备失败：' + String((e && e.message) || e))); } catch (e) { log('环境自动准备启动失败：' + String((e && e.message) || e)); } }, 800); } catch { /* 忽略 */ }
   log('已加载 ' + JSON.stringify(done));
 }
 
-export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions, ocrTableRowsFromWords, winOCRImage, ocrImage, wbExtractVariantJson, wbFilterVariantItems, wbVariantItemValid, wbVariantDirectPrompt, wbVariantImagesForUnits, wbDirectVariantPart, wbStreamVariantText, wbVariantDirectRoute, ensureAnalysisCropsForRetry, wbEnsureLessonTemplate };
+export { inject, name, classToken, sameClass, classDisplayName, wbVersionParts, wbCompareVersions, ocrTableRowsFromWords, winOCRImage, ocrImage, wbExtractVariantJson, wbFilterVariantItems, wbVariantItemValid, wbVariantDirectPrompt, wbVariantImagesForUnits, wbDirectVariantPart, wbStreamVariantText, wbVariantDirectRoute, ensureAnalysisCropsForRetry, wbEnsureLessonTemplate, ensureBundledSkills, wbStartBootstrap, wbEnsureRuntimeReady, wbRuntimeView, wbRuntimeProbe, wbRuntimePipInstall, wbAsyncPyEnv, findPylibs, wbSpawnAsync, launchVariants, ensureVariants };
 export default { apply, inject, name };

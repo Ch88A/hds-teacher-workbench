@@ -7451,6 +7451,28 @@ window.__ModuleLoader__.load({
         try { if (toastTimerRef.current) clearTimeout(toastTimerRef.current); } catch (e0) { /* 忽略 */ }
         toastTimerRef.current = setTimeout(() => { toastTimerRef.current = null; setToast(null); }, Number(ms) || 3600);
       }
+      /* 安装后后台环境准备进度：只在未就绪时轮询；完成/失败后刷新数据并提示一次，不弹窗也不新开会话。 */
+      const rtStateNow = data && data.runtime ? String(data.runtime.state || '') : '';
+      useEffect(() => {
+        if (!rtStateNow || rtStateNow === 'ready' || rtStateNow === 'idle' || rtStateNow === 'error') return undefined;
+        let alive = true;
+        const tickRt = async () => {
+          try {
+            const r = await getRaw('runtime/status');
+            if (!alive || !r || !r.ok || !r.runtime) return;
+            const st = r.runtime;
+            if (st.state === 'ready') {
+              try { const v = await getJSON('data'); if (alive && v) { try { dataSigRef.current = JSON.stringify(v); } catch (e0) { /* 忽略 */ } setData(v); } } catch (e0) { /* 忽略 */ }
+              say('运行环境已自动准备完成：成绩分析、OCR、教案等功能可直接使用', false, 4200);
+            } else if (st.state === 'error') {
+              try { const v = await getJSON('data'); if (alive && v) { try { dataSigRef.current = JSON.stringify(v); } catch (e0) { /* 忽略 */ } setData(v); } } catch (e0) { /* 忽略 */ }
+              say('部分运行依赖自动安装未完成：' + String(st.message || '请检查网络后重启 DSH').slice(0, 150), true, 6500);
+            }
+          } catch (e0) { /* 静默重试 */ }
+        };
+        const tr = setInterval(tickRt, 2500);
+        return () => { alive = false; clearInterval(tr); };
+      }, [rtStateNow]);
       async function mutate(path, body, okMsg) {
         const r = await postJSON(path, body);
         await load();
@@ -7616,6 +7638,14 @@ window.__ModuleLoader__.load({
         });
       }
 
+      const rtNow = data && data.runtime;
+      const rtNotReady = !!(rtNow && rtNow.state && rtNow.state !== 'ready' && rtNow.state !== 'idle');
+      const runtimeBanner = rtNotReady ? h('div', { className: 'wb-panel', role: 'status', 'aria-live': 'polite', style: { marginBottom: '10px', border: '1px solid ' + (rtNow.state === 'error' ? '#F5C2C7' : '#B9DEDF'), background: rtNow.state === 'error' ? '#FFF5F5' : '#F0F8F8' } },
+        h('div', { style: { fontSize: '13px', fontWeight: 600, color: rtNow.state === 'error' ? '#b4232c' : '#0F5C65' } }, rtNow.state === 'error' ? '部分运行环境未自动准备好' : '首次安装：后台正在自动准备运行环境'),
+        h('div', { style: { fontSize: '12px', color: '#4a5058', marginTop: '4px', lineHeight: 1.65 } }, String(rtNow.message || '正在同步内置技能、模板与 Python/OCR/PDF 依赖，不需操作，不会弹窗或新建对话…')),
+        rtNow.state === 'error' && rtNow.error ? h('div', { style: { fontSize: '11.5px', color: '#8a5a00', marginTop: '4px', lineHeight: 1.6, wordBreak: 'break-all' } }, String(rtNow.error).slice(0, 360)) : null,
+      ) : null;
+
       const navDefs = [['home', '工作台', '🏠'], ['course', '课程表', '📅'], ['analysis', '班级成绩分析', '📊'], ['class', '班级学情', '🏫'], ['student', '学生信息', '🎓'], ['seat', '座位表', '🪑'], ['bank', '错题库', '📚'], ['compare', '多班对比', '⚖️'], ['lesson', '教案工坊', '📝'], ['shuoti', '中考说题', '🎤']];
       const NAV_COLORS = {
         search: ['#0F7A80', '#E7F4F3'], home: ['#0F7A80', '#E7F4F3'], course: ['#3F6FE0', '#EAF0FE'], class: ['#0E86AD', '#E7F4FA'],
@@ -7669,6 +7699,7 @@ window.__ModuleLoader__.load({
               transition: 'opacity .08s ease',
             },
           },
+            runtimeBanner,
             body,
           ),
         ),
