@@ -3130,7 +3130,7 @@ export function apply(ctx) {
     })();
     return wbUpdateInFlight;
   }
-  /* ---------- 更新门：一键下载、显示进度、自动热安装并自动刷新 ---------- */
+  /* ---------- 更新门：下载 → 下载完成后由用户确认 → 重启安装 ---------- */
   let wbAutoState = null;
   let wbAutoRunning = false;
   let wbAutoAbort = null;
@@ -3155,9 +3155,7 @@ export function apply(ctx) {
     return a;
   };
   const wbAutoFileSha = (file) => { try { return createHash('sha256').update(readFileSync(file)).digest('hex'); } catch { return ''; } };
-  const wbAutoPruneDownloads = (dir, keepName) => {
-    try { for (const f of readdirSync(dir)) if (/^hds-teacher-workbench-.*\.tgz$/i.test(f) && f !== keepName) rmSync(join(dir, f), { force: true }); } catch { /* 忽略 */ }
-  };
+  const wbAutoPruneDownloads = (dir, keepName) => { /* 不再删除旧 tgz：安装后 profile 的依赖可能指向本地 file: tgz，删掉会让下次启动重装失败。保留约 1MB/版的安装包。 */ };
   const wbAutoPickAsset = (st) => {
     const arr = (st && Array.isArray(st.assets)) ? st.assets : [];
     const want = 'hds-teacher-workbench-' + String((st && st.latestVersion) || '') + '.tgz';
@@ -3165,43 +3163,45 @@ export function apply(ctx) {
       || arr.find((a) => a && a.name === 'hds-teacher-workbench.tgz' && /^https:\/\/github\.com\//.test(String(a.url || '')))
       || null;
   };
-  async function wbAutoInstallUpdate(file, version) {
+  async function wbAutoOwnedBundle() {
     const pm = svcOf(ctx, 'pluginManager');
-    if (!pm || typeof pm.listBundles !== 'function' || typeof pm.removeBundle !== 'function' || typeof pm.installBundle !== 'function') throw new Error('当前 DSH 没有可用的插件管理服务，无法自动安装');
+    if (!pm || typeof pm.listBundles !== 'function') return null;
     let list = [];
     try { list = await pm.listBundles({}); } catch { list = []; }
     if (!Array.isArray(list)) list = Array.isArray(list && list.entries) ? list.entries : [];
-    const owned = list.filter((b) => b && b.installed && (b.name === 'hds-teacher-workbench' || (Array.isArray(b.rows) && b.rows.some((r) => r && r.moduleName === 'hds-teacher-workbench'))));
-    const ours = owned.find((b) => b.enabled) || owned[0];
-    if (!ours) throw new Error('没有在 DSH 中找到当前工作台插件，无法自动安装');
-    if (!ours.removable) throw new Error('当前工作台插件不允许自动替换（' + String(ours.readOnlyReason || 'readonly') + '），请手动更新');
-    const previousSource = String(ours.source || '');
-    const previousVersion = String(ours.version || '');
-    let removed = false;
+    const owned = list.filter((x) => x && x.installed && (x.name === 'hds-teacher-workbench' || (Array.isArray(x.rows) && x.rows.some((r) => r && r.moduleName === 'hds-teacher-workbench'))));
+    return owned.find((x) => x.enabled) || owned[0] || null;
+  }
+  function wbAutoRuntimeInfo() {
+    /* DSH Desktop 把 [runtimeDir, profileDir, ...] 交给 Host；打包的 DSH CLI 在 runtimeDir 内。仅桌面版能自动重启。 */
+    const runtimeDir = String(process.argv[2] || '');
+    const profileDir = String(process.argv[3] || '');
+    const cli = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+    const helper = join(WB_PLUGIN_DIR, 'restart-helper.mjs');
+    if (!runtimeDir || !profileDir || !existsSync(cli) || !existsSync(helper)) return null;
+    return { cli, runtimeDir, profileDir, profileName: basename(profileDir), exe: process.execPath, mainPid: process.ppid, hostPid: process.pid, helper, pnpmPath: String(process.argv[5] || ''), nodeBin: String(process.argv[6] || '') };
+  }
+  function wbAutoBeginRestartInstall() {
+    const st = wbAutoRead();
+    if (!st || st.state !== 'downloaded') throw new Error(st && st.state === 'restarting' ? '已经在重启安装了，请稍候。' : '当前没有已下载完成的安装包，请先下载最新版。');
+    const file = String(st.filePath || ''); const version = String(st.latestVersion || ''); const expected = String(st.sha256 || '').toLowerCase();
+    if (!file || !existsSync(file)) throw new Error('下载的安装包不存在，请重新下载。');
+    if (!expected || wbAutoFileSha(file) !== expected) throw new Error('安装包校验信息不匹配，请重新下载。');
+    const info = wbAutoRuntimeInfo();
+    if (!info) throw new Error('当前 DSH 环境不支持自动重启安装。请完全退出 DSH 后重新打开，再试一次。');
+    const logFile = join(root(), 'teaching', 'my-workbench', '.auto-update.restart.log');
+    const payload = Object.assign({ file, expectedName: 'hds-teacher-workbench', version, bundleName: String(st.bundleName || ''), stateFile: wbAutoStateFile(), logFile }, info);
+    wbAutoWrite({ state: 'restarting', phase: 'restart', message: '正在重启 DSH 并安装 v' + version + '…', error: '', restartStartedAt: nowIso() });
+    let child;
     try {
-      wbAutoWrite({ state: 'installing', phase: 'removing', message: '正在停用旧版并准备安装 ' + version + '…', bundleName: ours.name, previousVersion, previousSource, error: '' });
-      const rm = await pm.removeBundle(ours.name);
-      if (rm && rm.error) throw new Error('停用旧版失败：' + (rm.error.diagnostic || rm.error.code || 'unknown'));
-      removed = true;
-      wbAutoWrite({ state: 'installing', phase: 'installing', message: '正在安装 v' + version + '…' });
-      const ins = await pm.installBundle(file, { requestId: 'mywb-auto-' + Date.now().toString(36), expected: { name: 'hds-teacher-workbench', version } });
-      const app = String((ins && ins.application) || '');
-      if (app === 'failed' || app === 'cancelled' || (ins && ins.error)) throw new Error('安装失败：' + ((ins && ins.error && (ins.error.diagnostic || ins.error.code)) || app || 'unknown'));
-      if (app === 'restart-required') {
-        wbAutoWrite({ state: 'restart-required', message: '新版本 ' + version + ' 已安装，但 DSH 需要完全退出再重新打开才会生效（只刷新页面不生效）。', application: app });
-        return;
-      }
-      wbAutoWrite({ state: 'done', phase: 'done', message: '已升级到 v' + version + '，正在刷新…', application: app || 'applied', installedVersion: String((ins && ins.version) || version) });
+      child = spawn(info.exe, [info.helper, JSON.stringify(payload)], { detached: true, stdio: 'ignore', windowsHide: true, env: Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1' }) });
+      child.on('error', (e) => { try { wbAutoWrite({ state: 'error', phase: 'error', message: '重启安装没有启动', error: String((e && e.message) || e).slice(0, 500) }); } catch { /* 忽略 */ } });
+      child.unref();
     } catch (e) {
-      let rec = '';
-      if (removed && previousSource) {
-        try {
-          await pm.installBundle(previousSource, { requestId: 'mywb-restore-' + Date.now().toString(36), expected: { name: 'hds-teacher-workbench', version: previousVersion } });
-          rec = '已尝试恢复旧版。';
-        } catch (e2) { rec = '恢复旧版也失败：' + String((e2 && e2.message) || e2).slice(0, 150); }
-      }
-      throw new Error(String((e && e.message) || e) + (rec ? '（' + rec + '）' : ''));
+      wbAutoWrite({ state: 'error', phase: 'error', message: '重启安装没有启动', error: String((e && e.message) || e).slice(0, 500) });
+      throw e;
     }
+    return true;
   }
   async function wbAutoUpdateRun() {
     try {
@@ -3217,13 +3217,13 @@ export function apply(ctx) {
       const dir = join(root(), 'teaching', 'my-workbench', 'updates'); mkdirSync(dir, { recursive: true });
       const safeName = basename(asset.name).replace(/[^\w.\-]+/g, '_');
       const file = join(dir, safeName);
-      /* 上次已经完整下载过（例如安装步骤失败重试）：哈希一致就直接本地安装，不再重新下载。 */
+      /* 上次已经完整下载过：哈希一致就直接标记为下载完成，等待用户确认，不自动安装。 */
       try {
         if (existsSync(file) && statSync(file).size >= 50000) {
           const csize = statSync(file).size; const csha = wbAutoFileSha(file);
           if ((!Number(asset.size) || csize === Number(asset.size)) && (!wantSha || csha === wantSha)) {
-            wbAutoWrite({ state: 'installing', phase: 'installing', latestVersion: pub.latestVersion, currentVersion: pub.currentVersion, downloaded: csize, total: csize, percent: 100, filePath: file, fileName: safeName, sha256: csha, route: '本地缓存', message: '已找到完整安装包，跳过下载，正在安装 v' + pub.latestVersion + '…', error: '' });
-            await wbAutoInstallUpdate(file, pub.latestVersion);
+            let bName = ''; try { const ob = await wbAutoOwnedBundle(); bName = ob ? String(ob.name || '') : ''; } catch { /* 忽略 */ }
+            wbAutoWrite({ state: 'downloaded', phase: 'downloaded', latestVersion: pub.latestVersion, currentVersion: pub.currentVersion, downloaded: csize, total: csize, percent: 100, filePath: file, fileName: safeName, sha256: csha, route: '本地缓存', bundleName: bName, message: '下载已完成', downloadedAt: nowIso(), error: '' });
             wbAutoPruneDownloads(dir, safeName);
             return;
           }
@@ -3271,8 +3271,8 @@ export function apply(ctx) {
       if (wantSha && gotSha !== wantSha) throw new Error('安装包校验失败（SHA-256 不一致），已停止安装');
       if (gotN < 50000) throw new Error('下载的安装包异常（只有 ' + gotN + ' 字节）');
       writeFileSync(file, Buffer.concat(chunksOut), { mode: 0o600 });
-      wbAutoWrite({ state: 'installing', phase: 'installing', latestVersion: pub.latestVersion, currentVersion: pub.currentVersion, downloaded: gotN, total: gotN, percent: 100, filePath: file, fileName: safeName, sha256: gotSha, message: '下载完成，正在安装 v' + pub.latestVersion + '…', error: '' });
-      await wbAutoInstallUpdate(file, pub.latestVersion);
+      let ownedNow = null; try { ownedNow = await wbAutoOwnedBundle(); } catch { /* 忽略 */ }
+      wbAutoWrite({ state: 'downloaded', phase: 'downloaded', latestVersion: pub.latestVersion, currentVersion: pub.currentVersion, downloaded: gotN, total: gotN, percent: 100, filePath: file, fileName: safeName, sha256: gotSha, bundleName: ownedNow ? String(ownedNow.name || '') : '', message: '下载已完成', downloadedAt: nowIso(), error: '' });
       wbAutoPruneDownloads(dir, safeName);
     } catch (e) {
       if (wbAutoTimer) { try { clearTimeout(wbAutoTimer); } catch { /* 忽略 */ } wbAutoTimer = null; }
@@ -3291,7 +3291,7 @@ export function apply(ctx) {
     const ws = svcOf(ctx, 'webServer');
     if (!ws || typeof ws.register !== 'function') { log('webServer 不可用'); return; }
     const disposers = [];
-    const licenseExempt = new Set(['/my-workbench/api/license/status', '/my-workbench/api/license/activate', '/my-workbench/api/data', '/my-workbench/api/update/status', '/my-workbench/api/update/auto', '/my-workbench/api/update/auto/status']);
+    const licenseExempt = new Set(['/my-workbench/api/license/status', '/my-workbench/api/license/activate', '/my-workbench/api/data', '/my-workbench/api/update/status', '/my-workbench/api/update/auto', '/my-workbench/api/update/auto/status', '/my-workbench/api/update/auto/restart']);
     const add = (path, methods, handler) => disposers.push(ws.register({
       kind: 'exact',
       path,
@@ -3360,6 +3360,15 @@ export function apply(ctx) {
         wbAutoRunning = false;
         json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) });
       }
+    });
+
+    /* 下载完成后由用户点击：只写『正在重启安装』并把后续动作交给独立助手，绝不在运行中的 DSH 里 removeBundle。 */
+    add('/my-workbench/api/update/auto/restart', ['POST'], async (req, res) => {
+      try {
+        if (wbAutoRunning) { json(res, 200, { ok: false, reason: '下载仍在进行，请稍候再试。' }); return; }
+        wbAutoBeginRestartInstall();
+        json(res, 200, Object.assign({ started: true }, wbAutoPublic()));
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 240) }); }
     });
 
     /* 说题：停止/删除任务（记录 + 文件） */

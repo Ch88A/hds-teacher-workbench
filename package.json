@@ -1,6 +1,6 @@
 {
   "name": "hds-teacher-workbench",
-  "version": "2.4.5",
+  "version": "2.4.6",
   "private": false,
   "type": "module",
   "engines": {
@@ -22,6 +22,7 @@
   "files": [
     "index.js",
     "client.js",
+    "restart-helper.mjs",
     "license.mjs",
     "qitian.mjs",
     "cordis.patch.yml",

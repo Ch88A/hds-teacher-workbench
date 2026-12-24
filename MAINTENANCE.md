@@ -1,0 +1,371 @@
+# 我的教学工作台 · 维护与备份
+
+> 最近一次维护：2026-12-24（v2.4.6：修复自动更新卸载旧版后插件消失；改为下载完成后等用户确认，再自动重启安装）
+
+## 一、备份（出问题可以回滚）
+
+### 1. 本次优化前的完整备份（手动，最稳）
+- 文件：`D:\DeepSeek_workspace\_备份_工作台优化前_20261217-2038.zip`（598.4 MB，2386 个条目）
+- 内容：`my-workbench/` 全部代码 + `teaching/my-workbench/` 全部数据（含 analysis、uploads、retest、data.json、cheers.json 等）
+- SHA256：`82D834C73462AC2663B0409DFDE9C86685BA45D6F1FCB4F8283AEB75BC7DB708`
+- 记录：`backups/workbench-manual-backup.json`
+- **恢复方法**：完全退出 DSH → 在 `D:\DeepSeek_workspace` 执行
+  `tar -xf _备份_工作台优化前_20261217-2038.zip -C D:\DeepSeek_workspace`
+  （会覆盖同名文件；建议先把当前 `my-workbench` 改名留底）→ 重新打开 DSH。
+- 已验证：压缩包关键文件（client.js / index.js / data.json / cheers.json / qitian.mjs）解压后 SHA256 与备份前一致。
+
+### 2. 每月自检自动备份（轻量）
+- 位置：`backups/workbench-selfcheck/workbench-<时间>.zip`（约 20 MB；代码 + data.json、cheers.json、retest、deliverables、topics、variants、crops-lib、skills、course-table 等关键数据）
+- 不含：`analysis/`、`uploads/` 等大目录（完整回滚用上面的手动完整备份）
+- 保留最近 6 份，自动清理更早的；清单：`backups/workbench-selfcheck/manifest.json`
+
+## 二、每月自检与更新
+
+- 脚本：`my-workbench/selfcheck.mjs`（在 `D:\DeepSeek_workspace` 执行 `node my-workbench/selfcheck.mjs`）
+- 流程：先自动备份 → 语法检查（client.js / index.js / qitian.mjs / selfcheck.mjs）→ JSON 数据检查 → 路由重复/关键接口检查 → ESLint no-undef / 重复键检查 → 临时文件提醒 → 写报告
+- 报告：`teaching/my-workbench/maintenance/latest.md` 和 `selfcheck-<时间>.json`
+- 可选参数：`--no-backup`（只体检、不备份）
+- 已创建每月定时任务：**「工作台每月自检与更新」**，每月 1 日 09:00（Asia/Shanghai），首次 2027-01-01 09:00，独立新会话执行；任务 id：`schedule-26bfd44d-5118-4654-8c74-1690e027e804`
+- 手动随时可跑；结果不通过时退出码为 1，按报告处理即可。
+
+## 三、2026-12-17 这一轮做了什么
+
+### 修复的运行期错误（会白屏/吞错/失效）
+- **CompareView 多班对比**：补回缺失的七天网络登录状态（loginOpen/lt/lp/remember/loginBusy）、考试选择状态（examModal/qExams/qLoading）、`doLogin`、`loadQExams`；删除永远为 false 的旧弹窗分支。之前点「多班对比」会直接白屏。
+- **AVATARS**：补回 6 个头像 id（cat/bear/fox/panda/rabbit/penguin），首次引导和「个人资料」不再崩。
+- **ScoreAnalysisView 的 pFail**：恢复 busy 分析时 `pFail` 未定义导致 4 秒轮询空转；已在分支内正确计算。
+- **后端 root/save 作用域**：把 `root()` / `save()` 从 registerRoutes 内部提到 apply 作用域；修复开机恢复、四率表自动导入、`runSkillChain`、`saveRec`、`findGlobalVariant` 引用未定义变量的问题。
+- **appendFileSync 未导入**：补上，错误日志不再静默丢失。
+- **cropsAutoRan 未定义**：删除引用它的无效重复块（自动裁切结果已在更早位置写回 crops-lib）。
+- **RESET-TIMETABLE.flag / RESET-ANALYSIS.flag**：这两个旧的一次性清空标记仍在磁盘上；修复 root/save 后重启会被真正执行，**已在本轮删除两者及对应的启动清空代码**（备份里有旧状态），避免重启误清空分析/错题数据。
+- **cheer 归档路径**：从 `<工作区>/cheers.json` 修正为 `teaching/my-workbench/cheers.json`，重启后不会丢历史归档。
+- **cheer 黑名单误杀**：把「累/败/弃/断/苦」等单字改为词级负向词，`积累`、`不断努力`、`永不言弃`、`苦尽甘来` 等不再被误拒。
+- **天气失败态**：区分 wx-loading / wx-error，刷新失败时能看到错误提示，不再被 CSS 隐藏。
+- **toast 定时器**：新 toast 出现时清掉旧定时器，不会被上一条提前清掉。
+
+### 性能 / 逻辑优化
+- **/api/cheer**：外网请求从固定 10 路减到 6 路（UAPI 励志/成长各 1、Hitokoto 1、金山词霸近 3 天各 1）；超时覆盖到响应体读取；归档写盘并发更安全；时间/请求都更省。
+- **/api/analysis/weak-topics**：增加进程内缓存（错题库签名 + diagnosis.json mtime/size），数据没变时直接返回。
+- **/api/class/insight**：`_insight_dump.json` 比 xlsx/docx 新时直接复用，不再每次请求重跑 Python。
+- **/api/data**：`reminderInfoFor` 复用已读到的 data，少读一次 data.json。
+- **前端 syncData**：先比较数据签名，内容没变不 setData；focus/visibility 双事件 1.5 秒合流；首屏不再和首页同步并发重复请求；注释与实际 15 秒对齐。
+- **首页课程表**：每次回到工作台重新拉 `course/data`（HomeView 常驻导致旧课表不更新的问题）；CT 课程为空时不再覆盖 data.timetable。
+- **HomeView 鼓励语**：切回窗口时才换句（隐藏页面不再联网/换句）；鼠标悬停薄弱点的 setTip 阈值 7px→14px，减少无谓重渲染。
+- **RunningBadge**：除 onboarding 外，主界面也能看到后台分析进行中角标。
+- **CSS 清理**：删掉 87 行已无引用的旧天气 hover/旧图标/旧动画/幽灵按钮样式；CSS_VER → `2026-12-17-home-v16`。
+
+### 删除的死代码
+- 前端（约 76 KB / 1290 行，从 543.9 KB / 6971 行降到 467.7 KB / 5681 行）：weatherIcon、CourseView、ClassSettings、ScoreImport、DropZone、DeliverablesPanel、DeliverablesView、paletteOf、editCell、cutSel、pasteSel、exportJSON、setTeacher、bandOfScore、TimetableImport、TimetableImportV2、ManualWizard、WeeklyGrid、PaperViewer、CourseHome、fmtDate、copySel、delSel、bandList、HOURS、fromMins、classNo、week/today 常量、未用 useMemo import 等。
+- 后端（约 46 KB / 500 行，从 440.2 KB / 7111 行降到 394.0 KB / 6611 行）：classNoOf、parseTimetableFile、runPyA、deckNormalize、analysisPrompt、syncReminderToWorkbench、normalizeTimetable、toastPy、parseSheetJson、csvToRows、parsePastedTimetable、parseOcrGrid、deckStr、clsGrade、splitCells、mergeV、classifyCell、deckPretty，以及 DAY_NO / DAY_NAMES / SUBJECT_WORDS / AI_DECK_PY / DECK_* / SUP / GEN_RETEST_PY 等未用常量。
+- 删除 `my-workbench/_sttest.mjs`（410 KB 旧测试快照；完整备份里有）。
+- 清理 `_tools` 临时脚本，仅保留 ESLint 自检工具（约 12 MB）。
+- 全套未声明变量检查：ESLint no-undef **0 error**；语法检查通过。
+
+### 还没动 / 已知限制
+- 成绩分析 Python 链（`runPy`）仍是同步执行，长分析会阻塞后端事件循环；彻底异步化需要较大改造，未在本轮冒险实施。
+- 11–14 合并计分题仍按合并题整体统计（前端已有「按合并题统计」说明）。
+- 鼓励语依赖第三方公开接口（UAPI / Hitokoto / 金山词霸），限流/断网时回退到往期归档或内置 16 句。
+
+
+## 四、2026-12-17 首页布局微调
+- 教学备忘从右栏大卡缩为底部小卡（第一格）：标题 + 输入框 + ＋按钮 + 空状态/前 2 条未完成备忘；超出显示“还有 N 条”。
+- 班级学情从底部第一卡移到右栏“今日课程”下方（原教学备忘位置），展示每个班的名称、人数、最近一次考试与时间，点击进入该班学情；
+- 底部三卡顺序：教学备忘 → 班级错题库 → 座位表；localStorage 旧顺序里的 class 会自动迁移为 todo。
+- 输入框/按钮不再触发卡片拖拽与键盘空格拦截；CSS_VER → home-v17。
+
+
+## 五、2026-12-17 顶部横幅压缩与融合
+- 天气与欢迎区共用一个连续纵向渐变（深青绿 → 青绿 → 浅薄荷），去掉原天气横幅的独立底色和底部分隔线，过渡自然、不再像两张硬拼的横条。
+- 顶部两张横幅整体压缩约 35–40%：天气图标/字号/胶囊/事实条内边距收紧；欢迎标题 20→18px、欢迎区按钮 33→29px、51 人卡 33→27px，间距同步收紧。
+- 天气事实胶囊改为深色玻璃底（rgba(7,54,58,.24)），即使换行落在渐变浅区也保持白字对比度。
+- CSS_VER → home-v18。
+
+
+## 六、2026-12-17 最薄弱浮窗跟随鼠标修复
+- 原因：浮窗用 position:fixed + 视口坐标，但外层页面入场动画/变换让 fixed 以变换容器为包含块，坐标被带偏到右上角并可能被窗口裁切。
+- 修复：浮窗改为 .wb-home 内 position:absolute，用鼠标视口坐标减去 home/滚动容器实际位置换算；浮窗给在鼠标右下 16px，靠近右边/下边界自动翻到左侧/上方，并夹在 .wb 可见面板范围内。
+- 浮窗跟随 transition 0.17s→0.05s；宽度 320px；CSS_VER → home-v19。
+
+
+## 七、2026-12-17 首屏空数据崩溃修复
+- 现象：打开工作台出现「工作台出错了 / Cannot read properties of null (reading 'analyses') at RunningBadge」。
+- 原因：全局任务角标 RunningBadge 在首屏 data 还是 null 时被渲染，直接读 data.analyses。
+- 修复：RunningBadge 内改为 ((data && data.analyses) || [])，主界面渲染改为 data ? h(RunningBadge, ...) : null；自检脚本新增此保护检查。
+- 用无头 Edge + React 18 + 真实 client.js 做了首屏冒烟：hasHome=true、无错误、无崩溃提示（smoke 通过）。CSS_VER 仍为 home-v19。
+
+
+## 八、2026-12-17 顶部搜索/刷新按钮移走
+- 删除首页顶栏右上角的「搜索」「刷新」两个按钮（太靠顶部、占位）：刷新本身有 15 秒自动同步 + 聚焦/返回首页同步 + 天气自带刷新，冗余；相关 refSpin 状态与 4 条旧 CSS 一起删除。
+- 「搜索」移到左侧导航「功能」第一项「🔍 搜索」，点击打开原来的搜索弹窗（搜班级、学生、考试名），顶栏只保留头像与姓名。
+- CSS_VER 仍为 home-v19（本轮只删/移 JSX 与旧 CSS，刷新即可；必要时 Ctrl+F5）。
+
+
+## 九、2026-12-17 整页上移与顶部再压缩
+- 页面：.wb 顶部 padding 14→8px；顶栏头像 34→30px、标题 16→15px、下边距 9→6px；home 各处 gap 12/10→8px；内容整体上移约 25–35px。
+- 顶栏右上「搜索/刷新」按钮移除：搜索移到左栏功能第一项，刷新删除（自动同步+天气自带刷新）。
+- 天气条纹改精简：去掉「更新于」文字（放到刷新按钮 title）；事实文案缩短（今天/明天不再重复降水、风速单位紧凑、紫外线最高值简写、日出日落简写等），在 1248px 宽实测一条排完（原两行）。
+- 欢迎区：标题 18→17px、按钮 29→27px、51 人卡 25px/内边距再收、上下 padding 再减。
+- 实测（真实客户端 + React18 + 你的数据，1512×1120）：hero 高 173px（原约 300+px），全部事实一条、顶栏只剩头像+姓名、侧栏有搜索、无 JS 报错、无白屏。
+- 额外修复：PanelApp 里两处 useEffect 原本放在「未完成资料」onboarding 早退之后；data 从 null 加载到 done=false 的资料时 hook 数量变化会报 Rendered fewer hooks。已把两个 effect 提到早退之前（无条件执行）。CSS_VER → home-v20。
+
+
+## 十、2026-12-17 横幅整条上移到页面最顶（与头像齐平）
+- 原首页顶栏（头像+霍老师+年级）已移除；老师头像/姓名/年级·学科并入左侧栏顶部（点击仍打开个人资料）。
+- 整个横幅（天气+欢迎区）上移到页面内容最顶端，不再被顶栏压住；页面顶部 padding 6px，横幅顶边 15px、老师头像顶边 15px，实测完全齐平。
+- 顶部整体比原版上移约 55–72px，首屏多露出一整行内容；CSS_VER → home-v21。
+- 无头 Edge + React 18 真实客户端冒烟：errors=[]、hasHome=true、hasHead=false、hero.top=15、avatar.top=15、hero 高 173、宽 1252。
+
+
+## 十一、2026-12-17 更名为「HDS教师工作台」
+- 用户可见名称统一改为「HDS教师工作台」：DSH 侧栏入口名称、关于弹窗标题、首页标题兜底、侧栏资料兜底、后端工具说明/卡片标题、Windows 提醒通知的应用名、package.json 描述、cordis.patch.yml 注释。
+- 技术标识不变：插件 id/包名 my-workbench、接口路径 /my-workbench/api/*、工具名 wb_*、数据目录 teaching/my-workbench/、localStorage mywb.*；旧数据无需迁移。CSS_VER 仍为 home-v21。
+
+
+## 十二、2026-12-17 课程表页面紧凑化（一屏看全）
+- CourseTablePanel 内联样式整体收紧：外边距 18/22→8/12；标题 19→16px；按钮 13→12px、内边距 6×14→4×9；表头 padding 10×8→5×6、字号 12.5→11.5；单元格 minHeight 58→50、padding 6×8→4×4、圆角 8→6；表格 borderSpacing 4→2、字号 12.5→12；时间列宽 96→80；节次/时间/班级/科目/备注字号同步收小（10/11.5/12/10.5/9.5）。
+- 实测（真实客户端 + React 18 + 当前 course-table/data.json，1512×1120）：9 节课全显示，表格高 484px（top 65 / bottom 549），末行 bottom 547；.wb scrollHeight=clientHeight=1025，无滚动条即可看全。
+- 只改前端 CourseTablePanel 内联样式；CSS_VER 仍为 home-v21，刷新即可。
+
+
+## 十三、2026-12-17 课程表再放大 + 多班对比自动同步 + 登录弹窗修复
+- 课程表（CourseTablePanel）：上一版缩得过小，按用户「显示再大一点」放大一档但保持一屏：cell minHeight 50→60、padding 4→6、字号 12/10.5→13/11.5、班级 12→13.5、时间列 80→94、表头 11.5→12.5、页面 padding 8/12→12/16、标题 16→18。实测 1512×1120：9 行、表格底 658、末行高 57，wb.scrollHeight=clientHeight=1025，仍无滚动。
+- 多班对比自动同步：后端新增 syncExamsFromAnalyses(data)：遍历 data.analyses 里 status=done 且 scores/diagnosis 有成绩的记录，生成/更新 data.exams（班级按 classId 或班级名匹配，考试按 normExamKey 归一化后匹配；同班同场只保留一条，已存在则覆盖学生/分数，不重复记录）。在 syncAnalysisDeliverables（分析完成时）与 GET /api/data（老分析自动补齐）调用；dedupeExams 与 wb_exam_save 也改为归一化去重（不会重复 push）。
+- 前端 CompareView：挂载即 reload；考试下拉列出本地考试并按最近分析时间倒序，默认最近一次；成绩来自成绩分析时显示「成绩来自成绩分析 · 自动同步，同一场考试不重复记录」；不再自动弹七天登录（只有点「同步本年级成绩/选择考试」才按需登录）；空状态提示改为先做分析自动同步；rows 也纳入只来自成绩分析的班级。
+- 登录弹窗修复（用户截图）：Modal 用 ReactDOM.createPortal 挂到 document.body（若 require('react-dom') 不可用则回退），fixed 不再受页面入场 transform 容器影响；实测 modalBg 覆盖全视口 1482×1025、弹窗居中（395–654），不再顶部裁切；补回 portal 内表单白底样式。
+- CSS_VER → 2026-12-17-home-v22。后端改动需完全退出 DSH 重开；前端 Ctrl+F5。
+
+
+## 十四、2026-12-18 整年级期中联考质量分析三件套交付
+- 交付：2026-11期中分析\质量分析报告-20261217\ 下 Word（30页/40表，A4横向，严格五章+说明）、Excel（3表：班级汇总26行、试题明细60行、临界生名单532行）、PPT（38页，16:9套华时模板，字号≥11pt，临界生按班7页+完整名单13页）。
+- 数据来自已存在的 2026-11 期中联考 scores-七/八/九年级.json（无整年级月考数据，不重算分数）；无上次成绩不做进退步、源数据无教师写「未标注」；临界生 80–100/110–130 共 532；教师/无对比均如实披露。
+- 独立 verifier 复算 reference.json，builder compare DIFF 0、逐生校验 1370/1370、机检 FAILS 0；Lead 最终核验见报告目录 _qa\LEAD_FINAL_AUDIT.md 与 _build\BUILD_REPORT.md。
+
+
+## 十五、2026-12-18 天气栏紧凑化（刷新右上角、事实一条）
+- 用户反馈截图：刷新按钮被挤到单独一行、气压/日出日落掉到第二行。
+- 改法：.wb-wx-bar 加 position:relative + padding-right（宽屏62/≤1320px 32）；.wb-wx-upd 绝对定位 right:0 top:0，刷新按钮挪到天气栏右上角；≤1320px 只显示 ↻ 图标（title 保留更新时间与「立即刷新天气」），宽屏保留「↻ 刷新」。
+- 紧凑：未来两小时→「后2时」；今天/明天 °C→° 且去掉间隔点；日出日落→日出/落；小时胶囊/节庆胶囊/事实胶囊字号与内边距减小；事实 gap 2px、padding 1px 4px、字号 9.5px。
+- 实测 1207 与 1512 宽：hero 高 172，刷新 24×22 位于右上角，facts 10 项全部一行（factRows=1），不与小时胶囊重叠，无 JS 错误；CSS_VER → home-v23。
+
+
+## 十六、2026-12-18 多班对比页加整年级质量分析报告产物入口（打开/下载 PPT、Word、Excel）
+- 后端：新增 GET /my-workbench/api/grade-reports：扫描 root 与 2026-11期中分析 下以「质量分析报告」开头的目录，返回其中 .pptx/.docx/.xlsx（标题/路径/大小/时间/kind）；/api/file 与 /api/open 允许放行报告目录内文件（isGradeReportPath 白名单，仍拒绝其他越界路径）。
+- 前端 CompareView：打开页面时拉取 grade-reports；按考试名里的「期中/月考」匹配报告，如果匹配就在页头下方显示一条「整年级质量分析报告 · 已生成」卡片：
+  - ▶ 打开 PPT（postRaw open → WPS/系统默认程序）
+  - ⬇ 下载 PPT（saveFile → /api/file?download=1）
+  - 打开 Word / 下载 Word / 下载 Excel
+  当前「2026.11.26九年级期中考试」匹配到 2026年11月七八九年级期中联考三件套；选「2026.10.9九年级第一次月考」无报告时显示提示，不显示错配按钮。
+- 冒烟：真实客户端 + 当前 8 班数据，1207/1512 宽均显示卡片与 5 个按钮；点「▶ 打开 PPT」发 POST open；点「⬇ 下载 PPT」触发 file 下载成功 toast；切月考后按钮消失并出现提示；无 JS 错误。
+- 后端改动需完全退出 DSH 重开；前端 Ctrl+F5。CSS_VER 仍为 home-v23。
+
+
+## 十七、2026-12-22 新增「学生信息」功能（v2.0.2）
+- 页面：左侧导航新增「学生信息」；按班级展示名单，支持搜姓名、按全部/待填写/已填写筛选、切换学生和班级。
+- 字段：性别、学号、出生日期、监护人、联系电话、家庭住址、备注（7 项白名单）。顶部实时显示已填进度；未保存修改可重置；清空资料需二次确认；全部字段清空后保存会移除该生档案。
+- 数据：`data.json` 新增 `studentProfiles` 数组，按「班级 id + 姓名」唯一；后端 `POST /my-workbench/api/student/save` 做字段白名单、长度、日期/电话和名单校验；资料随主数据 AES-256-GCM 密文落盘，不新增明文文件。
+- 生命周期：班级改名时档案班名同步；删班级时级联清理该班档案；切换/筛选不会丢未保存表单（按学生+档案更新时间挂载编辑区）。
+- 快捷入口：全局搜索命中学生后直接打开其「学生信息」并选中。
+- 工具/提示：新增 `wb_student_get`（按班/姓名查）与 `wb_student_save`（只改传入字段，空串清空），共 9 个工具；系统提示词同步补充。
+- 版本：package.json 2.0.2；后端 HOST_VERSION 1.9.14 / BUILD_TAG student-info-1；CSS_VER 2026-12-22-student-v41。
+- 回归：`node test/student-info.mjs`（隔离夹具、DPAPI 模拟 preload）全部通过——含校验失败、7 项保存回读、部分更新、清空、搜索/统计、工具、班级改名/删除级联、重启后回读、CSRF/内容类型围栏；ESLint no-undef/重复键 0 error。测试命令：`node --import ./my-workbench/test/student-info-preload.mjs my-workbench/test/student-info.mjs`（需把 MY_WORKBENCH_LICENSE_DIR 指向临时测试授权目录；preload 只用于测试进程的 DPAPI 模拟，不进入发行包）。
+- 实测：DSH 现有页面已热更新可见新导航与新学生信息页（当前真实名单 51/45 人）；输入学号后按钮变为可保存，重置恢复；点击另一学生详情切换正常。由于后台 old 1.9.13 未重载，保存返回提示「保存失败，请完全退出 DSH 重启后再试」，未写入任何测试资料。**需完全退出 DSH 重开，待 `data.hostVersion` 为 1.9.14 后学生信息保存生效。**
+- 未把新功能做成新插件页/替代面板；保持原 my-workbench 包与原有数据路径。
+
+
+## 十八、2026-12-22 学生信息升级：学籍 / 住宿 / 监护人 / 银行卡 + 增删改查（v2.1.0）
+- 字段扩展：学籍 `rollStatus`、学籍号 `rollNo`、身份证号 `idCard`（18 位含校验位，X 自动大写）、性别、是否住宿 `boarding`、是否住小饭桌 `smallTable`、小饭桌名称/地址/住宿楼层、家庭地址、监护人、监护人手机号、父亲/父亲电话、母亲/母亲电话、家庭情况、持卡人、银行卡账号；保留学号、出生日期、备注。旧 `phone` 自动映射为 `guardianPhone`，老 7 字段记录可读。
+- 小饭桌：选择「是」弹出小饭桌信息弹窗，必须填写名称、地址、住宿楼层；主表单显示摘要并可再修改；改选「否/未填写」自动清空明细。核心进度 16 项，住小饭桌时 19 项。
+- 增删改查：新增 `POST /student/create`（仅加名单，同班重名 409）、`POST /student/delete`（移出名单、删档案、清空座位表占位，历史成绩保留）；`POST /student/save` 负责新增/修改资料；搜索支持姓名、学籍号、学号、身份证号、监护人/父母姓名与电话，筛选有全部/待完善/已完善/住宿/小饭桌。全局搜索也支持这些字段。
+- 界面：页面改为独立工作区头部 + 5 项 KPI + 左右双栏；右侧档案头、进度条、删除入口；表单分 5 组（学籍信息 / 住宿与家庭 / 监护人与联系电话 / 银行卡 / 其他补充），右栏内部滚动、底部固定保存栏；新增/删除/小饭桌三个弹窗；移动端单列堆叠。
+- 修复（联调发现）：更新检查无响应时原「正在检查最新版本…」会一直挡住工作台；前端新增 5.5 秒兜底放行（`update/status?force=1` 失败/超时不再锁死）。
+- 工具：`wb_student_get` / `wb_student_save` 同步扩展全部新字段、进度与提示词；`phone` 继续作为 `guardianPhone` 的兼容别名。工具总数仍为 9，路由 88 条。
+- 版本：package.json `hds-teacher-workbench` 2.1.0；HOST_VERSION 1.9.19 / BUILD_TAG student-info-2；CSS_VER 2026-12-22-student-v43。
+- 验证：`test/student-info.mjs` 50 项全部 PASS（增删改查、同班重名、跨站/内容类型围栏、18 位身份证校验位、银行卡/电话/小饭桌校验、19 项档案、改否清空明细、旧 phone 别名、清空资料、删除清座位、班级改名/删除级联、重启密文回读）。ESLint no-undef/重复键 0 error。React 服务端渲染主学生页/无班级空态通过。
+- 实时 UI 实测：经现有 DSH 页面热更新确认新版学生页渲染（KPI、5 分组字段、固定底部保存栏、字号/间距正常）；「新增学生」弹窗打开正常、空姓名前端校验正常，取消后恢复。当前 DSH 后台仍载入旧 HOST_VERSION 1.9.18，新增/删除/保存接口需**完全退出 DSH 重开**载入 1.9.19 后才生效；实时测试未保存或删除任何真实学生资料。
+- 发布：`release/v2.1.0/hds-teacher-workbench-2.1.0.tgz`（含发行说明与 SHA256），并同步发行源码到 `release/github-repo`。
+
+
+## 十九、2026-12-23 修复「填了学籍点保存却提示已清空」：前后台版本错配保护（v2.1.1）
+- 根因：界面已热更新为新版（v43），但 DSH 后台仍停留在 1.9.18（未完全退出重开，`.last-apply.json` 仍是 12-22 22:20 的 hostVersion 1.9.18）。旧后台不认识 `rollStatus` 等新字段，把只填新字段的表单当成空表单，返回 `removed:true`；新前端据此弹出「已清空 梁子傲 的个人资料（仍在班级名单中）」。这不是新后台把新字段吞掉，而是旧后台误判空表单；当时该生没有已存档案，未发现真实档案被删。
+- 前端保护：`/api/data` 新增 `studentApiVersion: 2`；学生页据此判断后台能力。旧后台时不发送 student/create|save|delete 请求，保存/新增/删除按钮禁用，并在页面顶部与表单内显示黄色「后台尚未重启…保存、删除已锁定，不会改动任何学生资料」横幅。仍可浏览、筛选、编辑草稿（草稿不会保存）。
+- 后端保护：`saveStudentProfileInData` 的空表单分支必须在 `body.clear === true` 时才移除档案；普通未确认保存返回 400 `EMPTY_FORM`，保留原档案。AI 工具 `wb_student_save` 内部传 `clear:true`，仍保留「传入空字符串全部清空」的原有工具语义；面板的「清空资料」二次确认发送 `clear:true`。
+- 前端清空确认：若用户手动清空所有字段后点「保存资料」，前端会切到「清空资料」二次确认，不会直接发空表单；只有确认后才带 `clear:true` 提交。
+- 版本：package.json 2.1.1；HOST_VERSION 1.9.20 / BUILD_TAG student-info-3；CSS_VER 2026-12-23-student-v44。
+- 回归：`student-info.mjs` 53 项 PASS（新增 API v2 标识、未确认空保存 400 且不误删、clear=true 才移除、工具清空仍可用）；ESLint 0 error；SSR 新增旧后台门禁断言（显示后台未重启横幅、禁用保存）通过。
+- 重要：当前这套 DSH 仍在运行 1.9.18 进程，要启用新后台必须**完全退出 DSH 应用后再启动**；重新打开面板只会热更新前端保护，新后台接口仍要重启 DSH 才能载入。
+- 发布：`release/v2.1.1/hds-teacher-workbench-2.1.1.tgz`。
+
+## 二十、2026-12-23 修复插件页面报错：客户端模块注册 ID 不匹配（v2.1.2）
+- 现象：更新到 v2.1.1 后，DSH「插件」页横幅报错 `client-modules: could not load "hds-teacher-workbench": plugins/?hds-teacher-workbench/client.js&rev=...: loaded without registering "hds-teacher-workbench" via __ModuleLoader__.load`，工作台面板打不开；宿主插件本身仍在运行。
+- 根因：DSH 0.3.0-rc.4 的 `dsh-client-modules` 按**包清单的 name** 作为浏览器模块 ID（缓存里是 `hds-teacher-workbench`），而 `client.js` 第 8 行注册的 `id` 仍是旧的依赖别名 `my-workbench`。`__ModuleLoader__.load({id, factory})` 把工厂登记在 `my-workbench` 名下，宿主按 `hds-teacher-workbench` 找不到工厂，于是报「loaded without registering」。
+- 修复：`my-workbench/client.js` 的 `window.__ModuleLoader__.load({ id: 'hds-teacher-workbench', ... })` 与 package.json 的 name 对齐；只改注册 ID 一处，其余 API 路由（`my-workbench/api/`）、样式/日志前缀与依赖别名都不动。旧文件备份：`backup/client.js.before-module-id-fix-20261223.js`。
+- 验证：改完后 DSH 页面热更新立即载入工作台（无需重启 DSH）；截图确认侧栏「HDS教师工作台」和首页、学生信息页均可正常渲染。用 vm 沙箱执行改后的 client.js，确认注册到的 `id === 'hds-teacher-workbench'` 且 `factory` 为函数；`node --check` 语法通过。
+- 版本：package.json 2.1.2（仅补丁版本号，HOST_VERSION 1.9.20 / BUILD_TAG student-info-3 / CSS_VER 2026-12-23-student-v44 不变）；README 当前版本号同步为 2.1.2。
+- 发布：`release/v2.1.2/hds-teacher-workbench-2.1.2.tgz`（SHA256 见同目录 SHA256SUMS.txt）；`release/github-repo` 的 client.js / package.json / README.md 同步。
+
+## 二十一、2026-12-23 学生信息总览 + Excel 导出（v2.2.0）
+- 入口：学生信息页的班级按钮条，最后一个班级按钮（如 九（7）班）后面新增「▦ 学生信息总览」按钮；点击时读取当前选中的班级状态 `cid`（即当前蓝色选中的班级按钮），用该班名单 + 档案打开整班总览。
+- 总览页：标题 + 班级徽标 + 5 个汇总指标（班级人数 / 已建档 / 资料齐全 / 住宿 / 小饭桌）+ 搜索框（姓名、学籍号、身份证号、电话、地址、备注等全部字段）+ 筛选（全部 / 待完善 / 已完善 / 住宿 / 小饭桌）+ 25 列全字段表格（序号、姓名、学籍信息、住宿情况、家庭与监护、银行卡、其他、建档进度）。冻结前两列与表头、操作列固定在右；缺项显示「—」，住宿/小饭桌/进度用彩色胶囊标签。
+- 增删改查：点姓名或「编辑」打开学生档案表单（复用 `StudentProfileEditor`，新增可选的 `onSaved` 回调，保存后自动 reload 回总览）；「新增学生」沿用 `StudentAddDialog` 并自动打开新档案编辑；「删除」沿用二次确认并保留历史成绩。
+- 实时同步：PanelApp 的 actions 新增 `syncNow`（复用 `syncData`）；总览打开时立即同步，随后每 4 秒静默同步一次，窗口 focus 时也同步；新增/删除/保存后立即 `actions.reload()`。
+- 导出：新增 POST `/my-workbench/api/student/export`（沿用现有 CSRF/JSON 保护），用 openpyxl 生成 `teaching/my-workbench/exports/学生信息总览-<班级>-<时间戳>.xlsx`：合并大标题 + 统计副标题 + 7 组彩色分组表头 + 25 列 + 冻结 C5 + 自动筛选 A4:Y<末行> + 性别/住宿/小饭桌下拉选项 + 列宽/换行 + 交替底色 + 页脚（写明修改 Excel 不会自动回写工作台）。文本列 `number_format='@'`，保护身份证/银行卡不被转成数字丢前导 0。导出后 `recordDeliverable` 登记，前端用现有 `/file` 路由加 `a[download]` 下载。
+- 页头按钮：总览右上有「⭳ 下载 Excel」「用 WPS 打开」「＋ 新增学生」；「用 WPS 打开」走现有 `/open` → `openWithWps`（导出成功后可以直接在 WPS 里编辑）。
+- 版本：package.json 2.2.0；HOST_VERSION 1.9.21 / BUILD_TAG student-overview-1 / STUDENT_API_VERSION 3 / 前端 STU_API_VERSION 3（旧后台会显示「后台尚未重启」并锁定总览的新增、删除、下载和保存；要完全退出 DSH 重开才载入新后台）；CSS_VER 2026-12-23-student-overview-v45；路由 88→89。
+- 回归：`student-info.mjs` ALL PASS（已把 API v3 断言更新）；`student-info-ssr.mjs` ALL PASS（新增：总览入口按钮在九（7）班之后、总览全字段渲染、旧后台锁定提示）；新增 `student-overview.mjs` ALL PASS（API v3、导出文件真实存在、25 列、分组表头、张三完整/李四部分/王五未建档、统计副标题、C5 冻结、A4:Y7 筛选、3 个下拉选项、银行卡文本格式、空班/不存在班、交付物登记、二次导出反映最新修改）；ESLint no-undef / no-dupe-keys 0 error；无头 Edge 交互验证：入口位于班级 chips 之后 → 打开总览 → 搜「刘程尊」只剩 1 行 → 待完善 6 人 → 住宿 3 人 → 编辑弹窗回填「刘父」→ 新增弹窗 → 导出请求 → 下载/最近导出 → 返回 → 4 秒同步 3 次，无页面错误；另外用 LibreOffice 渲染导出的 xlsx 检查过表头与列宽（无截断）。
+- 重要：新后台需要完全退出 DSH 再重新打开（只刷新页面不行）。重开后进入 学生信息 → 选中要看的班级 → 点该班按钮后面（九（7）班之后）的「学生信息总览」。
+- 发布：`release/v2.2.0/hds-teacher-workbench-2.2.0.tgz`。
+
+## 二十二、2026-12-23 学生信息总览 v2.3.0：入口按钮并排 + 字段级筛选
+- 并排入口：把「▦ 学生信息总览」按钮从 classbar 的兄弟节点移进 `.wb-stu-classbar`（与班级按钮同一 flex 行），中间加 1px 细竖分隔 `.wb-sov-entrysep`；样式从虚线描边改为浅青实边圆角胶囊（与班级 chip 同高 32px），悬停仍变实心青色。窄屏由 classbar 的 flex-wrap 自动换行，桌面宽屏与 六(6)/九(7) 同排。
+- 字段筛选栏（总览页新增第二行 `.wb-sov-fieldbar`，`data-wb-ov-fieldbar`）：性别（全部/男/女/未填 → `data-wb-ov-fx=gender`）；出生日期区间（两个 `type=date` 起止输入，互相约束 min/max → `birthFrom`/`birthTo`，空日期在筛区间时被排除）；身份证（全部/已填写/未填写 → `idState`）+ 身份证号片段（`idQuery`，输入自动转大写，不区分 x/X）；学籍（全部/在籍/借读/休学/未填写 → `rollStatus`，选项会自动并入数据里出现过的其他学籍值）。
+- 组合关系：字段筛选、关键词搜索、原有状态筛选（全部/待完善/已完善/住宿/小饭桌）是 **AND** 叠加；`fxCount` 只统计字段条件数，「已选 X 项」徽标 +「清空字段筛选」；工具栏的清除改为「重置筛选」`data-wb-ov-clear`，会同时清空关键词、状态、字段筛选。新增学生成功回调也清空字段筛选避免新档案被隐藏。
+- 交互/视觉：`.wb-sov-fieldbar` 采用紧凑 inline 控件（select / date / text 30px 高，圆角 8，统一 focus 青色光圈），窄屏 flex-wrap；表格 `max-height` 因新增筛选行从 `100vh-326px` 调为 `100vh-372px`；`CSS_VER` → `2026-12-23-student-overview-v46`。
+- 版本：package.json 2.3.0；HOST_VERSION 1.9.21 / BUILD_TAG student-overview-1 / STUDENT_API_VERSION 3 不变（本版是前端 UI/筛选增强，未改后台接口）；README「当前版本」改 2.3.0。
+- 回归：`student-info-ssr.mjs` ALL PASS（追加断言：总览按钮确在 `wb-stu-classbar` 内并与 chips 同排、字段筛选 6 个控件均渲染）；`student-overview.mjs` ALL PASS；`student-info.mjs` ALL PASS；ESLint no-undef / no-dupe-keys 0 error；无头 Edge 用真实 client.js + React 交互：入口在 classbar 内且与最后一个班级 chip 同一 top 行、gap 24px；性别=女 → 2 人；出生>=2012-01-01 → 2 人；出生<=2011-12-31 → 1 人；身份证已填 → 1 人、未填 → 6 人；号码含 1002X → 1 人；学籍=借读 → 1 人；男+身份证已填 → 仅梁子傲；已选 2 项徽标/清空字段筛选/搜索+性别+待完善 AND/重置筛选全部恢复 7 人；导出仍请求成功；4 秒同步正常；页面 errors=0。另以 1560 宽 headless 截图确认主页面入口与总览筛选行排版。
+- 上架更新：`release/v2.3.0/hds-teacher-workbench-2.3.0.tgz` + RELEASE_NOTES + SHA256SUMS；同步 `release/github-repo` 的 client.js / package.json / README.md；`release/marketplace-listing.json` 升到 2.3.0 并更新 releaseAsset / releaseSha256。
+
+
+
+
+
+## 插件市场稳定安装链接（每次发版都要做）
+
+- 插件市场条目 `awesome-dsh-plugin/awesome-dsh-plugin` 的 `data/plugins/Ch88A__hds-teacher-workbench.yml` 指向 `https://github.com/Ch88A/hds-teacher-workbench/releases/latest/download/hds-teacher-workbench.tgz`。
+- 因此每个新 Release 除版本化附件 `hds-teacher-workbench-X.Y.Z.tgz` 外，还要把同一份 tgz 用**不带版本号的固定名 `hds-teacher-workbench.tgz`** 再作为一个附件上传。`latest/download` 只解析 latest，不会替换文件名；漏上传这个别名会让市场下载链接 404。
+- 市场条目描述/版本有变化时，向 awesome-dsh-plugin 仓库提交只改我们这一条 YAML 的 PR；合并后站点自动重建，之后市场每次打开都读取最新目录。不要手改生成的 README。
+
+
+## 二十三、2026-12-23 课表导入早读时间颠倒、首页不更新（v2.3.1）
+- 现象：课程表页红字「第 1 节结束时间必须晚于开始时间」，同时首页「今日课程」一直显示「还没有课程表」，点页面右上角「刷新」也没用；截图里早读一行显示 `08:00 – 07:50`。
+- 根因 1（保存被拦截）：导入时早读的起止时间变成了 08:00–07:50（起止颠倒）。`save()` 在写盘前校验 `toMin(end) > toMin(start)` 失败就 `return`，所以既没写 `course/save`、也没 dispatch `wb-course-table-updated`、也没 `actions.reload()`——首页当然拿不到新课表。原 `timeRx` 只认单一横线，`ocrTableRowsFromWords` 也没有纠正颠倒时间。
+- 根因 2（刷新按钮只管天气）：首页 `refreshWeather` 只调 `loadWeather(true)`，不会重新拉 `course/data`；HomeView 只在 visitKey 变化或 `wb-course-table-updated` 事件时更新课表，所以点了「刷新」仍无变化。
+- 修复 A（导入）：`applyImport` 的 timeRx 改为支持多横线/至/到/全角冒号及空格；新增 `readRange` 无横线时也能从两个时间识别；若 `end<start` 且差 ≤4 小时自动交换（早读 08:00-07:50 → 07:50-08:00），导入提示「已自动纠正 N 处起止颠倒的时间」；`ocrTableRowsFromWords` 同样纠正颠倒并输出 `HH:MM~HH:MM`。
+- 修复 B（保存/加载自愈）：`save()` 写入前对 `end<start`（差 ≤4h）的节次自动交换并继续保存（不再卡死）；报错改显示节次标签（如「早读的结束时间必须晚于开始时间」）；加载 `course/data` 时也会先纠正旧数据并提示点保存。
+- 修复 C（新建课表向导）：原向导只问上午/下午/晚上节数和每节时长，默认 8:00/13:30/18:30 开始，没有早读入口，用户只能把早读算成第1节，导致全部节次错位。现在向导新增「有早读」勾选 + 早读开始/结束时间（默认 07:50–08:00）+ 上午/下午/晚上首节开始时间可改；生成时早读单独 `label:'早读'`，其余显式按连续序号 `第1节...第N节`（不把早读算进去）。
+- 修复 D（首页同步）：HomeView 新增 `reloadCt()`；挂载/切回首页立即拉 `course/data`，并每 15 秒、窗口 focus/visibilitychange 时也同步；原 `wb-course-table-updated` 事件立即更新仍保留；右上角「刷新」按钮标题改为「立即刷新天气并同步今日课程」，点击时 Promise.all 加载天气 + `reloadCt()` + `actions.syncNow()`。
+- 版本：package.json 2.3.1；HOST_VERSION 1.9.22（后台 OCR 行还原改动）/ BUILD_TAG course-time-fix-1 / STUDENT_API_VERSION 3；CSS_VER 仍 2026-12-23-student-overview-v46（本次没改 CSS）。
+- 回归：`timetable-import-fixes.mjs` 扩展并 ALL PASS（新增：08:00-07:50→07:50-08:00 且后续仍第1节 08:00、提示自动纠正 1 处、多横线/无横线/全角冒号、OCR 坐标还原颠倒早读、后续标签不串位）；无头 Edge 实测真 `CourseTablePanel`：向导出现「上午第1节开始/下午…/晚上…」「有早读」勾选后出现早读开始/结束，时间默认 08:00,13:30,18:30,07:50,08:00，点生成课表→点保存成功的 periods 为 `早读 07:50-08:00 | 第1节 08:00-08:45 | 第2节 08:55-09:40 ...`，首页 reload 被调用；另测旧数据里 08:00-07:50 加载即自动纠正并显示提示、保存成功。无头 HomeView：挂载空状态→派发 `wb-course-table-updated` 立即显示今日 2 节；重置后再点 `.wb-wx-refresh` 同步课表成功（fetch 计数 +1）；focus 事件也会重拉课表。ESLint no-undef/no-dupe = 0 error。
+- 上架更新：`release/v2.3.1/hds-teacher-workbench-2.3.1.tgz` + 同内容固定别名 `hds-teacher-workbench.tgz`（市场 latest/download 用）+ RELEASE_NOTES + SHA256SUMS；同步 github-repo 的 client.js / index.js / package.json / README.md；marketplace-listing.json 升 2.3.1 并改 releaseAsset/releaseSha256。
+- 重要：本次 index.js 改了（OCR 早读时间），必须完全退出 DSH 再打开，后台才会变成 1.9.22 并带上这次修复。
+
+## 二十四、2026-12-23 学生信息加留守儿童/父母身份证号、删除学号、重排字段顺序（v2.4.0）
+- 新字段：`leftBehind` 是否留守儿童（是/否/留空，核心字段）、`fatherIdCard` 父亲身份证号、`motherIdCard` 母亲身份证号（18 位居民身份证号含校验位；允许填「无」表示没有，前后空格会去，x 自动大写）。三者进入后台 `STUDENT_PROFILE_CORE_FIELDS`、limits/labels、`cleanStoredStudentFields`、`buildStudentProfileFields` 校验、`studentProfileBrief`、`wb_student_get/save` 工具描述与 save 的 JSON Schema；前端 `STU_CORE_FIELDS`、表单/总览搜索、总览表、导出 Excel 全部同步。
+- 删除学号：前后端字段/标签/limits/textKeys/搜索/表单/工具 schema/导出列全部移除 `studentNo` 学号；旧数据如果带 studentNo，读盘时 `cleanStoredStudentFields` 丢弃（`STU_FIELDS` 不含它）；传入 studentNo 被忽略、不落盘、不计进度；SSR 断言 `data-wb-stu-field="studentNo"` 不存在。
+- 字段重排（按用户要求）：学生详情表单新顺序为 **学生基本信息（第一项只读「学生姓名」，其后性别 → 出生日期 → 身份证号 → 是否留守儿童）→ 学籍信息（学籍/学籍号）→ 住宿情况 → 家庭情况 → 父亲信息（父亲/父亲电话/父亲身份证号）→ 母亲信息（母亲/母亲电话/母亲身份证号）→ 监护人信息 → 银行卡信息 → 其他补充（备注）**。学生总览表与导出 Excel 同步为 27 列：序号,姓名,性别,出生日期,身份证号,是否留守儿童,学籍,学籍号,是否住宿,是否住小饭桌,小饭桌名称,小饭桌地址,住宿楼层,家庭地址,家庭情况,父亲,父亲电话,父亲身份证号,母亲,母亲电话,母亲身份证号,监护人,监护人手机号,持卡人,银行卡账号,备注,建档进度。分组表头新增「基本信息」；excel 颜色新增该组；freeze 仍在 C5，autoFilter A4:AA<last>。
+- 筛选（按反馈改为列头集成）：不再有单独「字段筛选」栏（移除 JSX `.wb-sov-fieldbar`、相关 CSS 及旧的 `data-wb-ov-fx`/birthFrom/birthTo/idQuery 状态）。改为在总览表头相应列直接放 `<select class="wb-sov-hsel">`（`data-wb-ov-hfilter`）：性别、出生日期（按年份，含未填）、身份证号（已填写/未填写）、是否留守儿童、学籍、是否住宿、是否住小饭桌；选中项用「列名：选项」显示，激活时表头淡青高亮，点工具栏「重置筛选」可清除。顶层状态筛选只见 全部/待完善/已完善（住宿/小饭桌移到对应的列头）。所有列头筛选、关键词、状态筛选仍 AND 叠加；`fx` 改为 7 个字段(fxCount=非空项数量)。搜索 hayOf 加入 leftBehind、fatherIdCard、motherIdCard，去掉 studentNo。左侧列表留守显示紫色「留守」小标签，总览布尔列用紫色 care 胶囊。CSS_VER → 2026-12-23-student-overview-v48；宽度调整（性别84/出生日期122/留守儿童130/学籍92/住宿108/小饭桌132）以容纳 select。
+- 进度口径：核心字段 16→19（gender,idCard,leftBehind,rollStatus,rollNo,boarding,smallTable,address,familySituation,father,fatherPhone,fatherIdCard,mother,motherPhone,motherIdCard,guardian,guardianPhone,cardHolder,bankCard）；住小饭桌总项 19→22。旧档案会暂时从「资料齐全」变「待完善」，补填留守儿童/父母身份证号（没有填「无」）后恢复齐全。
+- 版本：package.json 2.4.0；HOST_VERSION 1.9.23 / BUILD_TAG student-fields-1；STUDENT_API_VERSION 3→4、前端 STU_API_VERSION 3→4（旧后台会提示后台尚未重启并锁保存，需要完全退出 DSH 重开）；CSS_VER 2026-12-23-student-overview-v48。
+- 回归：`student-info.mjs` ALL PASS（更新为 v4、19 核心/22 含小饭桌；新增：留守儿童枚举/父母身份证校验位拒绝、有效父母身份证号回读、学号传入被忽略且不落盘、无身份证填「无」可保存）；`student-overview.mjs` ALL PASS（27 列、分组/表头顺序、A4:AA7、4 组下拉含留守儿童、父母身份证号写入、进度 5/19、3/19）；`student-info-ssr.mjs` ALL PASS（含字段顺序断言 姓名→性别→出生日期→身份证号→留守儿童→学籍→学籍号、学号不存在、7 个列头筛选 select 存在、旧的 wb-sov-fieldbar/data-wb-ov-fx 已不存在）；`timetable-import-fixes.mjs` ALL PASS；ESLint no-undef/no-dupe 0 error；真实 Node `--check` 通过。
+- 上架更新：`release/v2.4.0/hds-teacher-workbench-2.4.0.tgz` + 固定别名 `hds-teacher-workbench.tgz` + RELEASE_NOTES + SHA256SUMS；同步 github-repo 的 client.js / index.js / package.json / README.md；marketplace-listing.json 升 2.4.0 并更新 releaseAsset/releaseSha256。
+- 重要：本次 index.js 改了学生字段/校验/导出，必须完全退出 DSH 重开才会载入 1.9.23；重启后旧档案会显示待完善，补填三项新字段即可。
+
+## 二十五、2026-12-23 表头筛选文字颜色统一 + 列头筛选版（v2.4.1）
+- 用户反馈：表头里可筛选列（select，如 是否留守儿童/学籍）字体颜色偏黑，与普通列（学籍号）的 #3d5a60 不一致；要求字体颜色一致，并把新版同步上架（含插件市场）。
+- 根因：全局样式 ".wb input, .wb select, .wb textarea { background: #fff !important; color: #1f2329 !important; }" 的 specificity 高于 .wb-sov-hsel，导致我们给表头 select 设的 color #3d5a60、transparent 背景以及 .on 状态被覆盖。预览像素采样确认 select 文字为 #1F2329、普通列名是 #3d5A60。
+- 修复：把四个 hsel 规则改为 ".wb .wb-sov-hsel..."，给 color/background 加 !important（base 透明/#3d5a60，hover/on 用浅青背景与边框）；.on 不再改字色，所以任何状态表头文字颜色都与普通列名同为 #3d5a60。CSS_VER v48→v49；客户端 v2.4.1，HOST_VERSION 仍 1.9.23，后台无改动。
+- 额外整理：上一轮已删除独立 wb-sov-fieldbar 与 data-wb-ov-fx（birthFrom/birthTo/idQuery 状态）；列头 select 分别为 gender、birthDate→fx.birthYear、idCard→fx.idState、leftBehind、rollStatus、boarding、smallTable；总览顶栏只保留 全部/待完善/已完善。是否住宿列宽 90→108、是否住小饭桌 124→132，避免表头文字被裁切。
+- 回归：真实 Node --check、ESLint 0 error、student-info-ssr ALL PASS（含 7 个 data-wb-ov-hfilter、无 fieldbar 断言）。
+- 上架（2026-12-23 实际完成）：GitHub 主分支提交 `4668290d75f18474223c06a61f0c6b7290468f7a`（更新 client.js / index.js / package.json / README.md，main 已见「Release v2.4.1: 学生信息字段调整、表头直接筛选与颜色统一」）；GitHub Release `v2.4.1` 已发布并标记 Latest，附件 `hds-teacher-workbench-2.4.1.tgz` 与 `hds-teacher-workbench.tgz` 均已上传，大小 3,563,427，digest sha256=63818ab4b5a18f4c2ae1d0e82c9f5704f35622ff47a050c80ab40bd6d0f7dcc7（与本地发行包一致）。
+- 插件市场（已提交 PR，等待官方审核/合并）：PR #25681 https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/25681 （标题 Update HDS teacher workbench listing for v2.4.1；open/mergeable，CI 两个检查（Submission gate、check）均 success，等待维护者合并）。PR 只改 `data/plugins/Ch88A__hds-teacher-workbench.yml`：tarball 改到 `releases/latest/download/hds-teacher-workbench.tgz`，中英文描述改成当前字段（留守儿童/父母身份证号/表头筛选）。base=awesome-dsh-plugin:main，head=Ch88A:awesome-dsh-plugin:patch-2，commit dd9c9f0。合并前市场仍会读旧 v2.0.1。
+- 以后自动更新：新增 `.github/workflows/sync-release-alias.yml`（commit 557f7e7，GitHub Actions workflow id 464844338，状态 active）。触发 `release: [published]` 或手动 `workflow_dispatch`（input `tag`）：用内置 GITHUB_TOKEN `contents: write`，下载该 tag 的 `hds-teacher-workbench-<version>.tgz`（若缺失则用该 tag 源码 `npm pack`），复制为固定别名 `hds-teacher-workbench.tgz`，`gh release upload --clobber` 上传。已手动 dispatch v2.4.1 验证：https://github.com/Ch88A/hds-teacher-workbench/actions/runs/51233064885 → conclusion success，alias digest 仍 63818ab4…dcc7。市场 YAML 合并后使用 latest/download 固定别名，所以以后发布新 Release 时该 workflow 自动上架别名，市场下载会跟随 latest，无需再手动改列表；若功能描述变化仍需提 PR（可复用 release/awesome-entry.yml）。
+- 已知状态：GitHub 源码 / Release v2.4.1 / PR #25681 已提交；marketplace PR 需官方审核合并后，市场才会真正下载新版。自动别名 workflow 已实测。
+
+## 二十六、2026-12-23 课程表编辑必须按回车、保存后首页仍显示旧课程表（v2.4.2）
+- 用户反馈（截图）：在编辑模式改了周一下午第5节的班级下拉（九（6）→九（7），科目仍为数学），直接点「保存」提示「已保存 14:35，首页今日课程已同步」，但编辑框仍然开着；再点首页右上角刷新仍显示旧课程表（周三第6节仍是「三 (1)班」）。实际去盘上核对：课程表存储文件 mtime 14:36:14，26 门课中没有任何 九（7） 的课（只有周一 p5/p6 的 九（6）数学）；首页的 ctData 确实是这份旧数据。
+- 根因：`editing` 里的格子改动只有 `onKeyDown Enter` 或科目输入框 `onBlur` 才调 `commitEdit` 进 draft；班级下拉没有 onBlur。点「保存」的 handler 直接调用 `save()`，后者只读 `draftRef.current`（旧草稿），不包含 `editing`。因此「保存」写盘的是旧课表，却照样设置绿色成功消息；首页刷新读到的也是那份旧数据。
+- 修复 A（保存自动确认当前格子）：`save()` 最前面若 `editingRef.current` 有值则先 `commitEdit(editingRef.current)` 再读 draft 落盘；`commitEdit(override)` 返回更新后的 draft，并在更新 `editing` 的同时清 `editingRef`。
+- 修复 B（同步 ref）：`setD` 改为从 `draftRef.current` 取 base，算完 next 先写回 `draftRef.current` 再 setDraft(next)，并 return next。这样同一轮事件里（比如失焦时 setPeriodTime 后马上点击保存）也能看到刚改的值，不再等下一次 render。
+- 修复 C（失焦自动确认）：给编辑格子的外层 div 加 onBlur（relatedTarget 仍在格子内则不提交，例如从班级下拉切到科目输入）；去掉科目输入自己的 onBlur。现在点格子外面/切走也会提交，不需要按回车；回车和 Esc 逻辑保留。
+- 修复 D（提示）：编辑模式提示改成「改完直接点保存会自动确认当前格子」。
+- 实测（无头 Edge 加载真实 patched client.js 的 CourseTablePanel + 真数据副本）：改周一 p5 班级下拉 九（6）→九（7）后不按回车、不 blur，直接 click 保存；POST course/save 的 draft 里该课为 className 九（7）/subject 数学；wb-course-table-updated detail 也是 九（7）；保存后 select 消失并显示已保存。另实测 HomeView：把 server 的周三 p6 改成「刷新验证班·新科目」后只点右上角 .wb-wx-refresh，今日课程行由 6 条旧变为含「刷新验证班 · 新科目」，确认刷新按钮/ reloadCt 本身没问题；旧问题实际是保存没写进新数据。
+- 注意：用户截图里那一格 九（7）/数学 的那次「已保存」并未落盘，升级后需重新改一次再点保存。
+- 版本：package.json 2.4.2；HOST_VERSION 1.9.23 未改、BUILD_TAG student-fields-1、CSS_VER 2026-12-23-student-overview-v49 未改；仅 client.js 改动。
+- 回归：真实 Node --check、ESLint 0 error、timetable-import-fixes ALL PASS、student-info-ssr ALL PASS；无头 Edge 两条交互实测均 PASS。
+- 发布（已实际完成）：GitHub main 提交 `6350a42ed7fe86ba9408d0030795c56e3e404070`（client.js/package.json/README.md，2.4.2）；Release v2.4.2 已发布 Latest https://github.com/Ch88A/hds-teacher-workbench/releases/tag/v2.4.2 ，两个附件 digest 均为 sha256 a87cd1c10bed7a8f10c150eba97e6024050cd111b23580fff2ebfc8183eeb5a2（3563656 字节）。
+- 自动发布链实测：release 事件自动跑 run 51270752170 success，因当时只有别名且版本包没上传，它用 npm pack 生成了 3560734 字节的别名（digest ec890…）。随后在 edit release 页上传本地 v2.4.2 版本包，再手动 workflow_dispatch v2.4.2 (run 51271306320 success)，它下载版本包复制覆盖别名，最终两个附件同为本地 sha a87cd1c…。这说明自动别名 workflow 在版本包已上传的常规流程下能保持完全相同；若不先传版本包，会 fallback 成 npm pack（体积略小，建议照常先上传版本包）。
+- PR #25681（改 latest 别名）仍待官方合并；合并后 v2.4.2 自动成为市场最新版。
+
+## 二十七、2026-12-23 新用户首次用七天网络分析：答题卡“获取了”但生成交付物没有，且个人练习 traceback（v2.4.3）
+- 用户截图：全新下载 2.4.2 后，登录七天网络，显示「已从七天网络取到答题卡 45/45 人（考试：2026.11.26九年级期中考试）」；分析进度 1找报表✓ / 2解析小题得分表✓ / 3逐人逐题诊断✓ / 4建错题库 + 每人练习 ✗ Traceback（build_student_practice.py line 329 -> line 256 KeyError: 'topic'）/ 5生成 Word / Excel ✓ / 6生成同构变式 ✗ 缺变式（第2题…第23题）/ 7同步✓（错题库 0 题）。页面说答题卡已取到，但结果区/生成交付物里没有答题卡。左上角旧标签 v1.9.15 / rebuild-4 是 client.js 写死的假版本号（不是实际安装版本）。
+- 根因1（新用户必中）：`build_student_practice.py` 的 `--banks` 旧为 required，而 index.js 在没有 bank-spec 文件时把 `diagnosis.json` 塞进 `--banks`；脚本 `banks[spec["topic"]] = spec` 于是 KeyError 'topic'。旧用户因为历史分析目录残留过 bank-spec 文件，不会触发；新用户错题库 0 题，bank-spec 为空，必触发。已用真数据复现：line 256 KeyError: 'topic'。
+- 根因2（答题卡没进结果区）：答题卡有被下载并嵌入 Excel（本地真数据验过：Excel 内「答题卡」表 45 张图、45 个学生子目录），但 (a) `saveRec` 把提交的所有文件都强写成 kind:'report'；(b) `/analysis/latest` 不返回答题卡，`wbRecRes` 只拷贝 id/dir 等元数据；(c) 结果区仅有 Word/Excel/在文件夹打开/每人练习按钮，没有答题卡入口。因此用户看到「已取到 45/45」却在生成交付物里找不到答题卡。
+- 根因3（首次用纯分数+答题卡无原卷却算失败）：没有原卷时本来就无法裁错题、建错题库、生同构变式与个人练习；旧流程仍无条件调 build_student_practice，失败则把 overall 判 false，并在页面顶部显示「分析失败」。
+- 修复：
+  1) build_student_practice.py：`--banks` 改 optional default []；load 时忽略没有 topic/sections 的文件（避免旧调用把 diagnosis.json 当题库）；无题库时只打印说明。
+  2) index.js：bankArgs 为空时不再传 --banks（不把 diagnosis.json 当题库）；无原卷时跳过变式与补弱练习两个大块，practice 状态 'skip'，variants 状态 'skip'；allOk=okRep && (weakOk || !paperFiles.length)；response practiceOk 同样为 weakOk || practiceOptional；report 详情加「含答题卡 N 张」。
+  3) saveRec 保留 file.kind（allF 对象，原路径/名字/kind），并兼容旧字符串；最终调用 saveRec(..., allF,...)，a.answerCount=sheetCount。
+  4) /analysis/latest 的 analysis 加 answerCount：优先从 dir/sheets 下学生子目录数计数（旧记录也能算，不依赖旧 fields 的 kind）；wbRecRes 带入 answerCount，sig 也含 answerCount 以让旧本地缓存刷新。
+  5) 分析结果按钮新增「查看答题卡（N 张）」，使用 openPath(dir + '\sheets', true) 打开答题卡文件夹；步骤详情「报告与 Excel 已生成（含答题卡 N 张）」。
+  6) 步骤渲染支持 'skip' 显示「跳过（原因）」；成功消息会带上跳过原因；替换 header 写死的 v1.9.15 / rebuild-4 为 data.version + 后台 hostVersion。
+- 测试：无 --banks 用真实 45 人 diagnosis/originals/variants 跑：✅ 生成 45 份个人练习；旧式 --banks diagnosis.json 只警告并继续生成 45 份；缺 variants 时退出码 2 且给出「有失分题缺原题或变式，已停止生成…」而非 traceback。无头 Edge 加载真实 ScoreAnalysisView：answerCount=45 时出现「查看答题卡（45 张）」按钮并 click→reveal sheets 路径，步骤 skip 显示「跳过」，报告详情含答题卡，页面显示动态 v2.4.3 · 后台 v1.9.23，没有“分析失败/Traceback”。Node --check + ESLint 0 error。
+- 影响/说明：新用户第一次只登录七天网络（自动下载答题卡）+ 上传原始分报告、不上传原卷时：报告/Excel（已嵌入答题卡）成功、页面显示分析完成；错题库、变式、个人练习标为跳过；之后补传原卷重跑即可生成。旧数据已做过分析仍可看到答题卡按钮（由 sheets 目录实时计数）。
+- 发布（已实际完成）：GitHub main 两次提交，最终 SHA `09243ba81899dc29148b3318331efb5a3408a6a4`（1) client.js/index.js/package.json/README.md：3956830359f2582fcc21abaa065fd960415fcd7a；2) assets/skills/junior-math-score-diagnosis/scripts/build_student_practice.py：09243ba…）。Release v2.4.3 为 Latest：https://github.com/Ch88A/hds-teacher-workbench/releases/tag/v2.4.3 ，附件 hds-teacher-workbench-2.4.3.tgz 与 hds-teacher-workbench.tgz 最终同为 3587857 字节、sha256 c4ab4bb6c626c90757e73829fed7a05c97ccf739c01ee3cb6e00afbcd9557f78。
+- v2.4.3 自动别名链：release 事件 run 51301610195 success（当时先只有 npm pack 的别名）；edit release 上传本地版本包后 workflow_dispatch v2.4.3 run 51302391262 success，将版本包复制覆盖别名 → 两个附件 digest 相同（同 v2.4.2 的做法）。PR #25681（marketplace latest 别名）截至本轮仍 open / mergeable clean（CI 已 success）；需维护者合并后市场才自动拉 v2.4.3。
+- v2.4.3 回归补充：新增 test/first-use-analysis-fixes.mjs（按 WB_PYTHON 跑 build_student_practice 的无题库/误传 diagnosis.json 两项 + 源码守门）。运行结果：ALL PASS first-use-analysis-fixes；timetable-import-fixes ALL PASS；student-info-ssr ALL PASS；Node --check 0；ESLint 0 error。另用真 45 人样例跑 build_student_practice --banks 省略 → 45 份 docx；旧式 --banks diagnosis.json → 警告忽略 + 45 份；空 variants → exit 2 清晰消息。无头 Edge ScoreAnalysisView：answerCount=45 → “查看答题卡（45 张）”按钮可见、点击 reveal sheets 路径、skip 显示跳过、报含答题卡 45 张、动态 v2.4.3/后台 1.9.23。
+
+## 二十八、2026-12-23 课程表刷新仍旧 + 导入早读/周日不准（本地已修改，待用户确认后才升版上传）
+- 用户反馈新版课表已保存，但主界面点刷新仍偶尔显示旧课程表；同时导入时有人有早读时间不准、具体节次错，有周日课程没显示。
+- 本地核对：当前 `teaching/course-table/data.json` 的已保存课表就是截图那一版（weekdays [1..6]，9 行含晚自习，21 门课）；无头 Edge 用这份真实数据渲染 HomeView 正常显示今天星期三 3 节（10:05、15:30、16:20）。所以不是没保存。新增防竞态：HomeView 的 reloadCt 用 ctSeqRef 序号，事件保存广播会作废在途旧响应，只有最新请求可 setCtData（旧响应不能把新课表盖回旧）；refreshWeather 即使 wxBusy 也照常 reloadCt，不再因为天气在刷而丢掉这次刷新。无头 Edge 竞态复现（先发旧请求→广播保存新表→旧响应迟到）：新课表保持，点刷新也保持；修复前旧响应会盖回。
+- 导入逻辑加固（Client）：OCR 有 `cols` 竖线网格时，`ocrTableRowsFromWords` 校验表头并在漏识别时按相邻已识别星期推断补列；人工缺星期日的测试能补出周日并把周日课程挂到 weekday7；实际 6 天表头不被乱加。表头识别接受“曰”OCR 误字；PDF OCR 分支表头正则允许“周一 12-21”这类日期后缀，并支持 9+ 节。
+- 导入确认的校验：解析到节次时间不完整/非法（小时分超范围）就**不再用旧节次/08:00 猜**，直接提示到「识别结果确认」文本框补 HH:MM-HH:MM；早读时间不早于第一节也提示核对（防误把早读排到第一节后）。早读缺时间时不再套旧值。导入成功消息增加「上课日：周一…周日（N天）；正课N节（上午M、下午A、晚上…），早读N行/未发现早读，晚自习N行（不计正课）/未发现晚自习」；若没有周日列会提示。确认区说明推荐格式。
+- 回归：node --check、ESLint 0 error、test/timetable-import-fixes.mjs ALL PASS（原有17条 + 周日网格补列/早读缺时间阻断/早读不早于第一节/摘要统计）；student-info-ssr PASS；无头 Edge 竞态 PASS、真实数据 HomeView PASS。
+- 状态：**未升版、未打包、未上传 GitHub/Release**（按用户要求先改后等同意）。本地版本仍 2.4.3；同意后建议升 2.4.4 发布。
+
+## 二十九、2026-12-23 更新门改为「下载最新版」一键下载/进度/自动安装/自动刷新（本地待批准，未上传）
+- 要求：把「打开更新页面，下载新版」改名「下载最新版」；点击不跳转，页内显示下载进度；下载完自动安装、自动刷新后台。并遵守：以后先本地修改，经用户同意才上传。
+- 前台 UpdateBlockPage：原 <a> 换成 button；轮询新接口 update/auto/status（600ms）；显示 checking→downloading（进度条、已下载/总 MB、百分比）→installing→done；done 且 latest 匹配时 sessionStorage 防循环后 1.2s 调 location.reload()；错误时给原 GitHub release 链接兜底；有 restart-required 提示。
+- 后端：wbFetchLatestUpdate 的 Release 状态增加 assets（name/size/url/digest，只收 github.com 的下载链接）；新增 GET /api/update/auto/status 与 POST /api/update/auto（加入 licenseExempt），状态写 .auto-update.json，wbAutoRead 每次先读盘（热重载后新模块也能读旧模块的 done）。
+- 下载：服务端 fetch 版本化资产（优先 hds-teacher-workbench-<latest>.tgz），ReadableStream getReader 分块累计 downloaded/total/percent，10分钟超时；校验 Content-Length、本地 SHA-256 与 GitHub asset.digest 一致、>50KB；保存到 teaching/my-workbench/updates/。
+- 自动安装：用 ctx 的 pluginManager 服务 —— listBundles({}) 找到当前 bundle（按 rows.moduleName==='hds-teacher-workbench' 或 name==='hds-teacher-workbench'；本地 dev 的 alias 名是 my-workbench 也能找到），保存旧 source；removeBundle(name) → installBundle(downloadedFile,{requestId, expected:{name:'hds-teacher-workbench',version:latest}})；成功 done；若带 HMR 自动 reload；失败且已 remove 则尝试用旧 source 自动恢复。若 DSH 返回 restart-required，显示手动重开提示。HMR 内部会用新文件重新载入插件（见 dsh-hmr README）。
+- 验证：新增 test/auto-update.mjs（隔离假 GitHub+假 fetch 慢速流+假 pluginManager）：强制状态 outdated → POST start 立即返回 → 轮询看到 downloading/installing → done；SHA 一致、进度 100、remove my-workbench → install tgz 带 expected → 持久 .auto-update.json 是 done。ALL PASS。
+- 无头 Edge 测试 UpdateBlockPage：初始按钮名叫「下载最新版」、页面无外链主按钮；click 后出现「正在确认最新版本…」；模拟 1000000/3587857 字节显示 28%、进度条 28%、0.95/3.42 MB；installing 文本；done 文本；预设 sessionStorage 防 reload 循环。全部 PASS。
+- 注意：截图里当前 v2.4.2 的更新门来自旧代码，不可能显示这个新按钮；必须先手动装一次包含该功能的下一版，之后的更新才能页内一键自动升级。本地未升版未打包未上传（仍 v2.4.3），等用户同意。
+- 未验证项：真实 pluginManager.removeBundle → installBundle → HMR reload 没有在当前正在用的 profile 上执行（避免破坏正在使用的安装）；后端用相同接口的 mock 验证了编排/字段/回滚调用，须发版后在测试者上实跑一次。风险：remove 后 install 失败已尝试恢复旧 source；restore 也失败则旧插件暂时不可用。HMR 关闭的 profile removeBundle 可能返回 stop-profile，此时前端提示错误。
+
+### 下载速度优化（同属待批准版本，未升版/未上传）
+- 背景：官方 GitHub release 直连在大陆/当前网络极慢。本机实测官方直连 20s 只收到 832,575 / 3,587,857 字节（≈40KB/s）；gh-proxy.com 转发整包 3.11s（curl，约1.15MB/s），Node fetch 约1.96s。4路 Range 并行反而 8.8s（代理限速），不采用。
+- 实现：wbAutoSources(asset.url) 返回 [{https://gh-proxy.com/<official url>, '国内加速线路'}, {official url, 'GitHub 官方线路'}]；优先镜像，镜像 HTTP 非200/连接错/30s未走完自动回退官方。任何线路都用 GitHub API 的 asset.digest 做 SHA-256 全量校验（防镜像换包），下载状态写 route 字段，UI 标题显示线路。若 updates 目录已有该版本 tgz 且 size/digest 全对，直接本地缓存跳过下载进入安装（安装失败重试不再重下）。
+- 注意：gh-proxy.com 是第三方公共 GitHub 下载加速镜像，仅传公开 release URL，不含用户数据；完整性依赖官方 API digest。若镜像不可用立即回退官方（慢但可用）。
+- 未动包体：3.59MB tgz 中 2.51MB 是 lesson-template.docx（docx 内 PNG 已是 stored）；后续可考虑模板按需下载或增量更新，但这次未做以免破坏模板功能。
+- test/auto-update.mjs 更新：新增「首选国内加速线路（只走 mirror）」「mirror 502 时自动回退官方并 done」「缓存的 tgz 命中后 fetches=0」。全部 ALL PASS；ESLint 0；其它回归此前也 PASS。
+
+## 三十、2026-12-23 v2.4.4（用户同意“1-10 全部按你的做”后发布）
+- 版本：package.json 2.4.4（README 同步）；HOST_VERSION 仍 1.9.23；安装包 `hds-teacher-workbench-2.4.4.tgz` / 别名 `hds-teacher-workbench.tgz`：975,784 字节，sha256 `23d41ebb73bbf1c740daeb0833b3d237dfaf07524494394dcda3e28e7c626b43`（v2.4.3 为 3,587,857 字节）。tar 内容确认不含 lesson-template.docx、__pycache__、test。
+- 课表预检确认（#3）：新增 inspectImportRows，导入确认区实时显示上课日、正课（上午/下午/晚上）、早读、晚自习；缺少时间或早读不早于第一节时置 blocked，禁用「确认无误，覆盖当前课表」并用红字提示；applyImport 仍做最终硬校验。缺星期列按钮（#5）：addImportDay(w) 在最后一个星期列后插新列，所有行同步扩容；周日/周六等缺哪天都能补；修复了插列时多出空列的问题。回归新增 4 条（预检统计、缺时间阻断、早读倒置阻断、补周日列）。
+- 未保存提醒（#4）：CourseTablePanel 用 periods/courses/weekdays/reminder/title/termStart 比较 draft 与已保存 data 得 dirty；dirty 时标题旁显示「有未保存的修改」、beforeunload 提示、并写入模块级 WB_TIMETABLE_DIRTY。PanelApp 把原 setView 改名 setViewRaw 并包一层 setView：从 course 页离开时 dirty 且 window.confirm 不同意就不切页。所有既有 setView 调用自动经过 wrapper；仅课程表视图启动时生效。
+- 教材/安全：删除 www.moe.gov.cn 的明文 HTTP 试探（实测 HTML 不含任何出版社名，永远取不到版本，却被市场静态扫描标为「有连接没有加密」）；教材版本直接返回 12 个内置常用版本，可手填，UI 加载文案同步。仓库源码已无 moe.gov.cn，也没有外部明文 HTTP URL（其余只是本地 URL 解析 base）。
+- 微信文案（#7）：核实 Server酱 SendKey 实际有后端 course/push 和调度调用，不是废功能；删除「微信公众号推送…暂不可用」矛盾红字，改成「Server酱 SendKey 可用，由第三方转发到微信，没填只发桌面通知」。
+- 模板按需下载（#6）：package.json files 移除 lesson-template.docx（github-repo 仍保留供 raw 下载）；新增 wbEnsureLessonTemplate(root)：优先工作区 `teaching/my-workbench/lesson-template.docx`，再插件目录残留（旧版兼容），否则依次抓 `https://gh-proxy.com/https://raw.githubusercontent.com/Ch88A/hds-teacher-workbench/v<PLUGIN_VERSION>/lesson-template.docx` 和官方 raw；必须 2,632,070 字节且 SHA-256=b7a3…7393 才写临时文件再原子替换。ai-fill 默认模板改 await 它；并发用 Map promise 去重。新增 test/lesson-template-lazy.mjs（临时移走插件模板，fake fetch 正确尺寸：mirror URL、缓存命中、坏包 SHA 拒绝全 PASS）。
+- 缓存清理（#8）：wbAutoPruneDownloads(dir, keepName) 在安装成功（包括缓存命中）后仅保留当前版本 `hds-teacher-workbench-*.tgz`；auto-update 测试先放 hds-teacher-workbench-0.0.1.tgz，完成后确认被删。
+- 去开发机路径（#9）：findPylibs 和 runPy 的 pys 去掉 D:\DeepSeek_workspace\pylibs 兜底；SKILL_SCRIPTS 的旧 D:/DeepSeek_workspace/... 兜底改为 WB_PLUGIN_DIR/assets/skills/junior-math-score-diagnosis/scripts（新用户实际可用）。index.js 中 DeepSeek_workspace 字样为 0。
+- HMR 不可用（#10）：UpdateBlockPage 在 restart-required 时不再把按钮显示成可点的「下载最新版」（原来会重复下载/安装）；按钮禁用并显示「等待重启 DSH」，进度区写明「完全退出（不是只刷新页面/只关工作台）→ 重新打开」，备注同步；后端 message 也更新。不会伪装成自动重启成功。
+- 发布流程：先同步 release/github-repo 四个改动文件（index.js、client.js、package.json、README.md；保留 lesson-template.docx 在 repo 供 raw 下载），本地产物在 release/v2.4.4/（RELEASE_NOTES.md、SHA256SUMS.txt、版本包、别名包）。市场截图里还是 v2.0.4：awesome-dsh-plugin PR #25681 仍 open/未合并，合并前市场展示旧版本；截图里的「运行时执行拼出来的代码」静态标签来自随包的 nas_upload.mjs 的 page.eval（可选 NAS 上传 skill 的 Edge CDP 自动化），核心 index/client 无 eval/new Function；这属于能力标签不是已证实风险。静态扫描提示不阻断安装。
+- 测试：node --check / ESLint 0；auto-update（包括首选 mirror、502 回退、缓存复用、清理旧 tgz）、timetable-import-fixes（新增 4 条）、first-use-analysis-fixes、lesson-template-lazy 全部 ALL PASS；update-gate 修正测试硬编码 currentVersion='2.1.0' 为读取 package.json 后 ALL PASS；student-info-ssr、security-hardening、flow-fixes、memo-reminder、variant-fast-path ALL PASS；student-overview 需 WB_TEST_PYTHON 才 ALL PASS。旧 smoke/skill 测试因工具数/接口数断言过旧且需旧 root 参数，与本次无关，未改。
+- 已发布（2026-12-23）：GitHub main `dc08fa165c5d6ed855d53b71c5861f49e71d0dd4`（四个文件一次性上传）。Release v2.4.4：https://github.com/Ch88A/hds-teacher-workbench/releases/tag/v2.4.4 （release id 494414330；published 10:40:50Z）。先上传版本包，release 事件自动运行 `Release marketplace alias` run 51311943560 success；最终两个附件 hds-teacher-workbench-2.4.4.tgz / hds-teacher-workbench.tgz 同为 975,784 字节、sha256 23d41ebb…c626b43。第一次在发布页同时选两个 tgz 时别名上传报 "Something went really wrong" 且 Publish 超时/Edge 崩溃；清空重填并只上传版本包、先保存草稿再发布成功，遗漏的别名由既有 workflow 自动生成。最终最新 release=v2.4.4。
+- 真实自动更新链验证尝试（未完成，勿当成通过）：在真实 DSH 窗口进入 HDS 教师工作台，确实看到新更新门「当前版本 v2.4.3 已过旧，最新 v2.4.4」「下载最新版」（18:42:42 检查时间），说明新前端更新门已加载。点击下载后 30s 内未看到结果；随后检查工作区没有 teaching/my-workbench/.auto-update.json，也没有 updates 目录；.update-check.json mtime 更新到 18:44:03，但不代表自动安装发生。当前运行中的 DSH 仍可能是旧后台模块（没有新增 /api/update/auto 路由），所以真实 removeBundle→installBundle→HMR 仍未验证。下一步：完全重启 DSH 让后台加载 2.4.4 后，再用下一个版本实际验证。当前 DSH 窗口已回到会话页，Edge 上传窗口已关闭。
+
+## 三十一、2026-12-23 清空真实用户数据并实跑新用户激活/首次设置（本地实测）
+- 用户要求「清除用户所有信息…模拟新用户登录…之前存储文件删除，实操一次」。本次为不可逆清空，没有保留备份。
+- 已删除：`D:\DeepSeek_workspace\teaching`（3074 文件，927MB；含 my-workbench、course-table、旧 .workbench、两份教学文档目录）、`backups`（9 文件 203MB）、3 个旧备份 zip（_备份_实测前 433MB、_备份_工作台优化前 598MB、_成绩分析备份 1877MB）、根目录旧数据集 2026-11期中分析 / 2026秋九年级期中-* 三份 / 七天网络导出 / 补传10个文件 / out、以及 `C:\Users\87954\.my-workbench`（license.json）。workspace 里的源码、release、技能与上述范围外其他资料没有动。
+- 用 DSH DevTools Console 清掉 localStorage 11 个工作台键（mywb.nav、mywb.anim、mywb.profile.v1、mywb.bankSeen、ct.fired、ct.sctKey、wb.analysis.last、wb.shuoti.files、wb.shuoti.stem、wb.shuoti.sent、wb.analysisJob 等）及 mywb.* sessionStorage。未清 DSH 会话、DSH 登录凭据、其他插件数据。
+- 刷新后真实界面显示「激活工作台 / 尚未激活。请输入授权密钥。」（机器码 MW-6A7D-030E-364F-661C）→ 用本地创始人脚本发一张 3 天期测试授权（holder 新用户测试，plan trial-test，授权号 lic_9545c6ee，到期 2026-12-26）并激活 → 进入「先认识一下」首次设置 → 头像默认数学男 → 姓名 测试老师、九年级、数学、教材人教版、学校留空 → 点 +创建班级：九（1）班 + 测试学生甲/乙/丙（3 名占位学生）→ 滚到底点确定 → 成功进入工作台空数据首页（今日课程提示还没有课程表、最近分析0条、班级学情1个班3名学生，显示「资料已保存…」提示）→ 刷新后仍保持已登录/已设置状态。
+- 实测发现并本地修复：输入框提示「如 王老师」，但首页问候、保存 toast、侧栏把姓名一律再加“ 老师”，输入“测试老师”时显示“测试老师 老师”。在 client.js 新增 wbTeacherLabel(name)（已含“老师/教师”后缀则不重复，空值返回老师），替换 3 处拼接；F5 后首页实际显示「晚上好，测试老师」和侧栏「测试老师」。此补丁只在本地，未上传；GitHub v2.4.4 仍为旧显示。待下一版（2.4.5）或用户同意后上传。
+- 当前状态：真实用户数据已清除；工作区 teaching/my-workbench 由新用户流程重新创建，仅含合成的测试老师/九（1）班/3 名测试学生、3天测试授权和重新生成的技能缓存等。旧授权已随清空删除，不可恢复。
+
+## 三十二、2026-12-23 新用户「导入课表」崩溃（本地已修，未上传）
+- 现象（用户截图）：点「导入课表」后工作台出错，React error #310（rendered more hooks than during previous render / 渲染时 Hook 数量变化）；栈指向 CourseTablePanel 的 useEffect（当时编译后的 4097 行）。
+- 根因：31 节给「未保存修改」加的两个 useEffect 放在了 CourseTablePanel 的早退之后（`if (data === undefined) return loading`、`if (data === null && !draft) return 新建向导`）。第一次 render 是 data undefined 的早退，不执行这两个 hook；异步加载 / 导入完成后再 render 才执行，Hook 数量不同，React 抛 #310。
+- 修复1（Hook 顺序）：把 timetableDirty 计算和两个 useEffect 移到所有条件 return 之前（data 未加载时 dirty=false 照常调用），原位置只保留 const d / 表体。静态检查：Component 内 hookPos<early data===undefined<data===null 分支。
+- 顺带发现的同路径第二堵：新用户没有课表时，data=null、draft=null；从「新建课程表」的「从文件导入」读到 CSV 后只 setImportRows，早退分支仍返回向导，识别结果和预检界面不出现（v2.4.4 原代码也没真正把首张课表导入走通）。现在 handleImport 在 setImportRows 前调用 ensureImportDraft()：draft 为空则先给空草稿 {weekdays:[1..5], periods:[], courses:[]} 并进入编辑；applyImport 不再因 dd.periods 为 null 崩。另外 draft 有值而 data 尚未落盘时 timetableDirty 直接为 true，首次生成/导入的未保存草稿也会提示。
+- 实测（合成新用户 测试老师 / 九（1）班 / 3 占位学生）：F5 → 工作台 → 首页「导入课程表 →」→ 新建课程表页正常显示（不再 #310）→ 从文件导入 _tmp_timetable_import.csv（7 行）→ 出现识别结果文本框、预检「上课日 7 天；正课4节（上午4、下午0）；早读1行；晚自习1行（不计正课）」与确认按钮 → 点确认 → 生成 32 门课，7 天列/6 行节次正确 → 保存（提示已保存 19:22，首页今日课程已同步）→ 回到工作台首页，今日课程显示 4 节（07:10 早读、08:00、08:50 已上，18:30 正在上课），无崩溃、无未保存标记。临时 CSV 已删除。
+- 状态：两个修复只在本地 client.js；**v2.4.4 已发布代码仍含 #310 段后 Hook 缺陷**，需要经用户同意后升 2.4.5 上传；此前 v2.4.4 的 release 内容不包含这个补丁。
+## 三十三、2026-12-24 v2.4.5 自动更新后插件消失 → 下载完成只提示，用户确认后再重启安装
+
+- 现场：v2.4.5 的「下载最新版」下载完成后，旧流程在同一进程里直接 `pluginManager.removeBundle('my-workbench')` 再 `installBundle(tgz)`。removeBundle 的 HMR 重载先把旧插件卸掉；尚未完成 install 时工作台入口消失（配置里 bundle / dependency 也被移除）。本机用于开发的 profile 是 `my-workbench: link:D:/DeepSeek_workspace/my-workbench`，pnpm remove 还清掉了被链接的源码目录；随后从 `release/github-repo` 恢复 v2.4.5 源码并把 profile 的 my-workbench 依赖/bundle 选择补回，HMR 后入口恢复。`.auto-update.json` 残留 `state:'installing'` 是旧流程被打断的证据。
+- 用户要求的新体验：点下载 → 只下载并显示进度 → 显示「下载已完成」→ 显示「是否自动重启 DSH 进行安装」→ 用户点击确认后 DSH 自动重启安装并刷新显示。不再下载完就自动卸载旧版。
+- 新流程（本地 v2.4.6）：`wbAutoUpdateRun` 下载校验成功后只写 `state:'downloaded'`（message 下载已完成），缓存命中同样直接到 downloaded，不调用任何插件管理器；新增 `POST /my-workbench/api/update/auto/restart`（在 licenseExempt 中），仅当 state=downloaded 且文件存在、SHA-256 与下载记录一致时才接受。前端 UpdateBlockPage 在 downloaded 状态显示「下载已完成」与「是否自动重启 DSH 进行安装？」，只有用户点「自动重启 DSH 并安装」才 POST；另有「暂不安装」，旧版继续运行。
+- 确认后（新文件 `restart-helper.mjs`，已加入 package.json files）：后端把 tgz/version/profile/DSH 运行时路径交给独立 Electron-as-Node 助手（detached + unref），先让 HTTP 响应回到界面，约 1.4s 后结束 DSH main/host；等所有 DeepSeek Harness 进程退出后，助手才用 DSH 自己的 `runCli({ manageDesktopProfile: true, packageManager })` 走 `dsh plugin --profile desktop add <tgz>`（普通 CLI 会以“desktop profile 由 Electron 独占”拒绝，已实测；必须传 manageDesktopProfile 与托管 pnpm）。CLI 自动把新 bundle 写进 profile 的 bundles；助手补删旧别名选择，确认安装版本，写 done/error 状态，然后重新启动 DSH 原 exe。若安装失败，旧版未卸载，下一次启动仍能通过旧的 UpdateBlockPage 显示错误并重试。
+- 兼容：旧 v2.4.5 旧代码本身仍会在下载后自动 remove，所以这次修复必须先手动装一次 v2.4.6（或更新）；从这个版本起后续更新才走“下载完成 → 确认 → 自动重启安装”。
+- 回归：`test/update-restart-flow.mjs` 13 项全部 PASS（下载只到 downloaded、不出现 installing 或 remove/install 调用、SHA 门、页文案与按钮、助手走管理通道）；`test/restart-flow-behavior.mjs` 8 项 ALL PASS（真实 `wbAutoUpdateRun` + stub GitHub 慢流 → downloaded/下载已完成/100%/sha/文件存在/未宣称安装完成；非 Desktop 环境下 restart 被安全拒绝，不误杀）；`test/update-gate.mjs` ALL PASS；node --check（index/client/helper）PASS。
+- 隔离实测：把 v2.4.5 tgz 装到临时 DSH_HOME；直接 `dsh plugin ...` 因 desktop 归 Electron 管被拒，改用 `runCli({manageDesktopProfile:true, packageManager})` 成功（version 2.4.5，profile bundle 自动出现）；临时目录与测试 wrapper 已删除。**另：失败自动更新还导致 teaching/my-workbench 的 .vault-key.json 不见了**（data.json/course-table/data.json 还在但读不了）。主密钥是首次保存时随机生成并由本机 Windows DPAPI 封装的，不能从机器码或授权密钥推导，回收站也没有副本；因此保留原文件为 data.unreadable-20261224.json 后用空数据重建。授权文件（C:/Users/87954/.my-workbench/license.json）仍在；F5 后工作台恢复显示（可用、0 班/0 学生，旧合成测试班级数据没能解密）。这一步是恢复被更新损坏的数据，不是修复流程回归。
+- 状态：本地修改 + 版本号 2.4.6；未上传/未发布，待在用户同意后走 release。

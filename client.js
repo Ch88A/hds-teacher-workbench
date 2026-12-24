@@ -6964,6 +6964,7 @@ window.__ModuleLoader__.load({
     }
 
     /* ================= 强制更新门槛：联网确认过旧才阻止；断网/限流允许继续使用 ================= */
+
     function UpdateBlockPage({ info, checking, onRetry }) {
       const cur = (info && info.currentVersion) || '';
       const latest = (info && info.latestVersion) || '';
@@ -6971,12 +6972,13 @@ window.__ModuleLoader__.load({
       const checkedAt = info && info.checkedAt ? new Date(info.checkedAt).toLocaleString() : '';
       const [job, setJob] = useState(null);
       const [busy, setBusy] = useState(false);
-      const reloadOnce = useRef(false);
-      /* 升级后台服务在换新版插件并刷新后台时会短暂离开：轮询失败继续等，不把本地进度清掉。 */
+      const [later, setLater] = useState(false);
+      const [actionError, setActionError] = useState('');
+      /* 升级后台在用户确认重启后会短暂不可达：轮询失败继续等，不把下载完成或正在重启的状态清掉。 */
       useEffect(() => {
         let alive = true;
         const tick = async () => {
-          try { const r = await getJSON('update/auto/status'); if (alive && r && r.ok) setJob(r); } catch (e) { /* 安装中后台短暂不可达，继续等 */ }
+          try { const r = await getJSON('update/auto/status'); if (alive && r && r.ok) setJob(r); } catch (e) { /* 重启安装中继续等 */ }
         };
         tick();
         const t = setInterval(tick, 600);
@@ -6984,51 +6986,79 @@ window.__ModuleLoader__.load({
       }, []);
       const shownJob = job && (!job.latestVersion || job.latestVersion === latest) ? job : null;
       const state = shownJob ? String(shownJob.state || 'idle') : 'idle';
-      const isActive = state === 'checking' || state === 'downloading' || state === 'installing';
-      const waitingRestart = state === 'restart-required';
+      const isActive = state === 'checking' || state === 'downloading';
+      const waitingRestart = state === 'restarting';
+      const oldRestart = state === 'restart-required';
       const pct = shownJob && Number(shownJob.total) > 0 ? Math.max(0, Math.min(100, Math.round(Number(shownJob.downloaded || 0) / Number(shownJob.total) * 100))) : Math.max(0, Math.min(100, Number(shownJob && shownJob.percent) || 0));
       const mb = shownJob && shownJob.downloaded != null ? (Number(shownJob.downloaded) / 1048576).toFixed(2) : '0.00';
       const totalMb = shownJob && Number(shownJob.total) > 0 ? (Number(shownJob.total) / 1048576).toFixed(2) : '';
-      /* 自动安装成功、后台刷新后自动重载这一页；用 sessionStorage 防止新版本还没加载时循环刷新。 */
-      useEffect(() => {
-        if (!shownJob || shownJob.state !== 'done' || shownJob.latestVersion !== latest) return undefined;
-        const key = 'mywb.autoUpdate.reloaded.' + latest;
-        try { if (window.sessionStorage.getItem(key) === '1') return undefined; window.sessionStorage.setItem(key, '1'); } catch (e) { if (reloadOnce.current) return undefined; reloadOnce.current = true; }
-        const t = setTimeout(() => { try { window.location.reload(); } catch (e) { /* 忽略 */ } }, 1200);
-        return () => clearTimeout(t);
-      }, [job && job.state, job && job.latestVersion, latest]);
       const startDownload = async () => {
         if (busy || isActive) return;
-        setBusy(true);
-        try { const r = await postJSON('update/auto', {}); if (r && r.ok) setJob(r); }
+        setBusy(true); setLater(false); setActionError('');
+        try { const r = await postJSON('update/auto', {}); if (r && r.ok) setJob(r); else setActionError(String((r && (r.reason || r.error)) || '下载没有启动')); }
         catch (e) { setJob({ state: 'error', error: String((e && e.message) || e), message: '自动更新没有完成', latestVersion: latest }); }
         finally { setBusy(false); }
       };
+      const startRestart = async () => {
+        if (busy || waitingRestart) return;
+        setBusy(true); setActionError('');
+        try { const r = await postJSON('update/auto/restart', {}); if (r && r.ok) setJob(r); else setActionError(String((r && (r.reason || r.error)) || '重启安装没有启动')); }
+        catch (e) { setActionError(String((e && e.message) || e)); }
+        finally { setBusy(false); }
+      };
+      let progressTitle = '上次自动更新没有完成';
+      if (state === 'checking') progressTitle = '正在确认最新版本…';
+      else if (state === 'downloading') progressTitle = '正在下载 v' + latest + ' · ' + pct + '%' + (shownJob && shownJob.route ? ' · ' + shownJob.route : '');
+      else if (state === 'downloaded') progressTitle = '下载已完成';
+      else if (waitingRestart) progressTitle = '正在重启 DSH 并安装 v' + latest + '…';
+      else if (oldRestart) progressTitle = '新版本已下载，等待重启';
+      else if (state === 'done') progressTitle = '升级完成，正在刷新…';
+      const primaryDisabled = busy || isActive || waitingRestart || oldRestart || state === 'done';
+      let primaryLabel = '下载最新版';
+      if (state === 'downloaded') primaryLabel = busy ? '正在启动重启…' : '自动重启 DSH 并安装';
+      else if (waitingRestart) primaryLabel = '正在重启并安装…';
+      else if (oldRestart) primaryLabel = '等待重启 DSH';
+      else if (state === 'checking') primaryLabel = '正在检查更新…';
+      else if (state === 'downloading') primaryLabel = '下载中 ' + pct + '%';
+      else if (state === 'done') primaryLabel = '升级完成，正在刷新…';
+      else if (busy) primaryLabel = '正在开始…';
+      const primaryClick = state === 'downloaded' ? startRestart : startDownload;
       const prog = h('div', { className: 'wb-update-progress', style: { marginTop: '14px', padding: '12px 14px', borderRadius: '12px', background: '#F0F8F8', border: '1px solid #B9DEDF' } },
-        h('div', { style: { fontSize: '13px', fontWeight: 600, color: '#0F5C65', marginBottom: '6px' } }, state === 'checking' ? '正在确认最新版本…' : (state === 'downloading' ? ('正在下载 v' + latest + ' · ' + pct + '%' + (shownJob && shownJob.route ? ' · ' + shownJob.route : '')) : (state === 'installing' ? ('正在安装 v' + latest + '…') : (state === 'done' ? '升级完成，正在刷新…' : (state === 'restart-required' ? '新版本已安装，等待重启' : '上次自动更新没有完成'))))),
+        h('div', { style: { fontSize: '13px', fontWeight: 600, color: '#0F5C65', marginBottom: '6px' } }, progressTitle),
         state === 'downloading' ? h('div', { style: { height: '12px', borderRadius: '999px', background: '#D8ECEC', overflow: 'hidden', marginBottom: '6px' } },
           h('div', { className: 'wb-update-progress-bar', style: { width: pct + '%', height: '100%', borderRadius: '999px', background: '#12808A', transition: 'width .2s ease' } })) : null,
         state === 'downloading' ? h('div', { className: 'wb-note', style: { marginTop: 0 } }, mb + (totalMb ? ' / ' + totalMb : '') + ' MB' + (totalMb ? '' : '（下载中）')) : null,
-        state === 'installing' ? h('div', { className: 'wb-note', style: { marginTop: 0 } }, '安装包已下载并校验通过（' + (mb || '0.00') + ' MB），正在自动替换并加载新版。安装期间请不要关闭 DSH。') : null,
-        state === 'restart-required' ? h('div', null, h('div', { className: 'wb-note', style: { marginTop: 0 } }, shownJob.message || '请关闭并重新打开 DSH 后使用新版。'), h('div', { style: { fontSize: 12.5, color: '#475569', marginTop: '6px', lineHeight: 1.8 } }, '步骤：① 完全退出 DSH（可在任务栏通知区域也退出）；② 重新打开 DSH。只刷新本页不会生效。旧版已停用，数据仍在本机。')) : null,
+        state === 'downloaded' ? h('div', null,
+          h('div', { className: 'wb-note', style: { marginTop: 0 } }, '安装包已下载并通过 SHA-256 校验（' + mb + ' MB）。旧版仍在正常运行，没有停用任何插件。'),
+          !later ? h('div', { style: { fontSize: '14px', fontWeight: 600, color: '#0F5C65', marginTop: '8px' } }, '是否自动重启 DSH 进行安装？') : null,
+          later ? h('div', { className: 'wb-note', style: { marginTop: '6px' } }, '已暂不安装。安装包保留在本机，需要时点「自动重启 DSH 并安装」即可。') : null) : null,
+        waitingRestart ? h('div', { className: 'wb-note', style: { marginTop: 0 } }, 'DSH 会完全退出，安装新版本后再自动打开。正在运行的任务会被中断，请稍候，不要手动结束进程。') : null,
+        oldRestart ? h('div', null, h('div', { className: 'wb-note', style: { marginTop: 0 } }, shownJob.message || '请重新打开 DSH 后使用新版。'), h('div', { style: { fontSize: 12.5, color: '#475569', marginTop: '6px', lineHeight: 1.8 } }, '请完全退出 DSH 后重新打开；只刷新页面不会生效。')) : null,
         state === 'error' ? h('div', { style: { fontSize: '12.5px', color: '#b4232c', lineHeight: 1.7 } },
           String(shownJob.error || shownJob.message || '自动更新没有完成'),
           h('div', { style: { marginTop: '6px' } }, h('a', { href: url, target: '_blank', rel: 'noreferrer', style: { color: '#12808A' } }, '手动打开更新页面下载安装包'))) : null,
+        actionError ? h('div', { style: { fontSize: '12.5px', color: '#b4232c', lineHeight: 1.7, marginTop: '6px' } }, actionError) : null,
       );
+      let footText = '如果下载失败，请确认网络可访问 GitHub；当前版本已明确过旧，重新检查成功前需要先更新。';
+      if (state === 'done') footText = '升级完成，页面即将自动刷新。';
+      else if (waitingRestart) footText = '正在重启 DSH：窗口会暂时关闭并自动重新打开。不要重复点击。';
+      else if (oldRestart) footText = '新版本已经下载好，但还需要完全退出 DSH 后重新打开。';
+      else if (state === 'downloaded') footText = later ? '下载已完成，尚未安装。' : '下载不会改动正在使用的旧版；只有点击「自动重启 DSH 并安装」后才会退出并安装。';
       return h('div', { className: 'wb', style: { display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: '24px', boxSizing: 'border-box' } },
         h('div', { style: { maxWidth: '640px', width: '100%', background: '#fff', border: '1px solid #e7ebf0', borderRadius: '18px', padding: '28px 30px', boxShadow: '0 12px 38px rgba(15,23,42,.14)' } },
           h('div', { style: { fontSize: '34px', lineHeight: 1, marginBottom: '12px' } }, '🔄'),
           h('h1', { style: { margin: '0 0 8px', fontSize: '22px', color: '#1F3B57' } }, '需要更新教师工作台'),
           h('p', { style: { margin: '0 0 14px', fontSize: '14px', lineHeight: 1.8, color: '#475569' } }, '当前版本 v' + cur + ' 已过旧，最新版本是 v' + latest + '。请先更新，避免旧版的数据同步问题继续影响使用。'),
           h('div', { style: { background: '#F5F8FC', border: '1px solid #DDE7F0', borderRadius: '12px', padding: '12px 14px', fontSize: '12.5px', lineHeight: 1.9, color: '#334155' } },
-            h('div', null, '1. 点「下载最新版」，本页会直接下载 hds-teacher-workbench-' + latest + '.tgz 安装包并显示下载进度，不再跳转。'),
-            h('div', null, '2. 下载完成后会自动安装升级，DSH 会自动加载新版后台并刷新本页，无需手动重装。'),
-            h('div', null, '3. 本机已有班级、成绩、错题库等本地数据不会因更新丢失。')),
+            h('div', null, '1. 点「下载最新版」，本页会下载 hds-teacher-workbench-' + latest + '.tgz 安装包并显示下载进度。'),
+            h('div', null, '2. 下载完成后只显示「下载已完成」，不会自动卸载或安装。'),
+            h('div', null, '3. 你确认「是否自动重启 DSH 进行安装」后，DSH 才会自动重启、安装并打开新版。本机数据不会因更新丢失。')),
           h('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '18px' } },
-            h('button', { type: 'button', className: 'wb-btn primary', disabled: busy || isActive || waitingRestart, onClick: startDownload }, waitingRestart ? '等待重启 DSH' : (busy || state === 'checking' ? '正在检查更新…' : (state === 'downloading' ? ('下载中 ' + pct + '%') : (state === 'installing' ? '正在安装…' : (state === 'done' ? '升级完成，正在刷新…' : '下载最新版'))))),
-            h('button', { type: 'button', className: 'wb-btn', disabled: checking || busy || isActive, onClick: onRetry }, checking ? '正在重新检查…' : '重新检查更新')),
-          state !== 'idle' && state !== 'done' && state !== 'restart-required' ? prog : (state === 'restart-required' ? prog : null),
-          h('div', { className: 'wb-note', style: { marginTop: '14px' } }, state === 'done' ? '升级完成，页面即将自动刷新。' : (waitingRestart ? '新版本已经装好：请完全退出 DSH（不是只刷新页面，也不是只关闭工作台），重新打开 DSH 后就会使用新版。' : '如果下载失败，请确认网络可访问 GitHub；当前版本已明确过旧，重新检查成功前需要先更新。')),
+            h('button', { type: 'button', className: 'wb-btn primary', disabled: primaryDisabled, onClick: primaryClick }, primaryLabel),
+            h('button', { type: 'button', className: 'wb-btn', disabled: checking || busy || isActive || waitingRestart, onClick: onRetry }, checking ? '正在重新检查…' : '重新检查更新'),
+            state === 'downloaded' && !later ? h('button', { type: 'button', className: 'wb-btn', disabled: busy || waitingRestart, onClick: () => setLater(true) }, '暂不安装') : null),
+          state !== 'idle' && state !== 'done' ? prog : null,
+          h('div', { className: 'wb-note', style: { marginTop: '14px' } }, footText),
           checkedAt ? h('div', { className: 'wb-note', style: { marginTop: '6px' } }, '检查时间：' + checkedAt + ' · 当前 v' + cur + ' → 最新 v' + latest) : null));
     }
 
