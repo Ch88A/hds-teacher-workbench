@@ -1,6 +1,6 @@
 {
   "name": "hds-teacher-workbench",
-  "version": "2.12.1",
+  "version": "2.12.7",
   "private": false,
   "type": "module",
   "engines": {
