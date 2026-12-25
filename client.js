@@ -1650,6 +1650,27 @@ window.__ModuleLoader__.load({
       '.wb-sov-editdialog .wb-sov-table tbody td { white-space: normal; }',
       '.wb-stu-classbar .wb-sov-entry { margin-left: 0; }',
       '.wb-stu-classbar .wb-sov-entry:disabled { opacity: .5; cursor: not-allowed; }',
+      '.wb-sov-colbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; border-bottom: 1px dashed #DDEBEA; background: #FBFEFE; }',
+      '.wb-sov-colbar-title { font-size: 11.5px; font-weight: 700; color: #0F5C65; margin-right: 2px; }',
+      '.wb-sov-colchip { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 3px 8px; border-radius: 999px; border: 1px solid #CDE6E3; background: #F0FAF9; color: #1C5B61; cursor: pointer; user-select: none; }',
+      '.wb-sov-colchip.off { background: #F5F6F7; border-color: #E2E5E8; color: #98A1A8; text-decoration: line-through; }',
+      '.wb-sov-colchip input { width: 12px; height: 12px; margin: 0; accent-color: #0F838A; cursor: pointer; }',
+      '.wb-sov-colcount { font-size: 11px; color: #7D9197; margin-left: auto; white-space: nowrap; }',
+      '.wb-sov-expask { display: flex; flex-direction: column; gap: 10px; min-width: 420px; max-width: 560px; }',
+      '.wb-sov-expask-tip { font-size: 12px; color: #5E777E; }',
+      '.wb-sov-expopt { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; text-align: left; padding: 12px 14px; border: 1px solid #BEDFDD; border-radius: 10px; background: #F6FBFA; cursor: pointer; }',
+      '.wb-sov-expopt:hover { background: #EAF7F5; border-color: #7AC5C2; }',
+      '.wb-sov-expopt:disabled { opacity: .5; cursor: not-allowed; }',
+      '.wb-sov-expopt b { font-size: 13.5px; color: #0F5C65; }',
+      '.wb-sov-expopt span { font-size: 11.5px; color: #536E75; line-height: 1.6; }',
+      '.wb-sov-expask-actions { display: flex; justify-content: flex-end; }',
+      '.wb-sov-thwrap { display: flex; align-items: center; justify-content: center; gap: 3px; min-width: 0; width: 100%; }',
+      '.wb-sov-thwrap.has-sel .wb-sov-hsel { flex: 1 1 auto; width: auto; min-width: 0; padding-left: 2px; padding-right: 8px; }',
+      '.wb-sov-thname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+      '.wb-sov-colcheck { width: 13px; height: 13px; margin: 0; flex: 0 0 auto; accent-color: #0F838A; cursor: pointer; }',
+      '.wb-sov-table th.wb-sov-stick, .wb-sov-table td.wb-sov-stick { position: sticky; z-index: 2; }',
+      '.wb-sov-table thead th.wb-sov-stick { z-index: 5; }',
+      '.wb-sov-table th.wb-sov-sticklast, .wb-sov-table td.wb-sov-sticklast { box-shadow: 3px 0 7px -4px rgba(20,44,52,.22); }',
       '.wb-cmp-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 2px 0 10px; }',
       '.wb-cmp-kpi { background: #fff; border: 1px solid #DEECEB; border-radius: 10px; padding: 8px 10px; min-width: 0; }',
       '.wb-cmp-kpi b { display: block; font-size: 18px; font-weight: 800; color: #0F5C65; line-height: 1.35; font-variant-numeric: tabular-nums; }',
@@ -1682,7 +1703,7 @@ window.__ModuleLoader__.load({
       '@media (max-width: 900px) { .wb-cmp-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }',
     ].join('\n');
 
-    const CSS_VER = '2026-12-23-student-overview-v49';
+    const CSS_VER = '2026-12-25-student-info-v50';
     function ensureStyle() {
       if (typeof document === 'undefined') return;
       const el = document.getElementById('wb-css');
@@ -3304,16 +3325,16 @@ window.__ModuleLoader__.load({
     /* ================= 学生信息总览：全班一页，实时同步，可增删改查、下载 Excel ================= */
     /* 学生信息 26 列：顺序和表头名称按用户指定清单（“目前亲姓名/家长身份证号码”按明显笔误规范为母亲姓名/母亲身份证号码）。 */
     const SOV_COLS = [
-      { key: '_no', label: '序号', w: 46 },
-      { key: 'rollStatus', label: '学籍', w: 86 },
+      { key: '_no', label: '序号', w: 62 },
+      { key: 'rollStatus', label: '学籍', w: 104 },
       { key: 'name', label: '学生姓名', w: 108 },
-      { key: 'gender', label: '性别', w: 74 },
+      { key: 'gender', label: '性别', w: 92 },
       { key: 'idCard', label: '身份证号码', w: 174 },
-      { key: 'birthDate', label: '出生日期', w: 116 },
+      { key: 'birthDate', label: '出生日期', w: 134 },
       { key: '_age', label: '年龄', w: 58 },
-      { key: 'boarding', label: '是否住宿', w: 104 },
-      { key: 'smallTable', label: '小饭桌', w: 96 },
-      { key: 'leftBehind', label: '留守儿童', w: 100 },
+      { key: 'boarding', label: '是否住宿', w: 122 },
+      { key: 'smallTable', label: '小饭桌', w: 114 },
+      { key: 'leftBehind', label: '留守儿童', w: 118 },
       { key: 'guardian', label: '监护人', w: 88 },
       { key: 'relation', label: '与学生关系', w: 104 },
       { key: 'guardianPhone', label: '联系方式', w: 122 },
@@ -3345,6 +3366,30 @@ window.__ModuleLoader__.load({
       const [delTarget, setDelTarget] = useState('');
       const [busy, setBusy] = useState(false);
       const [lastExport, setLastExport] = useState(null);
+      /* 列显示勾选：只在本次进入总览时有效，不写入本地存储；下次进入/切换班级自动恢复全部列。 */
+      const [hiddenCols, setHiddenCols] = useState(() => new Set());
+      const [exportAsk, setExportAsk] = useState(null);
+      useEffect(() => { setHiddenCols(new Set()); setExportAsk(null); }, [cls.id]);
+      const visibleCols = SOV_COLS.filter((c) => !hiddenCols.has(c.key));
+      const visibleColKeys = visibleCols.map((c) => c.key);
+      const toggleCol = (key) => setHiddenCols((prev) => {
+        const nx = new Set(prev);
+        if (nx.has(key)) nx.delete(key);
+        else {
+          if (visibleCols.length <= 1) { actions.toast('至少保留一列显示；需要全部再重新勾选即可', true, 1800); return prev; }
+          nx.add(key);
+        }
+        return nx;
+      });
+      /* 横向滚动时固定：序号、学籍、学生姓名；性别/身份证号/出生日期/地址等其余列可随滚动隐藏。 */
+      const SOV_STICKY_KEYS = ['_no', 'rollStatus', 'name'];
+      const stickyCols = visibleCols.filter((v) => SOV_STICKY_KEYS.indexOf(v.key) >= 0);
+      const stickyInfoOf = (key) => {
+        const idx = stickyCols.findIndex((v) => v.key === key);
+        if (idx < 0) return null;
+        let left = 0; for (let k = 0; k < idx; k += 1) left += stickyCols[k].w;
+        return { cls: 'wb-sov-stick' + (idx === stickyCols.length - 1 ? ' wb-sov-sticklast' : ''), left: left + 'px' };
+      };
 
       /* 打开总览时每 4 秒静默同步一次数据；新增/编辑/删除保存后还会立刻 reload。 */
       useEffect(() => {
@@ -3392,12 +3437,16 @@ window.__ModuleLoader__.load({
       const kpis = [['班级人数', total, ''], ['已建档', built, 'green'], ['资料齐全', complete, 'green'], ['住宿', boarding, ''], ['小饭桌', smallCount, 'orange']];
       const editingProfile = editName ? (profMap[editName] || null) : null;
 
-      async function exportExcel(openWps) {
+      async function exportExcel(openWps, scope) {
         if (busy) return;
         if (!apiReady) { actions.toast('后台尚未重启，请完全退出 DSH 后重新打开再下载', true); return; }
+        const isCurrent = scope === 'current';
+        const exportCols = visibleCols.map((x) => x.key === '_age' ? 'age' : x.key);
+        const payload = isCurrent ? { classId: cls.id, scope: 'current', columns: exportCols, studentNames: shown.map((x) => x.name) } : { classId: cls.id };
+        if (isCurrent && (!payload.columns.length || !payload.studentNames.length)) { actions.toast('当前页面没有可下载的列或学生', true); return; }
         setBusy(true);
         try {
-          const r = await actions.postRaw('student/export', { classId: cls.id });
+          const r = await actions.postRaw('student/export', payload);
           if (!r || !r.ok) { actions.toast((r && r.reason) || '导出失败，请稍后重试', true); return; }
           setLastExport({ path: r.path, name: r.name });
           if (openWps) {
@@ -3414,7 +3463,7 @@ window.__ModuleLoader__.load({
               a.click();
               setTimeout(() => { try { a.remove(); } catch (e2) { /* 忽略 */ } }, 800);
             } catch (e2) { /* 忽略 */ }
-            actions.toast('已导出 ' + r.count + ' 人：' + r.name + '，可在 WPS 中打开编辑');
+            actions.toast('已导出 ' + r.count + ' 人 · ' + (r.columnCount || SOV_COLS.length) + ' 列：' + r.name + (isCurrent ? '（当前页面筛选与显示列）' : '（全部学生 · 全部信息）') + '，可在 WPS 中打开编辑', false, 2600);
           }
         } catch (e) { actions.toast(String((e && e.message) || e), true); }
         finally { setBusy(false); }
@@ -3430,9 +3479,9 @@ window.__ModuleLoader__.load({
         } catch (e) { actions.toast('模板下载失败：' + String((e && e.message) || e), true); }
       }
 
-      const renderCell = (x, c, i) => {
-        if (c.key === '_no') return h('td', { key: c.key, className: 'wb-sov-c1 wb-sov-num' }, String(x.no));
-        if (c.key === 'name') return h('td', { key: c.key, className: 'wb-sov-c2' },
+      const renderCell0 = (x, c, i) => {
+        if (c.key === '_no') return h('td', { key: c.key, className: 'wb-sov-num' }, String(x.no));
+        if (c.key === 'name') return h('td', { key: c.key, className: '' },
           h('button', { type: 'button', className: 'wb-sov-namebtn', 'data-wb-ov-edit': x.name, title: '点击编辑 ' + x.name + ' 的学生信息（' + x.name + (x.p && x.p.updatedAt ? ' · 上次更新 ' + fmtTime(x.p.updatedAt) : '') + '）', onClick: () => setEditName(x.name) },
             h('span', { className: 'wb-sov-ava', 'aria-hidden': 'true' }, stuInitial(x.name)),
             h('span', { className: 'wb-sov-name' }, x.name)));
@@ -3452,6 +3501,12 @@ window.__ModuleLoader__.load({
         return h('td', { key: c.key, title: v }, v);
       };
 
+      const renderCell = (x, c, i) => {
+        const node = renderCell0(x, c, i);
+        const st = stickyInfoOf(c.key);
+        if (!st || !node) return node;
+        return React.cloneElement(node, { className: ((node.props.className || '') + ' ' + st.cls).trim(), style: Object.assign({}, node.props.style || {}, { left: st.left }) });
+      };
       const headFxKey = (k) => k === 'birthDate' ? 'birthYear' : (k === 'idCard' ? 'idState' : k);
       const headFilterOpts = {
         gender: [['男', '男'], ['女', '女'], ['未填', '未填']],
@@ -3473,15 +3528,19 @@ window.__ModuleLoader__.load({
 
       const thead = h('thead', null,
         h('tr', { className: 'wb-sov-lrow' },
-          SOV_COLS.map((c, i) => h('th', { key: c.key, className: i === 0 ? 'wb-sov-c1' : (i === 1 ? 'wb-sov-c2' : '') }, headCell(c))),
+          visibleCols.map((c) => { const st = stickyInfoOf(c.key); return h('th', { key: c.key, className: st ? st.cls : '', style: st ? { left: st.left } : null },
+            h('div', { className: 'wb-sov-thwrap' + (headFilterOpts[c.key] ? ' has-sel' : '') },
+              headFilterOpts[c.key] ? headCell(c) : h('span', { className: 'wb-sov-thname' }, c.label),
+              h('input', { type: 'checkbox', className: 'wb-sov-colcheck', 'data-wb-ov-colcheck': c.key, checked: !hiddenCols.has(c.key), title: '勾选显示「' + c.label + '」列；取消则隐藏这一列', 'aria-label': '显示「' + c.label + '」列', onChange: () => toggleCol(c.key) }))); }),
           h('th', { className: 'wb-sov-ops' }, '操作')));
 
-      const table = h('div', { className: 'wb-sov-scroll' },
-        h('table', { className: 'wb-sov-table', style: { width: SOV_TOTAL_W + 'px' } },
-          h('colgroup', null, SOV_COLS.map((c) => h('col', { key: c.key, style: { width: c.w + 'px' } })), h('col', { style: { width: '96px' } })),
+      const visibleW = visibleCols.reduce((a, c) => a + c.w, 0) + 96;
+      const table = h('div', { className: 'wb-sov-scroll', 'data-wb-ov-visible-cols': visibleColKeys.join(',') },
+        h('table', { className: 'wb-sov-table', style: { width: visibleW + 'px' } },
+          h('colgroup', null, visibleCols.map((c) => h('col', { key: c.key, style: { width: c.w + 'px' } })), h('col', { style: { width: '96px' } })),
           thead,
           h('tbody', null, shown.map((x, i) => h('tr', { key: x.name + '-' + x.no, 'data-wb-ov-row': x.name },
-            SOV_COLS.map((c) => renderCell(x, c, i)),
+            visibleCols.map((c) => renderCell(x, c, i)),
             h('td', { key: '__ops', className: 'wb-sov-ops' },
               h('button', { type: 'button', className: 'wb-sov-opsbtn', 'data-wb-ov-rowedit': x.name, onClick: () => setEditName(x.name) }, '编辑'),
               h('button', { type: 'button', className: 'wb-sov-opsbtn del', 'data-wb-ov-rowdel': x.name, disabled: !apiReady, title: !apiReady ? '后台尚未重启，暂不能删除' : '从 ' + cls.name + ' 名单中删除该学生', onClick: () => { if (apiReady) setDelTarget(x.name); } }, '删除')))))));
@@ -3491,11 +3550,11 @@ window.__ModuleLoader__.load({
           (!embed && onBack) ? h('button', { type: 'button', className: 'wb-stu-btn ghost wb-sov-back', 'data-wb-ov-back': 1, onClick: onBack }, '← 返回学生信息') : null,
           h('div', { className: 'wb-sov-titlewrap' },
             h('h2', null, embed ? '学生信息' : '学生信息总览', h('span', { className: 'wb-sov-cls' }, h('i', { style: { background: cls.color || '#0F838A' } }), cls.name)),
-            h('p', null, (embed ? '按班级管理学生档案：学籍、住宿、监护人和银行卡信息集中维护' : '全班 ' + total + ' 名学生的学籍、住宿、家庭、银行卡信息汇总') + ' · 数据实时同步 · 本机加密保存')),
+            h('p', null, (embed ? '按班级管理学生档案：学籍、住宿、监护人和银行卡信息集中维护' : '全班 ' + total + ' 名学生的学籍、住宿、家庭、银行卡信息汇总') + ' · 数据实时同步 · 本机 AES-256-GCM 加密保存')),
           h('div', { className: 'wb-sov-topops' },
             h('span', { className: 'wb-stu-local' }, '实时同步'),
-            h('button', { type: 'button', className: 'wb-stu-btn', 'data-wb-ov-download': 1, disabled: busy || !apiReady || !total, title: !apiReady ? '后台尚未重启，暂不能导出' : (!total ? '这个班还没有学生' : '导出当前班级全部学生的 Excel 总表（可在 WPS 中编辑）'), onClick: () => exportExcel(false) }, busy ? '正在生成…' : '⭳ 下载 Excel'),
-            h('button', { type: 'button', className: 'wb-stu-btn', 'data-wb-ov-wps': 1, disabled: busy || !apiReady || !total, title: '导出 Excel 并直接用 WPS 表格打开编辑', onClick: () => exportExcel(true) }, '用 WPS 打开'),
+            h('button', { type: 'button', className: 'wb-stu-btn', 'data-wb-ov-download': 1, disabled: busy || !apiReady || !total, title: !apiReady ? '后台尚未重启，暂不能导出' : (!total ? '这个班还没有学生' : '下载学生信息：可选全部学生全部列，或只下载当前页面显示的筛选结果与勾选列'), onClick: () => setExportAsk({ openWps: false }) }, busy ? '正在生成…' : '⭳ 下载 Excel'),
+            h('button', { type: 'button', className: 'wb-stu-btn', 'data-wb-ov-wps': 1, disabled: busy || !apiReady || !total, title: '选择下载全部学生全部列，或只下载当前页面显示的筛选结果与勾选列，然后用 WPS 打开', onClick: () => setExportAsk({ openWps: true }) }, '用 WPS 打开'),
             h('button', { type: 'button', className: 'wb-stu-btn primary', 'data-wb-ov-add': 1, disabled: !apiReady, title: !apiReady ? '后台尚未重启，暂不能新增学生' : '把学生加入 ' + cls.name + ' 的名单', onClick: () => { if (apiReady) setAddOpen(true); } }, '＋ 新增学生'))),
         !apiReady ? h('div', { className: 'wb-stu-updategate', 'data-wb-stu-needs-restart': 1 }, h('b', null, '后台尚未重启'), h('span', null, '页面已更新，但后台仍是 ' + String(data.hostVersion || '旧版本') + '。总览可查看；新增、删除、下载和保存已暂时锁定，请完全退出 DSH 后重新打开（只刷新页面无效）。')) : null,
         h('div', { className: 'wb-stu-kpis wb-sov-kpis' }, kpis.map(([label, val, tone]) => h('div', { key: label, className: 'wb-stu-kpi' + (tone ? ' ' + tone : '') }, h('b', null, String(val)), h('span', null, label)))),
@@ -3512,11 +3571,23 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'wb-sov-search' }, h('input', { value: query, 'data-wb-ov-search': 1, 'aria-label': '搜索本班学生信息', placeholder: '搜索姓名、学籍号、身份证号、电话、地址、备注…', onChange: (e) => setQuery(e.target.value) })),
                 h('div', { className: 'wb-sov-filters' }, filterDefs.map(([k, label]) => h('button', { key: k, type: 'button', 'data-wb-ov-filter': k, className: 'wb-stu-filter' + (filter === k ? ' on' : ''), onClick: () => setFilter(k), title: '筛选：' + label }, label))),
                 h('span', { className: 'wb-sov-count' }, '显示 ' + shown.length + ' / ' + total + ' 人'),
-                anyFilter ? h('button', { type: 'button', className: 'wb-stu-btn ghost sm', 'data-wb-ov-clear': 1, onClick: resetAll }, '重置筛选') : null),
+                anyFilter ? h('button', { type: 'button', className: 'wb-stu-btn ghost sm', 'data-wb-ov-clear': 1, onClick: resetAll }, '重置筛选') : null,
+                hiddenCols.size ? h('button', { type: 'button', className: 'wb-stu-btn ghost sm', 'data-wb-ov-colall': 1, title: '恢复显示全部 26 列', onClick: () => setHiddenCols(new Set()) }, '恢复隐藏的 ' + hiddenCols.size + ' 列') : null),
               shown.length ? table : h('div', { className: 'wb-sov-empty' }, h('b', null, '没有符合条件的学生'), '换个关键词，或点「重置筛选」查看全班。'),
               h('div', { className: 'wb-sov-foot' },
-                h('span', null, '共 ' + SOV_COLS.length + ' 个字段 · 点姓名或「编辑」修改 · 下载的 Excel 可在 WPS 中编辑（Excel 修改不会自动回写工作台）'),
+                h('span', null, '共 ' + SOV_COLS.length + ' 个字段 · 点姓名或「编辑」修改 · 表头勾选可隐藏该列（重新进入自动全部显示）· 横向滚动时序号/学籍/学生姓名固定 · 下载的 Excel 可在 WPS 中编辑（Excel 修改不会自动回写工作台）'),
                 lastExport ? h('span', { className: 'wb-sov-last' }, '最近导出：' + lastExport.name) : null)),
+        exportAsk ? h(Modal, { title: exportAsk.openWps ? '下载并用 WPS 打开学生信息' : '下载学生信息', width: '460px', onClose: () => setExportAsk(null) },
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '100%', boxSizing: 'border-box', fontFamily: 'inherit', color: '#1f2329' } },
+            h('div', { style: { fontSize: '12.5px', color: '#65777e', lineHeight: 1.6 } }, '请选择下载范围：'),
+            h('button', { type: 'button', 'data-wb-ov-export-all': 1, disabled: busy || !apiReady, style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px', width: '100%', padding: '11px 14px', border: '1px solid #BEDFDD', borderRadius: '12px', background: '#F6FBFA', color: '#20454b', cursor: (busy || !apiReady) ? 'not-allowed' : 'pointer', opacity: (busy || !apiReady) ? 0.5 : 1, textAlign: 'left', fontFamily: 'inherit', boxSizing: 'border-box' }, onClick: () => { const wps = !!(exportAsk && exportAsk.openWps); setExportAsk(null); exportExcel(wps, 'all'); } },
+              h('b', { style: { fontSize: '14px', fontWeight: 700, color: '#0F5C65' } }, '下载全部学生信息'),
+              h('span', { style: { fontSize: '12px', color: '#617981' } }, '全班 ' + total + ' 人 · 全部 ' + SOV_COLS.length + ' 个字段')),
+            h('button', { type: 'button', 'data-wb-ov-export-current': 1, disabled: busy || !apiReady || !visibleCols.length || !shown.length, style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px', width: '100%', padding: '11px 14px', border: '1px solid #BEDFDD', borderRadius: '12px', background: '#F6FBFA', color: '#20454b', cursor: (busy || !apiReady || !visibleCols.length || !shown.length) ? 'not-allowed' : 'pointer', opacity: (busy || !apiReady || !visibleCols.length || !shown.length) ? 0.5 : 1, textAlign: 'left', fontFamily: 'inherit', boxSizing: 'border-box' }, onClick: () => { const wps = !!(exportAsk && exportAsk.openWps); setExportAsk(null); exportExcel(wps, 'current'); } },
+              h('b', { style: { fontSize: '14px', fontWeight: 700, color: '#0F5C65' } }, '只下载当前页面信息'),
+              h('span', { style: { fontSize: '12px', color: '#617981' } }, '当前 ' + shown.length + ' 人 · 已勾选 ' + visibleCols.length + ' 列')),
+            h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginTop: '2px' } }, h('button', { type: 'button', className: 'wb-stu-btn', style: { fontFamily: 'inherit' }, onClick: () => setExportAsk(null) }, '取消'))),
+        ) : null,
         addOpen ? h(StudentAddDialog, { classChoices: [cls], defaultClassId: cls.id, actions, onClose: () => setAddOpen(false), onCreated: (r) => { setAddOpen(false); setQuery(''); setFilter('all'); setFx(Object.assign({}, SOV_EMPTY_FX)); if (r && r.studentName) setEditName(r.studentName); } }) : null,
         delTarget ? h(StudentDeleteDialog, { cls, studentName: delTarget, actions, onClose: () => setDelTarget(''), onDeleted: () => { setDelTarget(''); if (editName === delTarget) setEditName(''); } }) : null,
         editName ? h('div', { className: 'wb-sov-editmask', onClick: (e) => { if (e.target === e.currentTarget) setEditName(''); } },
@@ -5237,6 +5308,7 @@ window.__ModuleLoader__.load({
       const [aiErr, setAiErr] = useState('');
       const [aiOcr, setAiOcr] = useState('');
       const [stemText] = useState(() => { try { return localStorage.getItem('wb.shuoti.stem') || ''; } catch { return ''; } });
+      const [subjectPick, setSubjectPick] = useState(() => { try { return localStorage.getItem('wb.shuoti.subject') || 'auto'; } catch { return 'auto'; } });
 
       async function runAI() {
         if (!files.length || busy) return;
@@ -5247,7 +5319,7 @@ window.__ModuleLoader__.load({
         setBusy(true); setAiErr(''); setAiOcr('');
         setAiSteps([{ key: 'ocr', label: '① OCR 转写题面', status: 'doing', detail: '请求中…' }]);
         try {
-          const r = await actions.postRaw('shuoti/ai', { path: target.path, text: stemText });
+          const r = await actions.postRaw('shuoti/ai', { path: target.path, text: stemText, subject: subjectPick === 'auto' ? '' : subjectPick });
           setAiSteps((r && r.steps) || []);
           if (r && r.ok) { setAiOcr(r.ocr || ''); actions.toast('课件已生成：' + r.name); await actions.reload(); saveFiles([]); }
           else setAiErr('失败：' + ((r && r.reason) || '未知'));
@@ -5292,7 +5364,7 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'wb-panel' },
           h('div', { style: { fontSize: '12px', color: '#8f959e', marginBottom: '6px' } },
-            '把题目图片/文件拖进来、点一下框 Ctrl+V 粘贴、或点「选择文件」；文件后的 × 可以移除。点「AI 生成说题课件」后在此看进度，生成完直接下载（题面自动取文件里的第一张题目图片）。'),
+            '把题目图片/文件拖进来、点一下框 Ctrl+V 粘贴、或点「选择文件」；文件后的 × 可以移除。支持语文、数学、英语、物理、化学、道德与法治、历史、地理、生物等学科；点「AI 生成说题课件」后在此看进度，生成完直接下载（题面自动取文件里的第一张题目图片）。'),
           h('div', {
             tabIndex: 0,
             style: { border: '1.5px dashed rgba(18,128,138,.45)', borderRadius: '12px', padding: '18px', textAlign: 'center', color: '#12808A', cursor: 'text', background: 'rgba(18,128,138,.04)' },
@@ -5310,6 +5382,12 @@ window.__ModuleLoader__.load({
                 onClick: (e) => { e.stopPropagation(); removeFile(i); },
                 style: { border: 'none', background: 'transparent', cursor: 'pointer', color: '#8f959e', fontSize: '15px', lineHeight: 1, padding: '2px 5px', borderRadius: '50%' },
               }, '×'))),
+          ),
+          h('div', { style: { marginTop: '8px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: '12px', color: '#4f656e', fontWeight: 600 } }, '学科'),
+            h('select', { className: 'wb-select', style: { width: '150px', height: '32px' }, value: subjectPick, 'data-wb-shuoti-subject': 1, onChange: (e) => { const v0 = e.target.value; setSubjectPick(v0); try { localStorage.setItem('wb.shuoti.subject', v0); } catch (e2) { /* 忽略 */ } } },
+              [['auto', '自动识别'], ['语文', '语文'], ['数学', '数学'], ['英语', '英语'], ['物理', '物理'], ['化学', '化学'], ['道德与法治', '道德与法治'], ['历史', '历史'], ['地理', '地理'], ['生物', '生物']].map(([v0, t0]) => h('option', { key: v0, value: v0 }, t0))),
+            h('span', { style: { fontSize: '11.5px', color: '#8f959e' } }, '自动识别按题面文字判断；可手动指定学科'),
           ),
           h('div', { className: 'wb-actions' },
             h('button', { type: 'button', className: 'wb-btn primary', disabled: !files.length || busy, onClick: runAI },

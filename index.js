@@ -553,11 +553,11 @@ function wbFilterVariantItems(obj, units) {
   }
   return { items: out, missing, invalid };
 }
-async function wbStreamVariantText(ctx, route, content, timeoutMs) {
+async function wbStreamVariantText(ctx, route, content, timeoutMs, maxTokens) {
   const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), timeoutMs);
   let text = ''; let finish = null;
   try {
-    const reqObj = { provider: route.provider, model: route.model, messages: [{ role: 'user', content }], maxTokens: 16000, signal: ac.signal };
+    const reqObj = { provider: route.provider, model: route.model, messages: [{ role: 'user', content }], maxTokens: Number(maxTokens) || 16000, signal: ac.signal };
     if (route.reasoningEffort) reqObj.reasoningEffort = route.reasoningEffort;
     for await (const ch of route.llm.stream(reqObj)) {
       if (!ch) continue;
@@ -568,7 +568,10 @@ async function wbStreamVariantText(ctx, route, content, timeoutMs) {
   } catch (e) { return { ok: false, reason: '模型连接失败：' + String((e && e.message) || e).slice(0, 140) }; }
   finally { clearTimeout(tm); }
   if (ac.signal.aborted) return { ok: false, reason: '直接生成超时（' + Math.round(timeoutMs / 1000) + ' 秒）' };
-  if (!finish || finish.kind !== 'stop') return { ok: false, reason: '模型返回未完成：' + String(finish && finish.kind || '无结束标记') };
+  if (!finish || finish.kind !== 'stop') {
+    let fd = ''; try { fd = JSON.stringify(finish || {}).slice(0, 300); } catch { fd = ''; }
+    return { ok: false, reason: '模型返回未完成：' + String(finish && finish.kind || '无结束标记') + (fd && fd !== '{}' ? '（' + fd + '）' : '') };
+  }
   if (!String(text).trim()) return { ok: false, reason: '模型没有返回文字' };
   return { ok: true, text };
 }
@@ -1283,6 +1286,38 @@ function wbWriteVaultJson(file, obj, root, label) {
   wbAtomicWrite(file, sealed);
   return sealed;
 }
+/* 旧版学生信息导入原表（xlsx/csv 明文）启动时自动迁入密文金库并删除明文；旧导出临时明细 JSON 一并清理。 */
+function wbHardenLegacyStudentFiles(rootDir) {
+  let moved = 0;
+  try {
+    const up = join(rootDir, 'teaching', 'my-workbench', 'uploads');
+    if (existsSync(up)) {
+      for (const day of readdirSync(up)) {
+        const d0 = join(up, day); let st0 = null; try { st0 = statSync(d0); } catch { continue; } if (!st0 || !st0.isDirectory()) continue;
+        for (const n of readdirSync(d0)) {
+          if (!/^student-import-.*\.(xlsx|xlsm|csv|xls)$/i.test(n)) continue;
+          const fp = join(d0, n); if (!existsSync(fp)) continue;
+          let buf = null; try { buf = readFileSync(fp); } catch { continue; }
+          const out = fp + '.wbvault';
+          try {
+            const sealed = wbVaultEncrypt({ kind: 'student-import-file', name: n, size: buf.length, data: buf.toString('base64') }, rootDir, 'student-import');
+            const back = wbVaultDecrypt(sealed, rootDir, 'student-import');
+            if (!back || Buffer.from(back.data, 'base64').equals(buf)) {
+              writeFileSync(out, sealed, 'utf8');
+              rmSync(fp, { force: true }); moved += 1;
+            }
+          } catch { /* 单文件失败不破坏原文件 */ }
+        }
+      }
+    }
+    const ex = join(rootDir, 'teaching', 'my-workbench', 'exports');
+    if (existsSync(ex)) {
+      for (const n of readdirSync(ex)) { if (/^student-overview-export-.*\.json$/i.test(n)) { try { rmSync(join(ex, n), { force: true }); } catch { /* 忽略 */ } } }
+    }
+  } catch { /* 忽略 */ }
+  return moved;
+}
+
 /* 首次加载新版：把旧明文 data.json / 课程表改为密文；旧明文只保存在内存，不另留明文备份。迁移前先做完整解密回读。 */
 function wbMigrateVaultFiles(rootDir) {
   const jobs = [
@@ -1477,13 +1512,17 @@ function validStudentPhone(s) { const d = String(s || '').replace(/\D/g, ''); re
 function cleanStoredStudentFields(p) {
   const src = p || {};
   const gender = ['男', '女'].indexOf(String(src.gender || '').trim()) >= 0 ? String(src.gender).trim() : '';
-  const bd = String(src.birthDate || '').trim();
+  const idCard0 = normalizeStudentIdCard(src.idCard);
+  let bd = String(src.birthDate || '').trim();
+  /* 出生日期以身份证号为准：有合法身份证就自动取第 7–14 位，旧的/导入口填的不一致时也改回身份证日期。 */
+  if (validStudentIdCard(idCard0)) bd = idCard0.slice(6, 10) + '-' + idCard0.slice(10, 12) + '-' + idCard0.slice(12, 14);
+  else if (!validStudentBirthDate(bd)) bd = '';
   const yesNo = (v) => (['是', '否'].indexOf(String(v || '').trim()) >= 0 ? String(v).trim() : '');
   const smallTable = yesNo(src.smallTable);
   return {
     rollStatus: cleanStudentText(src.rollStatus, STUDENT_PROFILE_LIMITS.rollStatus, false),
     rollNo: cleanStudentText(src.rollNo, STUDENT_PROFILE_LIMITS.rollNo, false),
-    idCard: normalizeStudentIdCard(src.idCard),
+    idCard: idCard0,
     gender,
     leftBehind: yesNo(src.leftBehind),
     boarding: yesNo(src.boarding),
@@ -1507,7 +1546,7 @@ function cleanStoredStudentFields(p) {
     familySituation: cleanStudentText(src.familySituation, STUDENT_PROFILE_LIMITS.familySituation, true),
     cardHolder: cleanStudentText(src.cardHolder, STUDENT_PROFILE_LIMITS.cardHolder, false),
     bankCard: normalizeStudentBankCard(src.bankCard != null ? src.bankCard : src.bankCardNo),
-    birthDate: validStudentBirthDate(bd) ? bd : '',
+    birthDate: bd,
     age: (function () { if (validStudentBirthDate(bd)) return String(studentAgeFromBirth(bd)); const ag = String(src.age == null ? '' : src.age).replace(/\D/g, ''); const n0 = Number(ag); return ag && n0 >= 3 && n0 <= 40 ? String(n0) : ''; })(),
     note: cleanStudentText(src.note, STUDENT_PROFILE_LIMITS.note, true),
   };
@@ -1558,6 +1597,7 @@ function buildStudentProfileFields(body, existing) {
   const idCard = normalizeStudentIdCard(idText);
   if (idCard && !validStudentIdCard(idCard)) return { ok: false, reason: '身份证号格式或校验位不正确（应为 18 位居民身份证号）' };
   out.idCard = idCard;
+  const idBirth0 = validStudentIdCard(idCard) ? (idCard.slice(6, 10) + '-' + idCard.slice(10, 12) + '-' + idCard.slice(12, 14)) : '';
   for (const k of ['fatherIdCard', 'motherIdCard']) {
     const pidRaw = pick(k);
     if (pidRaw != null && typeof pidRaw !== 'string' && typeof pidRaw !== 'number') return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '格式不正确' };
@@ -1573,8 +1613,9 @@ function buildStudentProfileFields(body, existing) {
   if (bankText.length > 40) return { ok: false, reason: '银行卡账号最多 40 个字符' };
   out.bankCard = normalizeStudentBankCard(bankText);
   if (out.bankCard && !/^\d{12,19}$/.test(out.bankCard)) return { ok: false, reason: '银行卡账号应为 12–19 位数字，或留空' };
-  const bd = String(pick('birthDate') == null ? '' : pick('birthDate')).trim();
-  if (bd && !validStudentBirthDate(bd)) return { ok: false, reason: '出生日期格式不正确（应为有效的年-月-日）' };
+  let bd = String(pick('birthDate') == null ? '' : pick('birthDate')).trim();
+  if (idBirth0) bd = idBirth0;
+  else if (bd && !validStudentBirthDate(bd)) return { ok: false, reason: '出生日期格式不正确（应为有效的年-月-日）' };
   out.birthDate = bd;
   if (bd) out.age = String(studentAgeFromBirth(bd));
   else {
@@ -1594,34 +1635,34 @@ function findStudentProfile(data, classId, name) {
 /* ================= 学生信息 26 列：导出 / 导入解析 / 模板 / 校验 ================= */
 const STUDENT_INFO_COLUMNS = [
   { key: '_no', label: '序号', width: 6 },
-  { key: 'rollStatus', label: '学籍', width: 12, aliases: ['学籍状态', '学籍情况'] },
-  { key: 'name', label: '学生姓名', width: 12, aliases: ['姓名', '学生', '学生名字', '名字'] },
-  { key: 'gender', label: '性别', width: 7 },
-  { key: 'idCard', label: '身份证号码', width: 21, aliases: ['身份证号', '身份证', '公民身份号码', '身份证件号码'] },
-  { key: 'birthDate', label: '出生日期', width: 12, aliases: ['出生年月', '出生年月日', '生日'] },
-  { key: 'age', label: '年龄', width: 7 },
-  { key: 'boarding', label: '是否住宿', width: 10, aliases: ['住宿', '住宿情况', '是否住宿生'] },
-  { key: 'smallTable', label: '小饭桌', width: 9, aliases: ['是否小饭桌', '是否住小饭桌', '住小饭桌'] },
-  { key: 'leftBehind', label: '留守儿童', width: 10, aliases: ['是否留守儿童', '是否留守'] },
-  { key: 'guardian', label: '监护人', width: 11, aliases: ['监护人姓名'] },
-  { key: 'relation', label: '与学生关系', width: 11, aliases: ['关系', '和学生关系', '与学生关系（称谓）', '监护人关系', '称谓'] },
-  { key: 'guardianPhone', label: '联系方式', width: 15, aliases: ['联系电话', '监护人联系方式', '监护人手机号', '监护人电话', '手机号', '电话', '手机', '联系方式（监护人）'] },
-  { key: 'migrant', label: '随迁子女', width: 10, aliases: ['是否随迁子女', '是否随迁'] },
-  { key: 'economic', label: '经济困难', width: 14, aliases: ['家庭经济困难', '经济困难情况', '家庭经济困难情况', '是否经济困难'] },
-  { key: 'familySituation', label: '家庭情况', width: 20, wide: true, aliases: ['家庭基本情况', '家庭状况', '家庭情况说明'] },
-  { key: 'address', label: '家庭地址', width: 22, wide: true, aliases: ['家庭住址', '住址', '地址', '现住址'] },
-  { key: 'father', label: '父亲姓名', width: 11, aliases: ['父亲', '父', '爸爸', '父亲名字'] },
-  { key: 'fatherPhone', label: '父亲电话', width: 14, aliases: ['父亲手机号', '父亲联系电话', '父亲联系方式', '爸爸电话'] },
-  { key: 'fatherIdCard', label: '父亲身份证号码', width: 21, aliases: ['父亲身份证号', '父亲身份证', '父亲身份证件号码'] },
-  { key: 'mother', label: '母亲姓名', width: 11, aliases: ['母亲', '母', '妈妈', '母亲名字', '目前亲姓名'] },
-  { key: 'motherPhone', label: '母亲电话', width: 14, aliases: ['母亲手机号', '母亲联系电话', '母亲联系方式', '妈妈电话'] },
-  { key: 'motherIdCard', label: '母亲身份证号码', width: 21, aliases: ['母亲身份证号', '母亲身份证', '母亲身份证件号码', '家长身份证号码', '家长身份证号'] },
-  { key: 'parentContact', label: '家长联系电话', width: 15, aliases: ['家长电话', '家长手机号', '家长联系方式', '家长联系电话（备用）'] },
-  { key: 'cardHolder', label: '账户名', width: 12, aliases: ['持卡人', '开户名', '户名', '银行卡户名'] },
-  { key: 'bankCard', label: '账号', width: 21, aliases: ['银行卡账号', '银行卡号', '银行账号', '卡号', '账号/卡号'] },
+  { key: 'rollStatus', label: '学籍', width: 12, aliases: ['学籍状态', '学籍情况', '学籍类型', '学籍类别', '学生学籍', '学籍所在学校'] },
+  { key: 'name', label: '学生姓名', width: 12, aliases: ['姓名', '学生', '学生名字', '名字', '学生名称'] },
+  { key: 'gender', label: '性别', width: 7, aliases: ['学生性别'] },
+  { key: 'idCard', label: '身份证号码', width: 21, aliases: ['身份证号', '身份证', '公民身份号码', '公民身份证号码', '公民身份证号', '居民身份证号码', '居民身份证号', '身份证件号码', '身份证件号', '证件号码', '学生身份证号', '学生身份证号码'] },
+  { key: 'birthDate', label: '出生日期', width: 12, aliases: ['出生年月', '出生年月日', '生日', '出生时间'] },
+  { key: 'age', label: '年龄', width: 7, aliases: ['周岁', '学生年龄'] },
+  { key: 'boarding', label: '是否住宿', width: 10, aliases: ['住宿', '住宿情况', '是否住宿生', '是否住校', '住校', '住校情况', '是否寄宿', '寄宿', '寄宿情况', '住宿方式'] },
+  { key: 'smallTable', label: '小饭桌', width: 9, aliases: ['是否小饭桌', '是否住小饭桌', '住小饭桌', '小饭桌情况', '是否吃小饭桌', '是否在小饭桌', '是否入托'] },
+  { key: 'leftBehind', label: '留守儿童', width: 10, aliases: ['是否留守儿童', '是否留守', '留守', '留守情况', '留守学生', '是否留守学生'] },
+  { key: 'guardian', label: '监护人', width: 11, aliases: ['监护人姓名', '法定监护人', '监护人名字'] },
+  { key: 'relation', label: '与学生关系', width: 11, aliases: ['关系', '和学生关系', '与学生关系（称谓）', '监护人关系', '称谓', '与学生关系', '监护关系', '亲属关系', '关系称谓'] },
+  { key: 'guardianPhone', label: '联系方式', width: 15, aliases: ['联系电话', '监护人联系方式', '监护人手机号', '监护人手机', '监护人手机号码', '监护人电话', '监护人号码', '手机号', '电话', '手机', '联系方式（监护人）', '主要联系电话', '第一联系人电话'] },
+  { key: 'migrant', label: '随迁子女', width: 10, aliases: ['是否随迁子女', '是否随迁', '随迁', '随迁情况', '随迁子女情况', '是否随迁学生'] },
+  { key: 'economic', label: '经济困难', width: 14, aliases: ['家庭经济困难', '经济困难情况', '家庭经济困难情况', '是否经济困难', '家庭经济状况', '经济状况', '困难情况', '困难类型', '困难类别', '是否困难'] },
+  { key: 'familySituation', label: '家庭情况', width: 20, wide: true, aliases: ['家庭基本情况', '家庭状况', '家庭情况说明', '家庭成员情况', '家庭简介'] },
+  { key: 'address', label: '家庭地址', width: 22, wide: true, aliases: ['家庭住址', '住址', '地址', '现住址', '家庭详细地址', '详细地址', '户籍地址', '户籍所在地', '联系地址', '通讯地址', '家庭所在地'] },
+  { key: 'father', label: '父亲姓名', width: 11, aliases: ['父亲', '父', '爸爸', '父亲名字', '父亲姓名', '爸爸姓名'] },
+  { key: 'fatherPhone', label: '父亲电话', width: 14, aliases: ['父亲电话', '父亲手机', '父亲手机号', '父亲手机号码', '父亲联系电话', '父亲联系方式', '父亲号码', '爸爸电话', '爸爸手机', '爸爸手机号', '爸爸联系电话'] },
+  { key: 'fatherIdCard', label: '父亲身份证号码', width: 21, aliases: ['父亲身份证号', '父亲身份证', '父亲身份证件号码', '父亲身份证件号', '父亲证件号码'] },
+  { key: 'mother', label: '母亲姓名', width: 11, aliases: ['母亲', '母', '妈妈', '母亲名字', '目前亲姓名', '母亲姓名', '妈妈姓名'] },
+  { key: 'motherPhone', label: '母亲电话', width: 14, aliases: ['母亲电话', '母亲手机', '母亲手机号', '母亲手机号码', '母亲联系电话', '母亲联系方式', '母亲号码', '妈妈电话', '妈妈手机', '妈妈手机号', '妈妈联系电话'] },
+  { key: 'motherIdCard', label: '母亲身份证号码', width: 21, aliases: ['母亲身份证号', '母亲身份证', '母亲身份证件号码', '母亲身份证件号', '母亲证件号码', '家长身份证号码', '家长身份证号'] },
+  { key: 'parentContact', label: '家长联系电话', width: 15, aliases: ['家长联系电话', '家长电话', '家长手机', '家长手机号', '家长手机号码', '家长联系方式', '家长号码', '家长联系电话（备用）', '备用联系电话', '紧急联系电话'] },
+  { key: 'cardHolder', label: '账户名', width: 12, aliases: ['持卡人', '开户名', '户名', '银行卡户名', '账户名', '账户名称', '开户人', '开户人姓名', '户主姓名'] },
+  { key: 'bankCard', label: '账号', width: 21, aliases: ['银行卡账号', '银行卡号', '银行卡号码', '银行账号', '银行帐号', '银行账户', '储蓄卡号', '借记卡号', '卡号', '账号/卡号'] },
 ];
 function studentInfoColumnsSpec() { return STUDENT_INFO_COLUMNS.map((c) => ({ key: c.key, label: c.label, width: c.width, wide: !!c.wide, aliases: c.aliases || [] })); }
-function studentInfoColumnLabel(key) { const c = STUDENT_INFO_COLUMNS.find((x) => x.key === key); return c ? c.label : String(key || ''); }
+function studentInfoColumnLabel(key) { const c = STUDENT_INFO_COLUMNS.find((x) => x.key === key); return c ? c.label : (STUDENT_PROFILE_LABELS[key] || String(key || '')); }
 function wbStuNameKey(v) { return String(v == null ? '' : v).normalize('NFKC').replace(/\s+/g, '').trim(); }
 function wbStuYesNo(v) {
   const s = String(v == null ? '' : v).trim().toLowerCase().replace(/\s+/g, '');
@@ -1648,7 +1689,7 @@ function wbStudentResolveImportFile(body, rootDir) {
   const teaching = join(rootDir, 'teaching');
   let fp = ''; let fileName = '';
   if (b.path) {
-    fp = resolve(String(b.path)); fileName = basename(fp);
+    fp = resolve(String(b.path)); fileName = basename(fp).replace(/\.wbvault$/i, '');
     if (!wbIsInside(teaching, fp)) return { ok: false, reason: '只能导入工作区内的文件' };
     if (!existsSync(fp)) return { ok: false, reason: '导入文件不存在，请重新选择' };
     return { ok: true, path: fp, fileName };
@@ -1666,16 +1707,33 @@ function wbStudentResolveImportFile(body, rootDir) {
   const day = todayStr();
   const dir = join(rootDir, 'teaching', 'my-workbench', 'uploads', day); mkdirSync(dir, { recursive: true });
   const stamp = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  fp = join(dir, 'student-import-' + stamp + '-' + fname);
-  writeFileSync(fp, buf);
+  fp = join(dir, 'student-import-' + stamp + '-' + fname + '.wbvault');
+  /* 原始导入表含身份证、住址、家长电话等：立即用金库 AES-256-GCM 加密，磁盘不留明文原表。 */
+  try { writeFileSync(fp, wbVaultEncrypt({ kind: 'student-import-file', name: fname, size: buf.length, data: buf.toString('base64') }, rootDir, 'student-import'), 'utf8'); }
+  catch (e) { return { ok: false, reason: '导入文件加密保存失败：' + String((e && e.message) || e).slice(0, 120) }; }
   fileName = fname;
-  return { ok: true, path: fp, fileName };
+  return { ok: true, path: fp, fileName, encrypted: true };
+}
+function wbStudentMaterializeInput(rawPath, rootDir) {
+  /* 学生信息导入源文件以 AES-256-GCM 加密金库保存；解析时只短暂解密成临时副本，解析后立即删除。 */
+  let text = ''; try { text = readFileSync(rawPath, 'utf8'); } catch { return { path: rawPath, temp: '', name: basename(rawPath) }; }
+  let env = null; try { env = JSON.parse(text); } catch { env = null; }
+  if (!env || env.format !== VAULT_FORMAT || env.alg !== 'AES-256-GCM') return { path: rawPath, temp: '', name: basename(rawPath) };
+  let obj = null; for (const lab of ['student-import', 'student-export']) { try { obj = wbVaultDecrypt(text, rootDir, lab); } catch { obj = null; } if (obj) break; }
+  if (!obj || typeof obj.data !== 'string') throw new Error('加密的学生信息文件无法解密（密钥或文件校验失败）');
+  const wd = wbStudentImportWorkDir(rootDir); const nm = String(obj.name || basename(rawPath)).replace(/[\\/:*?"<>|]/g, '_');
+  const ext = /\.xlsx$/i.test(nm) ? '.xlsx' : (/\.csv$/i.test(nm) ? '.csv' : (/\.xlsm$/i.test(nm) ? '.xlsm' : '.xlsx'));
+  const temp = join(wd, 'student-info-plain-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6) + ext);
+  writeFileSync(temp, Buffer.from(obj.data, 'base64'), { flag: 'wx' });
+  return { path: temp, temp, name: nm };
 }
 function wbStudentImportParse(rawPath, rootDir) {
+  let tempPlain = '';
   try {
     const wd = wbStudentImportWorkDir(rootDir);
     const colsF = join(wd, 'student-info-columns.json'); writeFileSync(colsF, JSON.stringify(studentInfoColumnsSpec()), 'utf8');
     const outF = join(wd, 'student-info-parsed-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6) + '.json');
+    const mat = wbStudentMaterializeInput(rawPath, rootDir); tempPlain = mat.temp || ''; rawPath = mat.path;
     const r = runPy([wbStudentImportScript(), 'parse', '--input', rawPath, '--columns', colsF, '--out', outF], wd);
     if (!r.ok || !existsSync(outF)) return { ok: false, reason: '解析失败：' + String((r && r.out) || '未知错误').replace(/^ERR\s*/, '').slice(0, 220) };
     let parsed = null; try { parsed = JSON.parse(readFileSync(outF, 'utf8')); } catch { parsed = null; }
@@ -1683,6 +1741,7 @@ function wbStudentImportParse(rawPath, rootDir) {
     if (!parsed || !parsed.ok) return { ok: false, reason: '解析失败：文件内容无法读取' };
     return { ok: true, parsed };
   } catch (e) { return { ok: false, reason: '解析失败：' + String((e && e.message) || e).slice(0, 200) }; }
+  finally { if (tempPlain) { try { rmSync(tempPlain, { force: true }); } catch { /* 忽略 */ } } }
 }
 function buildStudentImportPreview(data, cls, parsed, meta) {
   const existingMap = new Map();
@@ -1729,23 +1788,21 @@ function buildStudentImportPreview(data, cls, parsed, meta) {
       const nv = wbStuYesNo(v);
       if (!nv) bad(k, 'YESNO_INVALID', studentInfoColumnLabel(k) + '只能填「是」或「否」', v); else fields[k] = nv;
     }
-    // 身份证 + 出生日期
+    // 身份证 + 出生日期：身份证有效时，出生日期一律由身份证第 7–14 位自动取得，不再依赖表格里的出生日期列。
     const idRaw = raw('idCard'); let idBirth = ''; let idValid = false;
     if (idRaw) {
       const id = normalizeStudentIdCard(idRaw);
       if (!validStudentIdCard(id)) bad('idCard', 'IDCARD_INVALID', '身份证号码格式或校验位不正确（应为 18 位居民身份证号）', idRaw);
-      else { fields.idCard = id; idValid = true; idBirth = id.slice(6, 10) + '-' + id.slice(10, 12) + '-' + id.slice(12, 14); }
+      else { fields.idCard = id; idValid = true; idBirth = id.slice(6, 10) + '-' + id.slice(10, 12) + '-' + id.slice(12, 14); fields.birthDate = idBirth; }
     }
     const bdRaw = raw('birthDate');
     if (bdRaw) {
       const nb = wbNormalizeImportDate(bdRaw);
-      if (!nb) bad('birthDate', 'BIRTHDATE_INVALID', '出生日期非法（应为有效日期，如 2012-03-04）', bdRaw); else fields.birthDate = nb;
+      if (!nb) { if (!idValid) bad('birthDate', 'BIRTHDATE_INVALID', '出生日期非法（应为有效日期，如 2012-03-04）', bdRaw); else addIssue('birthDate', 'warn', 'BIRTHDATE_IGNORED', '出生日期无法识别，已按身份证号码自动填为 ' + idBirth, bdRaw); }
+      else if (idValid && nb !== idBirth) addIssue('birthDate', 'warn', 'BIRTHDATE_CORRECTED', '出生日期已按身份证号码自动更正为 ' + idBirth + '（原填 ' + nb + '）', bdRaw);
+      else if (!idValid) fields.birthDate = nb;
     }
-    if (idValid && fields.birthDate && idBirth !== fields.birthDate) {
-      bad('idCard', 'ID_BIRTH_MISMATCH', '身份证号码中的出生日期 ' + idBirth + ' 与填写的出生日期 ' + fields.birthDate + ' 不一致，两项均未写入', idRaw);
-      delete fields.idCard; delete fields.birthDate; row.skippedFields.push('idCard', 'birthDate');
-    }
-    // 年龄
+    // 年龄：有出生日期（含身份证自动取得）时一律按出生日期计算；无出生日期时才用表格里的年龄
     const agRaw = raw('age'); let agIn = '';
     if (agRaw) {
       if (!/^\d{1,2}$/.test(agRaw)) bad('age', 'AGE_INVALID', '年龄应为 3–40 的整数或留空', agRaw);
@@ -1773,7 +1830,7 @@ function buildStudentImportPreview(data, cls, parsed, meta) {
     const bankRaw = raw('bankCard');
     if (bankRaw) { const bank = normalizeStudentBankCard(bankRaw); if (!/^\d{12,19}$/.test(bank)) bad('bankCard', 'BANK_INVALID', '账号应为 12–19 位数字，或留空', bankRaw); else fields.bankCard = bank; }
     // 文本
-    for (const k of ['rollStatus', 'guardian', 'relation', 'economic', 'familySituation', 'address', 'father', 'mother', 'cardHolder']) {
+    for (const k of ['rollStatus', 'rollNo', 'guardian', 'relation', 'economic', 'familySituation', 'address', 'father', 'mother', 'cardHolder']) {
       const v = raw(k); if (!v) continue;
       const lim = STUDENT_PROFILE_LIMITS[k] || 200;
       const nv = cleanStudentText(v, lim, k === 'familySituation');
@@ -1846,20 +1903,31 @@ function wbStudentImportApply(data, cls, preview, ignoreIssues) {
     totalStudents: cls.students.length, students: cls.students.slice(), issues: preview.issues,
   };
 }
-function wbStudentExportRows(data, cls) {
+function wbStudentExportRows(data, cls, opts) {
+  const o = opts || {};
+  const allCols = STUDENT_INFO_COLUMNS;
+  let cols = allCols;
+  if (Array.isArray(o.columns)) {
+    const want = new Set(o.columns.map(String)); cols = allCols.filter((c) => want.has(c.key));
+  }
+  const allNames = (cls.students || []).slice();
+  let names = allNames.slice();
+  if (Array.isArray(o.studentNames)) {
+    const allow = new Set(allNames); const seen = new Set(); names = [];
+    for (const n of o.studentNames) { const nm = String(n || ''); if (allow.has(nm) && !seen.has(nm)) { seen.add(nm); names.push(nm); } }
+  }
   const pmap = new Map();
   for (const p of (data.studentProfiles || [])) if (p && p.classId === cls.id && p.name) pmap.set(p.name, p);
-  const names = (cls.students || []).slice();
-  const rows = names.map((nm, i) => {
-    const p = pmap.get(nm) || {};
-    return STUDENT_INFO_COLUMNS.map((c) => {
-      if (c.key === '_no') return i + 1;
+  const rows = names.map((nm) => {
+    const p = pmap.get(nm) || {}; const ord = allNames.indexOf(nm);
+    return cols.map((c) => {
+      if (c.key === '_no') return ord + 1;
       if (c.key === 'name') return nm;
       if (c.key === 'age') return String(studentAgeFromBirth(p.birthDate) || p.age || '');
       return p[c.key] == null ? '' : String(p[c.key]);
     });
   });
-  return { rows, built: pmap.size, names };
+  return { rows, cols, built: pmap.size, names, allCount: allNames.length };
 }
 function wbStudentTemplateFile(rootDir) {
   try {
@@ -3491,7 +3559,133 @@ const PPTX_TEXT_PY = "import sys, json\nfrom pptx import Presentation\nprs = Pre
 
 /** 把模型返回的文案整理成渲染器认得的 spec：保证封面、目录、分节页与 12 个必答页都在 */
 /* 中考说题 AI：OCR → 模型写五段式说题稿 → 用 making-zhongkao-shuoti 模板/主题排 26 页 → 自检交付 */
-async function shuotiAiGenerate(rootDir, src, manualText) {
+function wbShuotiRefPrompt(part, ocr, facts, context, subject) {
+  const subj = String(subject || '').trim() || '数学';
+  const isMath = /数学|通用/.test(subj);
+  const common = [
+    '你是一位资深初中' + subj + '教研员，正在为“中考说题”制作一份“真题研究型”课件。风格参考安徽省中考数学真题研究专题：课标要求与高频考点 → 考情分析 → 真题深度解读 → 常考模型/题型总结 → 易错分析与备考建议 五大板块。',
+    '本次学科：' + subj + '。不是只写标准答案，也不是泛泛的资料汇总：既要讲清这一道真题的思路、规范与多解，也要提炼模型/题型、变式、易错和备考策略。若原题只有一问（如语文阅读的一题、英语语法填空、数学测量应用题），不要硬套“第(1)(2)(3)问”，统一用“问题/条件/步骤/设问”等本学科自然表述。',
+    '学科语言要贴合：语文用文本/文体/设问/答案要点/评分标准；英语用语篇/语境/语篇类型/关键词/句型/评分要点；物理化学用模型/公式/实验/证据；道法历史用材料/观点/史实/论证；数学用模型/辅助线/函数/推理。绝对不能把数学的仰角俯角、AE、函数等强套到语文、英语等其他学科。',
+    '只输出合法 JSON（不要 Markdown 围栏、不要解释）。每个 page 必须自带 section/layout/key/title/kicker/note/tip；布局只允许 twocol / cards / errors / table / content / stem。本次不要使用 figure（渲染器只有数学图，不适合本次研究型课件），cover_fig 一律 null。',
+    '版面字数硬限制（超了会溢出）：title≤20字；kicker≤24字；tip≤32字；note 用“建议 40 秒｜这页只讲：…”≤55字。',
+    'twocol：left/right 各为 {"head":"≤12字","paras":["≤68字",最多2条],"bullets":["≤22字",2–3条]}；',
+    'cards：cards 3 张，每张 {"t":"≤10字","d":"≤68字"}，可带 para≤55字；errors：cards 4 张，每张 {"t":"≤10字","d":"≤68字"}。',
+    'table：head 3–4 列（每列≤8字），rows 3–4 行，每格≤16字，可带 para≤55字。',
+    'content：para≤110字 + bullets 2–4 条（每条≤30字）。',
+    'stem：渲染器自动展示本页上传的原题图片；cards 3 张（t≤10字，d≤45字），不要写大段 para。',
+    '必须用纯文本符号（°、√、≈、⊥、△、x²、→ 或该学科常用符号），不要 LaTeX、不要 Markdown、不要星号加粗。',
+    '【真实性底线】年份、题号、分值、地区、真题出处必须以原题截图或【已核实资料】为准；查不到就写“同类设问/近年趋势”，绝不编造；没有资料时不要写“近十年统计”的具体数字。',
+    isMath ? '数学题必须逐字核对 OCR 中的条件、字母、坐标、符号、数据；有错字按数学常识修正，但拿不准的数值不能编；每一步推理/运算自己回代检验。' : '非数学题必须扣住文本/语料/材料中的原句、关键词或证据；不要编造原文、作者、出处、史实或数据；答案要给出可核对的答题要点。',
+    '【本题核心模型/方法】必须由你从 OCR 题面中自行识别，不得照搬任何固定例题。先在心里写一句“本题只考什么模型/方法”，再逐页围绕它展开。',
+  ];
+  if (facts) common.push('【已核实真题资料（只可引用这里出现过的年份/题号/分值）】' + facts);
+  if (part === 1) {
+    const pages = [
+      '1. section=立题 layout=twocol key=p1 title=课标要求与命题定位 kicker=先定位：这道题对应课标哪条要求、考什么能力 | 左：课标要求与核心素养（标“课标要求”，不要逐字编原文）；右：本题的命题定位（为什么值得讲）。用' + subj + '课标语言。',
+      '2. section=立题 layout=cards key=p2 title=高频考点与关键能力 kicker=这个考点/题型在中考里处于什么位置 | 3 张卡：①核心知识/概念 ②关键能力/思维 ③常见考法/题型。每张 d 写“考什么+怎么考+课堂切口”，用' + subj + '术语。',
+      '3. section=立题 layout=table key=p3 title=近年考情扫描 kicker=从真题档案看命题频率与载体变化 | 若【已核实资料】或原题截图有年份、题位、分值、情境，就逐条填进表格（head：年份·题位｜分值｜考查模型/题型｜情境载体，4 列，3–4 行）；没有资料就只列“同类设问”的通用观察，不得编年份。',
+      '4. section=立题 layout=twocol key=p4 title=命题趋势：为什么这样考 kicker=从一道题看见一类题的考法 | 左：分值稳定与题型核心（结合 OCR/已核实资料，不编数字）；右：命题趋势（情境化、素养化、跨学科、综合化等，写成教学启示）。',
+      '5. section=考情 layout=stem key=p5 title=真题呈现 kicker=原题图片自动显示在上方；请按 OCR 逐字核对题面、条件、设问与关键词 | cards 3 张：已知条件/材料（t=已知，d=≤45字）、所求/任务（t=任务，d=≤45字）、核心模型/方法（t=核心，d=≤45字）。',
+      '6. section=考情 layout=table key=p6 title=信息解码：题目→条件→模型 kicker=把题面信息翻译成解题要素 | head：题面信息｜学科翻译｜解题作用｜方法/依据；rows 4 行，每格≤16字；对应本题的关键词、条件或证据。',
+      '7. section=考情 layout=cards key=p7 title=命题意图与关键能力 kicker=命题人想考的不是死记硬背，而是素养 | 3 张卡：学科核心素养点、思维/推理能力、迁移应用或表达能力。用' + subj + '课标语言。',
+      '8. section=解题 layout=twocol key=p8 title=核心模型与解题框架 kicker=把这道题提炼成一个可迁移的模型/框架 | 左：模型/结构识别（点明本题的核心模型、题型或文本结构）；右：解题路径/步骤（用' + subj + '术语给出可操作的框架）。',
+      '9. section=解题 layout=content key=p9 title=思路一：关键第一步 kicker=从题面到突破口 | para：说明如何从已知出发、圈出关键词/条件、确定切入方法（≤110字）；bullets：3–4 条分步动作，指向本题核心模型。',
+      '10. section=解题 layout=content key=p10 title=思路一：推理与求解 kicker=把关键步骤写完整 | para：按本题真实数据/文本，给出主要推理、计算或答案要点（≤110字）；bullets：3–4 条关键步骤、结论与检验（不编题外事实）。',
+      '11. section=解题 layout=content key=p11 title=思路二：另一种方法 kicker=同一道题，换一个角度 | para：给出另一条可行解法、答题路径或解读角度（≤110字），并说明它与思路一的区别；bullets：3–4 条关键步骤/依据/结论。',
+    ];
+    common.push('【本段任务】输出顶层字段 title、subtitle、meta、structure、cover_fig(null)、section_notes(立题/考情/解题/变式/收束 各≤18字)、closing{subtitle}、note，以及这 11 页 pages（key 依次 p1…p11）：');
+    common.push(...pages);
+    common.push('meta 示例："九年级 · ' + subj + ' · 真题研究型说题"（可据 OCR 调整）；title 用本题的主题名，不要空话。输出必须是合法 JSON。');
+    common.push('【题面转写（OCR，可能有错字；先在心里逐字复述题面，再作答）】' + ocr.slice(0, 3200));
+  } else {
+    const pages = [
+      '12. section=解题 layout=twocol key=p12 title=一题多解对比：方法A vs 方法B kicker=同一道题，两条路径，比思路与普适性 | 左：方法A（适用条件、优点、注意点）；右：方法B（适用条件、优点、注意点）。方法必须来自本题，不要写空泛套话。',
+      '13. section=解题 layout=table key=p13 title=规范解答与评分要点 kicker=要拿满分，步骤与依据都要写 | head：步骤｜依据｜规范表达｜关键得分点；rows 3–4 行，按' + subj + '的答题规范写，覆盖关键步骤、答案、术语/单位/格式。',
+      '14. section=解题 layout=errors key=p14 title=解题易错警示 kicker=会做但丢分，往往错在这四处 | 4 张卡：紧扣' + subj + '本题的典型错误（审题、概念、方法、表达），每张 d 写错因+对策。',
+      '15. section=变式 layout=cards key=p15 title=条件变式：换条件、换设问 kicker=换一个条件或设问，模型还成立吗 | 3 张卡：变式1换材料/数据/条件；变式2换设问/任务；变式3换难度或综合方式。每题写出新条件、思路与答案要点，数字/文本必须自洽。',
+      '16. section=变式 layout=cards key=p16 title=情境变式：从本题到新情境 kicker=同一个模型/题型，换一个真实背景 | 3 张卡：结合' + subj + '的常见真实情境、跨学科或本地文化素材，写清“变什么、不变什么、对应思路”。',
+      '17. section=变式 layout=twocol key=p17 title=变式深读：答案与思路对照 kicker=变式的答案不是重点，思路迁移才是 | 左：给出前面变式1/2的答案要点与关键步骤；右：回看本题，指出“变与不变”的核心模型/方法。',
+      '18. section=变式 layout=cards key=p18 title=常考模型/题型家族：四个母题 kicker=把一道题升格为一类题 | 4 张卡：列出' + subj + '中与本题同源的四类题型/模型/文体，每张写“识别标志+关键方法/答题路径”。',
+      '19. section=收束 layout=errors key=p19 title=易错点剖析与教学对策 kicker=学生的错，既有知识缺漏也有表达/审题问题 | 4 张卡：概念/知识混淆、审题/读图、方法缺失、表达/规范问题；每张写问题+你的教学对策。',
+      '20. section=收束 layout=cards key=p20 title=分层作业：基础·提升·挑战 kicker=一节课的收尾，是三层次作业 | 3 张卡：基础题（同模型同设问）、提升题（改条件/改问法）、挑战题（真实情境或跨学科）；每题写出题目要求、答案要点或评分点。',
+      '21. section=收束 layout=twocol key=p21 title=板书设计与课堂小结 kicker=把方法留在黑板上，把模型带出课堂 | 左：板书三栏（识模型/题型—定方法—规范表达）；右：课堂小结三句话，回到本题的核心模型/方法与素养。',
+      '22. section=收束 layout=cards key=p22 title=备考策略：提分行动清单 kicker=下一阶段怎么练、怎么查、怎么提分 | 3 张卡：回扣本学科本周可做的三件事（审题/模型/规范/变式训练），写具体可执行动作与检查方式。',
+    ];
+    common.push('【上段已定稿的主线与标题（保持术语一致，仅输出本段；学科仍为' + subj + '）】' + String(context || '').slice(0, 1800));
+    common.push('【本段任务】只输出 {"pages":[...]}，共 11 页，key 依次 p12…p22。');
+    common.push(...pages);
+    common.push('【题面转写（OCR，供核对；不要重抄整段）】' + ocr.slice(0, 1600));
+  }
+  return common.join('\n');
+}
+
+function wbShuotiExtractJson(text) {
+  let t = String(text || '').trim().replace(/^\uFEFF/, '');
+  const fence = String.fromCharCode(96).repeat(3);
+  if (t.startsWith(fence)) t = t.slice(fence.length).replace(/^[a-zA-Z0-9_-]*\s*/, '');
+  if (t.endsWith(fence)) t = t.slice(0, -fence.length).trim();
+  const tries = [t];
+  const a = t.indexOf('{'); const b = t.lastIndexOf('}');
+  if (a >= 0 && b > a) tries.push(t.slice(a, b + 1));
+  for (const x of tries) { try { const o = JSON.parse(x); if (o && typeof o === 'object') return o; } catch { /* 试下一个 */ } }
+  return null;
+}
+
+async function wbShuotiAskModel(ctx, dshRoute, ai, prompt, maxTokens) {
+  let lastReason = '';
+  if (dshRoute) {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const sr = await wbStreamVariantText(ctx, dshRoute, prompt, 180000, maxTokens);
+      if (sr && sr.ok) return sr;
+      lastReason = String((sr && sr.reason) || '模型调用失败');
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 1200 * attempt));
+    }
+  }
+  if (ai && ai.key) {
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 180000);
+        let j = null;
+        try {
+          const r = await fetch((ai.baseUrl || 'https://api.deepseek.com') + '/chat/completions', {
+            method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + ai.key }, signal: ac.signal,
+            body: JSON.stringify({ model: ai.model || 'deepseek-chat', temperature: 0.3, max_tokens: maxTokens, response_format: { type: 'json_object' }, messages: [{ role: 'user', content: prompt }] }),
+          });
+          j = await r.json();
+          if (!r.ok) { lastReason = 'API HTTP ' + r.status + '：' + JSON.stringify(j).slice(0, 160); }
+          else { const tx = String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || ''); if (tx.trim()) return { ok: true, text: tx }; lastReason = 'API 返回空内容'; }
+        } finally { clearTimeout(tm); }
+      } catch (e) { lastReason = 'API 调用失败：' + String((e && e.message) || e).slice(0, 140); }
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 1200));
+    }
+  }
+  return { ok: false, reason: lastReason || '没有可用的模型' };
+}
+
+function wbDetectShuotiSubject(text, fileName, chosen) {
+  const c0 = String(chosen || '').trim();
+  if (c0 && c0 !== 'auto' && c0 !== '自动识别') return c0;
+  const t = String(text || '') + ' ' + String(fileName || '');
+  const rules = [
+    ['英语', /(英语|English|完形填空|语法填空|书面表达|单词拼写|听力选择|passage|blank|grammar|vocabulary)/i],
+    ['语文', /(语文|文言文|古诗词|诗歌鉴赏|现代文阅读|名著阅读|作文题|病句|默写|综合性学习)/],
+    ['数学', /(数学|锐角三角函数|函数|方程|不等式|三角形|几何|勾股|抛物线|概率|统计|相似)/],
+    ['物理', /(物理|电路|电流|电阻|压强|浮力|杠杆|折射|反射|光路|功率|机械效率|加速度|物态变化)/],
+    ['化学', /(化学|溶液|溶质|化学式|化学方程式|酸碱盐|氧气|二氧化碳|实验操作|元素周期表)/],
+    ['道德与法治', /(道德与法治|道法|政治|宪法|法治|权利与义务|国情|时政|社会主义核心价值观)/],
+    ['历史', /(历史|朝代|史料|史实|战争|改革|文明|条约|近代化|抗日战争)/],
+    ['地理', /(地理|经纬网|等高线|气候|地形|人口分布|区域地理|农业|工业|交通)/],
+    ['生物', /(生物|细胞|基因|遗传|生态系统|光合作用|呼吸作用|人体|植物|动物)/],
+  ];
+  const sc = [];
+  for (const [subj, re] of rules) { const m = t.match(new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g')); sc.push([subj, m ? m.length : 0]); }
+  const ew = (t.match(/[A-Za-z]{4,}/g) || []).length;
+  if (ew >= 3) sc.push(['英语', 2]);
+  // 分数相同且没有命中时保留「通用」，不强行套数学
+  sc.sort((a, b) => b[1] - a[1]);
+  return sc[0][1] > 0 ? sc[0][0] : '通用';
+}
+async function shuotiAiGenerate(rootDir, src, manualText, ctx, subjectChosen) {
   const steps = [
     { key: 'ocr', label: '① OCR 转写题面', status: 'wait', detail: '' },
     { key: 'write', label: '② 模型写说题稿', status: 'wait', detail: '' },
@@ -3504,11 +3698,14 @@ async function shuotiAiGenerate(rootDir, src, manualText) {
   if (!src || !existsSync(src)) return { ok: false, reason: '没收到文件', steps };
   const { data } = readData(rootDir);
   const ai = (data.settings && data.settings.ai) || {};
-  if (!ai.key) return { ok: false, reason: '还没配置 AI Key', steps };
+  /* 新用户不需要再单独填 API Key：优先直接使用 DSH 当前选用的对话模型（和英语变式题同一条 DSH 模型通道）；只有 DSH 路由不可用时才回退到旧的手填 API Key。 */
+  const dshRoute = wbVariantDirectRoute(ctx);
+  if (!dshRoute && !ai.key) return { ok: false, reason: '当前 DSH 没有可用的对话模型，请先在 DSH 里选好模型（不需要填写 AI Key）', steps };
   const work = join(rootDir, 'teaching', 'my-workbench', 'shuoti', 'ai-' + Date.now());
   mkdirSync(work, { recursive: true });
   const manual = String(manualText || '').trim();
   const usedManual = manual.length > 20;
+  const subject0 = wbDetectShuotiSubject(manualText || '', basename(src || ''), subjectChosen);
   let ocr = usedManual ? manual : '';
   if (!usedManual) try {
     const o0 = ocrImage(src, work);
@@ -3516,7 +3713,7 @@ async function shuotiAiGenerate(rootDir, src, manualText) {
     ocr = String(ocr);
   } catch { ocr = ''; }
   steps[0].status = ocr ? 'done' : 'fail';
-  steps[0].detail = ocr ? ((usedManual ? '用老师核定题面 ' : '识别 ') + ocr.replace(/\s+/g, '').length + ' 字') : '没识别出文字';
+  steps[0].detail = ocr ? ((usedManual ? '用老师核定题面 ' : '识别 ') + ocr.replace(/\s+/g, '').length + ' 字 · 学科：' + subject0) : '没识别出文字';
   if (!ocr) return { ok: false, reason: 'OCR 没识别出题面文字', steps, ocr };
 
   let spec = null;
@@ -3527,114 +3724,32 @@ async function shuotiAiGenerate(rootDir, src, manualText) {
       const fp = join(rootDir, 'teaching', 'my-workbench', 'exam-facts.md');
       if (existsSync(fp)) facts = readFileSync(fp, 'utf8').slice(0, 4200);
     } catch { /* 忽略 */ }
-    const sys = [
-      '你是一位资深初中数学教研员兼说题评委，任务是给九年级数学老师做一套可直接上台的“中考说题”课件。',
-      '只输出一个 JSON 对象（不要代码块、不要解释）。顶层结构：',
-      '{"title":"封面主标题≤14字","subtitle":"副标题≤26字","meta":"学段·题型·分值","structure":"全题主线一句话≤24字",',
-      ' "cover_fig":{可选抛物线图},"section_notes":{"立题":"≤18字","考情":"≤18字","解题":"≤18字","变式":"≤18字","收束":"≤18字"},',
-      ' "closing":{"subtitle":"收束致谢语≤24字"},"note":"开场备注≤40字","pages":[ 18 页 ]}',
-      '',
-      'pages 固定 18 页、按下列顺序与版式（每页都要有 section/layout/key/title/kicker/note/tip）：',
-      '1. section=立题 layout=twocol key=standard title=课标要求与本题立意（left: 课标要求（标“节选”，不逐字编原文）；right: 本题立意、能力层级、核心素养）',
-      '2. section=立题 layout=cards key=points title=三问对应三类核心考点（cards 3 张：t=考点名≤8字，d=考什么+怎么考+课堂切口≤85字，写满 2–3 行）',
-      '3. section=考情 layout=table key=source title=真题出处与同类设问（head=[年份·题位, 载体, 关键条件, 设问落点, 与本题关系]；3–5 行；第一行第一列写“本题·改编”，第二列写“出处未查到（改编题）”，其余行只能列【已核实资料】里的年份题位）',
-      '4. section=考情 layout=stem key=stem title=题目呈现：三问逐层递进（para=题面要点≤80字；cards 3 张：t=第(1)/(2)/(3)问+任务≤10字，d=条件与目标≤45字）',
-      '5. section=考情 layout=twocol key=insight title=考情洞察：命题人偏爱什么（left: 三个必考落点；right: 本题如何对应/难度靠什么拉开）',
-      '6. section=解题 layout=figure key=structure title=模型解构：这道题只做了一个动作（fig=抛物线图+关键点/线段；para=主线说明；bullets 3 条）',
-      '7. section=解题 layout=content key=solve1 title=第(1)问：…（para 推导≤130字；bullets 3 条：关键步骤/结论）',
-      '8. section=解题 layout=content key=solve2 title=第(2)问：…（para + bullets，可带 fig）',
-      '9. section=解题 layout=figure key=solve3 title=第(3)问：把几何条件翻译成根（fig=抛物线/数轴；para+bullets）',
-      '10. section=解题 layout=figure key=solve4 title=第(3)问：临界与端点分类（fig=抛物线/数轴；para+bullets，写清相切、开区间、端点）',
-      '11. section=解题 layout=twocol key=methods title=两法对比：代数根分布 vs 图象平移（left/right 各 head+paras+bullets，最后说适用场景）',
-      '12. section=解题 layout=table key=rubric title=参考答案与关键步骤（head=[问次, 参考答案, 关键步骤, 易错提醒]；3–4 行；明确“官方分步评分未公开，仅列参考答案与关键步骤”）',
-      '13. section=变式 layout=errors key=errors title=四类典型错误要当心（cards 4 张：t=错因≤8字，d=学生怎么错+怎么防≤85字）',
-      '14. section=变式 layout=cards key=variants title=变式：改条件、改问法、换背景（cards 3 张：t=变式名≤8字，d=改什么+结论/思路≤85字）',
-      '15. section=变式 layout=twocol key=variants2 title=变式深读：结论还活不活（left/right 各写 1–2 个变式的解答与与本题联系）',
-      '16. section=收束 layout=twocol key=board title=板书设计：三栏对应三问（left: 三栏板书要点；right: 关键图/易错提醒/可追问点）',
-      '17. section=收束 layout=cards key=homework title=作业分层：基础、提升、挑战（cards 3 张：t=层名≤8字，d=题目+答案要点≤85字）',
-      '18. section=收束 layout=cards key=summary title=课堂小结：三句话带回（cards 3 张：t=一句话结论≤10字，d=展开说明≤85字）',
-      '',
-      '字段规范：',
-      '- title：结论句，≤18 字，不要“分析/探究/浅谈”这类空词；kicker：≤26 字副标题；tip：底部一句话≤34 字（结论/提醒/追问）；note：讲稿备注，格式“建议 40 秒｜这页只讲：…”，≤55 字。',
-      '- twocol：left/right 均为 {"head":"≤12字","paras":["≤75字",…0–2条],"bullets":["≤22字",…2–4条]}。',
-      '- cards/errors：cards=[{"t":"≤10字","d":"≤85字"}]，3–4 张；errors 用 4 张。d 要写具体（错因+对策 / 改什么+结论 / 题目+答案要点），不要一句话带过。',
-      '- table：head 为列名数组（≤8字），rows 为 3–6 行，每格≤14字。',
-      '- content：para ≤130 字 + bullets 2–4 条（每条≤32字）。',
-      '- figure：fig 必填（见下），para ≤110 字，bullets 2–4 条（每条≤30字），可加 side_head（≤8字）。',
-      '- stem：使用上传的原题图；para 写题面要点；cards 3 张。',
-      '- cover_fig 与 figure 的 fig 三选一（坐标必须真在图象上，程序会丢弃不在曲线上的点）：',
-      '  {"type":"parabola","a":-1,"b":-2,"c":6,"xr":[-6.5,4.5],"yr":[-10,9],"roots":true,"title":"y=−x²−2x+6","pts":[[-4,-2,"A",196,112,60,-46,10],[2,-2,"B",196,112,60,-46,10],[0,6,"C",196,112,60,20,-42]]}',
-      '  {"type":"numberline","xr":[-6,7],"intervals":[[-4,-3,"[",")"],[0,5,"(","]"]],"marks":[[-4,"t=−4 相切","196,112,60"]]}',
-      '  {"type":"bars","cats":["考点A","考点B"],"vals":[3,2],"title":"出现频次"}',
-      '  pts 每项：[横坐标, 纵坐标, 字母, r, g, b, 标签偏移x, 标签偏移y]；抛物线题至少 2 页带图（structure 一页 + 第(3)问临界一页）。',
-      '',
-      '内容硬规则：',
-      '1) 先把 OCR 题面在心里逐字核对（条件、坐标、符号、三问问法）；有错字按数学常识修正，但拿不准的数值不能编。',
-      '2) 每一问的推导与答案必须自己算准并回代检验（在草稿里完成复核）；正文只写最终正确的推导，不要出现“？复核/验算发现/刚才算错”这类自我纠错的过程话术；实在不确定才简短写“待核”。',
-      '3) 来源页：年份/题号/分值/原题出处只能引用【已核实的安徽卷真题资料】；本题若为改编或查不到出处，第一行第一列写“本题·改编”、第二列写“出处未查到（改编题）”，其余行写已核实的同类设问（年份·题位与关系）。严禁出现 OCR 与已核实资料之外的任何学校名、区县、年份、题号（例如“大连117中期末23题”这类内容一律不许写）；官方分步评分细则未公开，rubric 只列参考答案与关键步骤。',
-      '4) 主线（structure）必须在前 6 页说清；各页内容不要互相重复；每页只讲一件事，标题就是结论。',
-      '5) 变式要具体：改哪个条件、变成什么题、结论/思路怎么变；易错要写“学生怎么错+怎么防”。',
-      '6) 数学式用纯文本（x²、−、≤、≥、∈、√、Δ、∪、(0,5]），不要 LaTeX、不要 Markdown、不要 ** 加粗。',
-      '7) 严格按 18 页输出，页数不足或字段缺失视为不合格。',
-    ].join(NL);
-    const r = await fetch((ai.baseUrl || 'https://api.deepseek.com') + '/chat/completions', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + ai.key },
-      body: JSON.stringify({
-        model: ai.model || 'deepseek-chat',
-        temperature: 0.32,
-        max_tokens: 8000,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: sys },
-          { role: 'user', content: '题面转写（OCR，可能有错字；先在心里逐字复述题面，再作答）：' + ocr.slice(0, 3200)
-            + (facts ? NL + NL + '【已核实的安徽卷真题资料（可引用；未列出的年份一律写“未查到”，严禁编造）】' + NL + facts : '') },
-        ],
-      }),
-    });
-    const j = await r.json();
-    if (!r.ok) { steps[1].status = 'fail'; steps[1].detail = JSON.stringify(j).slice(0, 160); return { ok: false, reason: '模型调用失败', steps, ocr }; }
-    let txt = String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '');
-    txt = txt.split(BT + BT + BT + 'json').join('').split(BT + BT + BT).join('').split(BT).join('');
-    const a0 = txt.indexOf('{');
-    const en = txt.lastIndexOf('}');
-    let obj = null;
-    try { obj = JSON.parse(txt.slice(a0, en + 1)); } catch { obj = null; }
-    if (!obj || !Array.isArray(obj.pages) || obj.pages.length < 8) {
-      steps[1].status = 'fail'; steps[1].detail = '模型返回解析失败或页数不足';
-      return { ok: false, reason: '模型返回解析失败（页数 ' + (obj && obj.pages ? obj.pages.length : 0) + '）', steps, ocr };
-    }
-    const pages = obj.pages.filter((x) => x && typeof x === 'object' && String(x.title || '').trim());
+    const askP = async (part, context) => wbShuotiAskModel(ctx, dshRoute, ai, wbShuotiRefPrompt(part, ocr, facts, context, subject0), 8000);
+    const s1 = await askP(1, '');
+    if (!s1.ok) { steps[1].status = 'fail'; steps[1].detail = ('模型调用失败（已重试3次）：' + String(s1.reason || '')).slice(0, 200); return { ok: false, reason: '模型调用失败（已重试3次）：' + String(s1.reason || '').slice(0, 180), steps, ocr }; }
+    const o1 = wbShuotiExtractJson(s1.text);
+    if (!o1 || !Array.isArray(o1.pages) || o1.pages.length < 8) { steps[1].status = 'fail'; steps[1].detail = '第1段返回解析失败或页数不足（' + (o1 && o1.pages ? o1.pages.length : 0) + '）'; return { ok: false, reason: '模型返回解析失败（第1段页数 ' + (o1 && o1.pages ? o1.pages.length : 0) + '）', steps, ocr }; }
+    const ctx1 = JSON.stringify({ title: o1.title || '', structure: o1.structure || '', pages: (o1.pages || []).map((p) => ({ key: p.key, title: p.title })) }).slice(0, 1800);
+    const s2 = await askP(2, ctx1);
+    if (!s2.ok) { steps[1].status = 'fail'; steps[1].detail = ('第2段模型调用失败（已重试3次）：' + String(s2.reason || '')).slice(0, 200); return { ok: false, reason: '模型调用失败（第2段，已重试3次）：' + String(s2.reason || '').slice(0, 160), steps, ocr }; }
+    const o2 = wbShuotiExtractJson(s2.text);
+    if (!o2 || !Array.isArray(o2.pages) || o2.pages.length < 7) { steps[1].status = 'fail'; steps[1].detail = '第2段返回解析失败或页数不足（' + (o2 && o2.pages ? o2.pages.length : 0) + '）'; return { ok: false, reason: '模型返回解析失败（第2段页数 ' + (o2 && o2.pages ? o2.pages.length : 0) + '）', steps, ocr }; }
+    const allPages = [].concat(o1.pages || [], o2.pages || []).filter((x) => x && typeof x === 'object' && String(x.title || '').trim()).slice(0, 22);
+    if (allPages.length < 18) { steps[1].status = 'fail'; steps[1].detail = '两段合计仅 ' + allPages.length + ' 页，少于 18 页'; return { ok: false, reason: '说题稿页数不足（' + allPages.length + ' 页）', steps, ocr }; }
     spec = {
-      title: String(obj.title || '中考数学 · 说题'),
-      subtitle: String(obj.subtitle || ''),
-      meta: String(obj.meta || ''),
-      structure: String(obj.structure || ''),
-      cover_fig: obj.cover_fig || null,
-      section_notes: obj.section_notes || {},
-      closing: obj.closing || {},
-      note: String(obj.note || ''),
-      pages,
+      subject: subject0,
+      title: String(o1.title || '中考 · 真题研究型说题'),
+      subtitle: String(o1.subtitle || ''),
+      meta: String(o1.meta || ''),
+      structure: String(o1.structure || ''),
+      cover_fig: null,
+      section_notes: o1.section_notes || {},
+      closing: o1.closing || {},
+      note: String(o1.note || ''),
+      pages: allPages,
     };
-    /* 来源页净化：不允许出现 OCR / 已核实资料之外的学校名、年份等“编造出处” */
-    try {
-      let facts0 = '';
-      try { const fp0 = join(rootDir, 'teaching', 'my-workbench', 'exam-facts.md'); if (existsSync(fp0)) facts0 = readFileSync(fp0, 'utf8'); } catch { /* 忽略 */ }
-      const srcPg = (spec.pages || []).find((x) => String(x.key || '') === 'source' || String(x.layout || '') === 'table');
-      const badRe = /(117中|大连|中学|附中|期末|学年|月考|期中|联考|模拟卷|九年级（上）|九年级\(上\))/;
-      if (srcPg && Array.isArray(srcPg.rows)) {
-        for (const row of srcPg.rows) {
-          if (!Array.isArray(row)) continue;
-          for (let ci = 0; ci < row.length; ci += 1) {
-            const cell = String(row[ci] || '');
-            const mm = badRe.exec(cell);
-            if (mm && ocr.indexOf(mm[1]) < 0 && facts0.indexOf(mm[1]) < 0) row[ci] = '出处未查到（改编题）';
-          }
-        }
-      }
-    } catch { /* 忽略 */ }
     steps[1].status = 'done';
-    steps[1].detail = '说题稿 ' + pages.length + ' 页（' + secOf(tModel0) + 's）' + (spec.structure ? '｜主线：' + spec.structure.slice(0, 22) : '');
+    steps[1].detail = '说题稿 ' + allPages.length + ' 页（分两段生成，' + secOf(tModel0) + 's）' + (spec.structure ? '｜主线：' + spec.structure.slice(0, 22) : '');
   } catch (e) {
     steps[1].status = 'fail'; steps[1].detail = String((e && e.message) || e).slice(0, 160);
     return { ok: false, reason: '模型返回解析失败', steps, ocr };
@@ -3663,7 +3778,7 @@ async function shuotiAiGenerate(rootDir, src, manualText) {
     copyFileSync(out, target);
     steps[3].status = 'done';
     steps[3].detail = basename(target) + '｜' + nPages + ' 页 · ' + (ovN ? ('溢出自检提示 ' + ovN + ' 处') : '溢出自检通过') + ' · 含讲稿备注与配图';
-    return { ok: true, path: target, name: basename(target), steps, ocr: ocr.slice(0, 1500), pages: nPages, overflow: ovN };
+    return { ok: true, subject: subject0, path: target, name: basename(target), steps, ocr: ocr.slice(0, 1500), pages: nPages, overflow: ovN };
   } catch (e) {
     steps[2].status = 'fail'; steps[2].detail = String((e && e.message) || e).slice(0, 160);
     return { ok: false, reason: '出片异常', steps, ocr, work };
@@ -4451,6 +4566,7 @@ export function apply(ctx) {
   try { ensureBundledSkills(root()); } catch { /* 自带技能复制失败不阻断启动 */ }
   /* 启动即把旧版明文 data.json 与课程表迁移为 AES-256-GCM 密文（迁移前做加密回读校验；只留加密副本）。 */
   try { const mv0 = wbMigrateVaultFiles(root()); if (mv0.length) log('已启用静态加密：' + mv0.join('、')); } catch (e) { log('静态加密初始化失败：' + String((e && e.message) || e)); }
+  try { const hm0 = wbHardenLegacyStudentFiles(root()); if (hm0) log('已加密学生信息导入原表：' + hm0 + ' 个'); } catch { /* 忽略 */ }
 
   /* ---------- 路由 ---------- */
   const registerRoutes = () => {
@@ -5644,7 +5760,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       json(res, 200, { ok: true, classId: cls.id, className: cls.name, studentName: String(b.studentName || b.name || '').trim(), removed: r.removed, count: cls.students.length });
     });
 
-    /* 学生信息总览导出：用户指定 26 列、青绿色统一版式（与导入模板一致），可直接修改后再导入 */
+    /* 学生信息总览导出：全部学生全部列；也可按当前筛选结果 + 当前勾选的显示列导出（隐藏列绝不会出现在工作簿里）。 */
     add('/my-workbench/api/student/export', ['POST'], async (req, res) => {
       try {
         const b = await readJson(req);
@@ -5652,19 +5768,36 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const cid = String(b.classId || '').trim(); const cname = String(b.className || '').trim();
         const cls = data.classes.find((c) => c.id === cid) || (cname ? wbFindClassByName(data.classes, cname) : null);
         if (!cls) { json(res, 404, { ok: false, reason: '没有找到这个班级' }); return; }
-        const builtRows = wbStudentExportRows(data, cls);
+        const allKeys = STUDENT_INFO_COLUMNS.map((c) => c.key);
+        let wantCols = null;
+        if (Array.isArray(b.columns)) {
+          const clean = []; for (const k of b.columns) { let kk = String(k || ''); if (kk === '_age') kk = 'age'; if (allKeys.indexOf(kk) >= 0 && clean.indexOf(kk) < 0) clean.push(kk); }
+          if (!clean.length) { json(res, 200, { ok: false, reason: '请至少勾选一列要下载的学生信息' }); return; }
+          wantCols = clean;
+        }
+        const scope = b.scope === 'current' ? 'current' : 'all';
+        let studentNames = null;
+        if (scope === 'current') {
+          if (!Array.isArray(b.studentNames) || !b.studentNames.length) { json(res, 200, { ok: false, reason: '当前页面没有可下载的学生，请调整搜索/筛选条件' }); return; }
+          const allowed = new Set(cls.students || []); studentNames = [];
+          for (const n of b.studentNames) { const nm = String(n || ''); if (allowed.has(nm) && studentNames.indexOf(nm) < 0) studentNames.push(nm); }
+          if (!studentNames.length) { json(res, 200, { ok: false, reason: '当前页面的学生不在本班名单里，无法导出' }); return; }
+        }
+        const builtRows = wbStudentExportRows(data, cls, { columns: wantCols || undefined, studentNames: studentNames || undefined });
         if (!builtRows.rows.length) { json(res, 200, { ok: false, reason: '这个班还没有学生，请先新增学生后再下载' }); return; }
         const now = new Date(); const p2 = (n) => String(n).padStart(2, '0');
         const stamp = '' + now.getFullYear() + p2(now.getMonth() + 1) + p2(now.getDate()) + '-' + p2(now.getHours()) + p2(now.getMinutes()) + p2(now.getSeconds());
         const work = join(root(), 'teaching', 'my-workbench', 'exports'); mkdirSync(work, { recursive: true });
         const safeCls = String(cls.name || '班级').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40);
-        const fname = '学生信息总览-' + safeCls + '-' + stamp + '.xlsx';
+        const fname = (scope === 'current' ? '学生信息当前页面-' : '学生信息总览-') + safeCls + '-' + stamp + '.xlsx';
         const out = join(work, fname); const sp = join(work, 'student-overview-export-' + stamp + '.json');
-        writeFileSync(sp, JSON.stringify({ columns: studentInfoColumnsSpec(), rows: builtRows.rows, out }), 'utf8');
-        const rp = runPy([wbStudentImportScript(), 'export', '--spec', sp], work);
-        if (!rp.ok || !existsSync(out)) { json(res, 200, { ok: false, reason: '导出失败：' + String(rp.out || '').slice(0, 200) }); return; }
-        try { recordDeliverable(root(), { name: fname, path: out, kind: 'xlsx', source: '学生信息总览' }); } catch { /* 忽略 */ }
-        json(res, 200, { ok: true, path: out, name: fname, count: builtRows.rows.length, generatedAt: now.toISOString(), apiVersion: 5 });
+        writeFileSync(sp, JSON.stringify({ columns: builtRows.cols, rows: builtRows.rows, out }), 'utf8');
+        let rp = null;
+        try { rp = runPy([wbStudentImportScript(), 'export', '--spec', sp], work); }
+        finally { try { rmSync(sp, { force: true }); } catch { /* 临时明细 JSON 不留在磁盘 */ } }
+        if (!rp || !rp.ok || !existsSync(out)) { json(res, 200, { ok: false, reason: '导出失败：' + String(rp.out || '').slice(0, 200) }); return; }
+        try { recordDeliverable(root(), { name: fname, path: out, kind: 'xlsx', source: scope === 'current' ? '学生信息当前页面' : '学生信息总览' }); } catch { /* 忽略 */ }
+        json(res, 200, { ok: true, path: out, name: fname, count: builtRows.rows.length, allCount: builtRows.allCount, scope, columnCount: builtRows.cols.length, columns: builtRows.cols.map((c) => c.key), generatedAt: now.toISOString(), apiVersion: 5 });
       } catch (e) { json(res, 500, { ok: false, reason: String((e && e.message) || e).slice(0, 200) }); }
     });
 
@@ -6102,7 +6235,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     add('/my-workbench/api/shuoti/ai', ['POST'], async (req, res) => {
       try {
         const b = await readJson(req);
-        const r = await shuotiAiGenerate(root(), String(b.path || ''), String(b.text || ''));
+        const r = await shuotiAiGenerate(root(), String(b.path || ''), String(b.text || ''), ctx, String(b.subject || ''));
         if (r && r.ok && r.path && r.name) {
           try { recordDeliverable(root(), { name: r.name, path: r.path, kind: 'pptx', source: '中考说题' }); } catch { /* 忽略 */ }
         }
