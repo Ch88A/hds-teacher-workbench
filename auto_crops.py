@@ -1,12 +1,95 @@
 # -*- coding: utf-8 -*-
-"""按 OCR 框 + 墨迹空白自动生成每道题的裁切坐标 crops.json
-用法: python auto_crops.py <pages_dir> <out_crops.json> [--merge 11-14,16-18]
-要点：跳过注意事项/页眉区；题号漏识别时按墨迹空白把区间分给缺失的题号；绝不跨栏。
+"""按 OCR 框 + 墨迹空白自动生成每道题的裁切坐标 crops.json。
+
+v2: 支持 1..120 题；每页按内容动态识别 4 栏（横版）/ 2 栏（竖版）/ 1 栏；
+题号漏识别时按墨迹空白/放大 OCR 补齐；crops 写入 col_x0/col_x1；绝不跨栏。
+用法: python auto_crops.py <pages_dir> <out_crops.json> [--merge 16-20,71-75] [--max 120] [--cols auto|1|2|4]
 """
 import sys, os, re, json, glob
 from PIL import Image
 import numpy as np
 from rapidocr_onnxruntime import RapidOCR
+
+def parse_args(argv):
+    max_no, cols_mode, merges, pos = 120, 'auto', [], []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == '--max' and i + 1 < len(argv):
+            try: max_no = max(1, int(argv[i + 1]))
+            except Exception: pass
+            i += 2; continue
+        if a == '--cols' and i + 1 < len(argv):
+            cols_mode = str(argv[i + 1]).strip().lower(); i += 2; continue
+        if a == '--merge' and i + 1 < len(argv):
+            merges = [m.strip() for m in argv[i + 1].split(',') if m.strip()]; i += 2; continue
+        if a.startswith('--'):
+            i += 1; continue
+        pos.append(a); i += 1
+    return pos, max_no, cols_mode, merges
+
+def _kmeans_items(items, key, k):
+    vals = sorted(float(it[key]) for it in items)
+    if k <= 1 or len(vals) < k:
+        return [items] if k <= 1 else [items]
+    centers = [vals[min(len(vals) - 1, int((j + 0.5) * len(vals) / k))] for j in range(k)]
+    groups = [[] for _ in range(k)]
+    for _ in range(25):
+        groups = [[] for _ in range(k)]
+        for it in items:
+            j = min(range(k), key=lambda z: abs(float(it[key]) - centers[z]))
+            groups[j].append(it)
+        new = [sum(float(x[key]) for x in groups[j]) / len(groups[j]) if groups[j] else centers[j] for j in range(k)]
+        if max(abs(new[j] - centers[j]) for j in range(k)) < 0.5:
+            centers = new; break
+        centers = new
+    order = sorted(range(k), key=lambda j: centers[j])
+    return [groups[j] for j in order]
+
+def detect_columns(items, W, H, mode='auto'):
+    narrow = [it for it in items if 3 < (it['x1'] - it['x0']) < 0.55 * W]
+    mode = str(mode or 'auto').lower()
+    if mode in ('1', '2', '3', '4'):
+        cand = [int(mode)]
+    else:
+        cand = [4, 2, 1] if W > H * 1.2 else [2, 1]
+    chosen = None
+    for k in cand:
+        if k == 1:
+            chosen = 1; break
+        if len(narrow) < k * 2:
+            continue
+        gs = _kmeans_items(narrow, 'x0', k)
+        if any(len(g) < 2 for g in gs):
+            continue
+        centers = [sum(float(x['x0']) for x in g) / len(g) for g in gs]
+        gaps = [centers[j + 1] - centers[j] for j in range(k - 1)]
+        if all(g > max(0.07 * W, 30) for g in gaps):
+            chosen = k; break
+    if chosen is None:
+        chosen = 1
+    if chosen == 1:
+        return [{'x0': 0, 'x1': int(W)}]
+    gs = _kmeans_items(narrow, 'x0', chosen)
+    bounds = [0]
+    for j in range(chosen - 1):
+        left = gs[j]; right = gs[j + 1]
+        if not left or not right:
+            bounds.append(int(W * (j + 1) / chosen)); continue
+        max_left_x1 = max(float(x['x1']) for x in left)
+        min_right_x0 = min(float(x['x0']) for x in right)
+        c_left = sum(float(x['x0']) for x in left) / len(left)
+        c_right = sum(float(x['x0']) for x in right) / len(right)
+        if min_right_x0 >= max_left_x1 + 2:
+            b0 = int((max_left_x1 + min_right_x0) / 2.0)
+        else:
+            b0 = int(min(min_right_x0 - 2, (c_left + c_right) / 2.0))
+        b0 = max(1, min(int(W) - 1, b0))
+        if b0 <= bounds[-1]:
+            b0 = int(W * j / chosen)
+        bounds.append(max(bounds[-1] + 2, b0))
+    bounds.append(int(W))
+    return [{'x0': int(bounds[j]), 'x1': int(bounds[j + 1])} for j in range(chosen)]
 
 def ink_bands(img_gray, x0, x1, y0, y1):
     arr = img_gray[max(0, int(y0)):int(y1), max(0, int(x0)):int(x1)]
@@ -22,7 +105,6 @@ def ink_bands(img_gray, x0, x1, y0, y1):
     return bands
 
 def split_missing(bands, need):
-    """把墨迹带按最大的 need 个空隙切开，返回每个子区间的 (top, bottom) 列表（长度 need+1）"""
     if not bands: return None
     if need <= 0: return [(bands[0][0], bands[-1][1])]
     gaps = [(bands[i + 1][0] - bands[i][1], i) for i in range(len(bands) - 1)]
@@ -36,7 +118,6 @@ def split_missing(bands, need):
     return out
 
 def find_titles_in_region(ocr, im, x0, x1, yA, yB, want):
-    """对缺号区间做一次放大 OCR，找出以「缺号.」开头的行所在 y。"""
     import tempfile
     try:
         xa = int(max(0, x0)); xb = int(min(im.size[0], x1))
@@ -58,7 +139,7 @@ def find_titles_in_region(ocr, im, x0, x1, yA, yB, want):
     found = {}
     for it in (rr or []):
         box = it[0]; txt = str(it[1] or '').strip()
-        m = re.match(r'^(\d{1,2})\s*[\.、．](?!\d)', txt)
+        m = re.match(r'^(\d{1,3})\s*[\.、．](?!\d)', txt)
         if not m: continue
         no = int(m.group(1))
         if no in want and no not in found:
@@ -66,11 +147,8 @@ def find_titles_in_region(ocr, im, x0, x1, yA, yB, want):
     return found
 
 def main():
-    pages_dir, out = sys.argv[1], sys.argv[2]
-    merges = []
-    for i, a in enumerate(sys.argv):
-        if a == '--merge' and i + 1 < len(sys.argv):
-            merges = [m.strip() for m in sys.argv[i + 1].split(',') if m.strip()]
+    pos, max_no, cols_mode, merges = parse_args(sys.argv[1:])
+    pages_dir, out = pos[0], pos[1]
     files = sorted(glob.glob(os.path.join(pages_dir, '*.png')) + glob.glob(os.path.join(pages_dir, '*.jpg')))
     ocr = RapidOCR()
     crops = {}
@@ -84,53 +162,57 @@ def main():
         page_text = ' '.join(str(it[1] or '') for it in (rr or []))
         if any(k in page_text for k in ('考生禁填', '缺考', '答题卡', '密封线')):
             continue
-        ncol = 2
-        edges = [0, W // 2, W]
-        cols = [[] for _ in range(ncol)]
+        items = []
         for it in (rr or []):
             box = it[0]; txt = str(it[1] or '').strip()
             if not txt: continue
             x0 = min(q[0] for q in box); x1 = max(q[0] for q in box)
             y0 = min(q[1] for q in box); y1 = max(q[1] for q in box)
-            cx = (x0 + x1) / 2.0
-            ci = 0
-            for k in range(ncol):
-                if edges[k] <= cx < edges[k + 1]: ci = k; break
-            cols[ci].append({'y0': y0, 'y1': y1, 'x0': x0, 'x1': x1, 't': txt})
+            items.append({'x0': x0, 'x1': x1, 'y0': y0, 'y1': y1, 't': txt})
             ocr_cache.setdefault(str(pi), []).append([x0, y0, x1, y1, txt])
-        for ci in range(ncol):
-            lines = sorted(cols[ci], key=lambda z: z['y0'])
+        cols = detect_columns(items, W, H, cols_mode)
+        for ci, colr in enumerate(cols):
+            x0 = int(colr['x0']); x1 = int(colr['x1'])
+            lines = [it for it in items if (x0 - 1) <= it['x0'] < x1]
+            lines.sort(key=lambda z: (z['y0'], z['x0']))
             if not lines: continue
-            # 只有每页第 1 栏的顶部可能有「注意事项」：跳过该栏第一个大题标题以上的文字
             floorY = 0
             if pi == 1 and ci == 0:
                 for L in lines:
                     if re.match(r'^[一二三四五六七八九十]+\s*[、.．]', L['t'].strip()):
                         floorY = L['y0']; break
             starts = []
+            last_local = prevMax
             for L in lines:
                 if L['y0'] <= floorY: continue
                 t = L['t'].strip()
                 if re.match(r'^[（(]', t): continue
-                m = re.match(r'^(\d{1,2})\s*[\.、．](?!\d)', t)
+                mr = re.match(r'^(\d{1,3})\s*[-–—~至]\s*(\d{1,3})\s*[\.、．](?!\d)', t)
+                if mr:
+                    a0, b0 = int(mr.group(1)), int(mr.group(2))
+                    if 1 <= a0 < b0 <= max_no and a0 > last_local:
+                        starts.append({'no': a0, 'end': b0, 'key': str(a0) + '-' + str(b0), 'y': L['y0']})
+                        last_local = b0
+                    continue
+                m = re.match(r'^(\d{1,3})\s*[\.、．](?!\d)', t)
                 if not m: continue
                 no = int(m.group(1))
-                if no < 1 or no > 30: continue
-                if starts and no <= starts[-1][0]: continue
-                starts.append((no, L['y0']))
+                if no < 1 or no > max_no: continue
+                if no <= last_local: continue
+                starts.append({'no': no, 'end': no, 'key': str(no), 'y': L['y0']})
+                last_local = no
             if not starts: continue
-            x0 = int(edges[ci]); x1 = int(edges[ci + 1])
-            # 题号漏识别（每题首行 OCR 读不到）：对缺号区间放大 OCR 再找「缺号.」标题行
+            # 题号漏识别：对缺号区间放大 OCR 再找「缺号.」标题行
             found_titles = {}
             try:
                 ranges = []
                 for k in range(1, len(starts)):
-                    pno, py0 = starts[k - 1]
-                    no2, ny0 = starts[k]
-                    if no2 - pno > 1:
-                        ranges.append((pno + 1, no2 - 1, py0, ny0))
-                if prevMax + 1 < starts[0][0]:
-                    ranges.append((prevMax + 1, starts[0][0] - 1, max(0, floorY - 2), starts[0][1]))
+                    pno, pend, py0 = starts[k - 1]['no'], starts[k - 1]['end'], starts[k - 1]['y']
+                    no2, ny0 = starts[k]['no'], starts[k]['y']
+                    if no2 - pend > 1:
+                        ranges.append((pend + 1, no2 - 1, py0, ny0))
+                if prevMax + 1 < starts[0]['no']:
+                    ranges.append((prevMax + 1, starts[0]['no'] - 1, max(0, floorY - 2), starts[0]['y']))
                 for a2, b2, ya2, yb2 in ranges:
                     want = set(range(a2, b2 + 1))
                     got = find_titles_in_region(ocr, im, x0, x1, max(0, ya2 - 4), min(H, yb2 - 2), want)
@@ -138,60 +220,68 @@ def main():
             except Exception:
                 found_titles = {}
             lastY = H - 12
-            # 收集所有"题号 -> 上边界"（含缺号按墨迹空白切分）
             tops = {}
-            for k, (no, y0) in enumerate(starts):
-                nxtY = starts[k + 1][1] if k + 1 < len(starts) else lastY
-                # 与上一题的间距里有缺号：用墨迹空白切分
+            # 收集题号 -> 上边界；范围题号按 key 记录
+            for k, s in enumerate(starts):
+                pno, pend = s['no'], s['end']
+                nxtY = starts[k + 1]['y'] if k + 1 < len(starts) else lastY
                 if k > 0:
-                    prevNo, prevY = starts[k - 1]
-                    miss = no - prevNo - 1
+                    miss = s['no'] - starts[k - 1]['end'] - 1
                     if miss > 0:
-                        bands = ink_bands(gray, x0, x1, prevY, y0)
+                        bands = ink_bands(gray, x0, x1, starts[k - 1]['y'], s['y'])
                         parts = split_missing(bands, miss) if bands else None
                         if parts and len(parts) >= miss + 1:
                             for j2 in range(miss):
-                                tops[prevNo + 1 + j2] = parts[j2 + 1][0]
-                top = max(0, int(y0) - 6)
-                if no in tops: top = min(top, tops[no])
-                tops[no] = top
-            # 首个题号之前若有缺号（仅当与上一栏/页的题号连续时）：用墨迹带切
-            firstNo = starts[0][0]
+                                tops[str(starts[k - 1]['end'] + 1 + j2)] = parts[j2 + 1][0]
+                top = max(0, int(s['y']) - 6)
+                key = s['key']
+                if key in tops: top = min(top, tops[key])
+                tops[key] = top
+            firstNo = starts[0]['no']
             if firstNo > prevMax + 1:
-                bands = ink_bands(gray, x0, x1, floorY, starts[0][1])
-                parts = split_missing(bands, firstNo - prevMax - 1) if bands else None
-                if parts and len(parts) >= firstNo - prevMax - 1:
-                    for j2 in range(firstNo - prevMax - 1):
-                        tops[prevMax + 1 + j2] = parts[j2][0]
+                miss = firstNo - prevMax - 1
+                bands = ink_bands(gray, x0, x1, floorY, starts[0]['y'])
+                parts = split_missing(bands, miss) if bands else None
+                if parts and len(parts) >= miss + 1:
+                    for j2 in range(miss):
+                        tops[str(prevMax + 1 + j2)] = parts[j2][0]
                 elif floorY > 0:
-                    for j2 in range(firstNo - prevMax - 1):
-                        tops[prevMax + 1 + j2] = floorY
+                    for j2 in range(miss):
+                        tops[str(prevMax + 1 + j2)] = floorY
             for mn, yy in found_titles.items():
-                tops[int(mn)] = max(0, int(yy) - 6)
-            keys = sorted(tops.keys())
-            for idx, no in enumerate(keys):
-                yTop = int(tops[no])
+                if str(mn) not in tops:
+                    tops[str(mn)] = max(0, int(yy) - 6)
+            def _key_sort(k):
+                m0 = re.match(r'^(\d+)', str(k))
+                return (int(m0.group(1)) if m0 else 99999, str(k))
+            keys = sorted(tops.keys(), key=_key_sort)
+            for idx, key in enumerate(keys):
+                yTop = int(tops[key])
                 yBot = int(tops[keys[idx + 1]]) - 2 if idx + 1 < len(keys) else lastY
                 if yBot - yTop < 30: yBot = min(H, yTop + 50)
                 box = [x0, max(0, yTop), x1, min(H, yBot)]
-                key = str(no)
                 if key in crops and crops[key]['page'] == pi:
                     pb = crops[key]['box']
                     box = [min(pb[0], box[0]), min(pb[1], box[1]), max(pb[2], box[2]), max(pb[3], box[3])]
-                crops[key] = {'page': pi, 'box': box}
-            if keys:
-                prevMax = max(prevMax, int(keys[-1]))
-    # 合并题号
+                crops[key] = {'page': pi, 'box': box, 'col_x0': x0, 'col_x1': x1}
+            if starts:
+                prevMax = max(prevMax, max(int(s['end']) for s in starts))
+    # 合并题号（只合并同页）
     for mg in merges:
-        if '-' not in mg: continue
-        a, b = mg.split('-')[:2]
-        ks = [str(k) for k in range(int(a), int(b) + 1) if str(k) in crops]
+        mm = re.match(r'^(\d+)\s*-\s*(\d+)$', str(mg).strip())
+        if not mm: continue
+        a, b = int(mm.group(1)), int(mm.group(2))
+        ks = [str(k) for k in range(a, b + 1) if str(k) in crops]
         if not ks: continue
         pg = crops[ks[0]]['page']
-        bs = [crops[k]['box'] for k in ks if crops[k]['page'] == pg]
+        bs = [crops[k] for k in ks if crops[k]['page'] == pg]
         if not bs: continue
-        x0 = min(z[0] for z in bs); x1 = max(z[2] for z in bs)
-        crops[mg] = {'page': pg, 'box': [x0, min(z[1] for z in bs), x1, max(z[3] for z in bs)]}
+        crops[str(a) + '-' + str(b)] = {
+            'page': pg,
+            'box': [min(z['box'][0] for z in bs), min(z['box'][1] for z in bs), max(z['box'][2] for z in bs), max(z['box'][3] for z in bs)],
+            'col_x0': min(z.get('col_x0', z['box'][0]) for z in bs),
+            'col_x1': max(z.get('col_x1', z['box'][2]) for z in bs),
+        }
         for k in ks: crops.pop(k, None)
     json.dump(crops, open(out, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     try:
