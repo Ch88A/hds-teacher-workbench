@@ -46,7 +46,45 @@ def _kmeans_items(items, key, k):
     order = sorted(range(k), key=lambda j: centers[j])
     return [groups[j] for j in order]
 
-def detect_columns(items, W, H, mode='auto'):
+def detect_columns_ink(gray, W, H, mode='auto'):
+    """按页面竖向空白沟（投影）找栏：扫描/旋转页比 OCR 框 x 聚类稳定得多。返回 None 表示未找到。"""
+    try:
+        a = np.asarray(gray)
+        body = a[int(H * 0.06):int(H * 0.96), :]
+        ink = (body < 180).sum(axis=0)
+        thr = max(3, int(body.shape[0] * 0.0015))
+        emp = ink <= thr
+        runs = []
+        st = None
+        for i, v in enumerate(emp):
+            if v and st is None: st = i
+            if (not v) and st is not None:
+                runs.append((st, i)); st = None
+        if st is not None: runs.append((st, W))
+        cuts = []
+        minw = max(12, int(0.012 * W))
+        for s0, e0 in runs:
+            if s0 <= W * 0.025 or e0 >= W * 0.975: continue
+            if e0 - s0 >= minw:
+                cuts.append((s0 + e0) // 2)
+        bounds = [0] + cuts + [W]
+        cols = [bounds[j + 1] - bounds[j] for j in range(len(bounds) - 1)]
+        if not cols or any(c < 0.12 * W for c in cols): return None
+        if len(cols) > 4: return None
+        m = str(mode or 'auto').lower()
+        if m in ('1', '2', '3', '4'):
+            if len(cols) != int(m): return None
+        elif len(cols) < 2 and W > H * 1.1:
+            pass
+        return [{'x0': int(bounds[j]), 'x1': int(bounds[j + 1])} for j in range(len(cols))]
+    except Exception:
+        return None
+
+def detect_columns(items, W, H, mode='auto', gray=None):
+    if gray is not None:
+        ink = detect_columns_ink(gray, W, H, mode)
+        if ink:
+            return ink
     narrow = [it for it in items if 3 < (it['x1'] - it['x0']) < 0.55 * W]
     mode = str(mode or 'auto').lower()
     if mode in ('1', '2', '3', '4'):
@@ -170,7 +208,7 @@ def main():
             y0 = min(q[1] for q in box); y1 = max(q[1] for q in box)
             items.append({'x0': x0, 'x1': x1, 'y0': y0, 'y1': y1, 't': txt})
             ocr_cache.setdefault(str(pi), []).append([x0, y0, x1, y1, txt])
-        cols = detect_columns(items, W, H, cols_mode)
+        cols = detect_columns(items, W, H, cols_mode, gray)
         for ci, colr in enumerate(cols):
             x0 = int(colr['x0']); x1 = int(colr['x1'])
             lines = [it for it in items if (x0 - 1) <= it['x0'] < x1]

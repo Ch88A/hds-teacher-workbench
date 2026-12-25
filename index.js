@@ -7751,9 +7751,11 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         mkdirSync(outDir, { recursive: true });
         const logQ = join(root(), 'teaching', 'my-workbench', 'analysis', 'qitian-sheets.log');
         const safeName = (s0) => String(s0 || '').replace(/[\\/:*?"<>|]/g, '_');
-        const targets = rows.map((r) => {
-          const nm = String(r.studentName || r.studentCode);
-          return { r, name: nm, fp: outDir + '\\sheet-' + safeName(sheetSubject) + '-' + safeName(nm) + '.jpg' };
+        const targets = rows.map((r, ri) => {
+          const nm = String(r.studentName || r.studentCode || ('学生' + (ri + 1)));
+          const code = String(r.studentCode || '').trim();
+          /* 文件名同时带学号与姓名：彻底避免同名/同名次覆盖、纯学号被误截尾；分析端可双键匹配。 */
+          return { r, name: nm, code, fp: outDir + '\\sheet-' + safeName(sheetSubject) + '-' + safeName(code || ('idx' + (ri + 1))) + '-' + safeName(nm) + '.jpg' };
         });
         const job = SHEETS_JOB;
         job.running = true; job.startedAt = Date.now(); job.finishedAt = 0;
@@ -7794,7 +7796,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
                   const buf = Buffer.from(await resp.arrayBuffer());
                   if (buf.length < 2000) throw new Error('图片太小 ' + buf.length);
                   writeFileSync(tg.fp, buf);
-                  filesIdx[i] = { path: tg.fp, name: tg.name + '.jpg', kind: 'sheet' };
+                  filesIdx[i] = { path: tg.fp, name: tg.name + '.jpg', kind: 'sheet', code: tg.code, studentName: tg.name };
                 } catch (e) {
                   job.failed.push(tg.name);
                   try { appendFileSync(logQ, nowIso() + ' ' + tg.name + ': ' + String((e && e.message) || e).slice(0, 120) + '\n'); } catch { /* 忽略 */ }
@@ -7805,6 +7807,11 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
             }));
             job.files = filesIdx.filter(Boolean);
             job.error = job.files.length ? '' : '平台没有这场考试的答题卡图片（可能未扫描或需管理员账号）';
+            /* 写下载清单：记录每张学号→图片路径，分析时按清单精确匹配，不依赖文件名是否规范。 */
+            try {
+              const entries = targets.map((tg, ti) => ({ path: tg.fp, code: tg.code, name: tg.name, index: ti + 1 })).filter((x) => x.path);
+              writeFileSync(join(outDir, 'sheet-manifest-' + safeName(String(cls ? cls.id : 'class')) + '-' + safeName(String(hit.examGuid || 'exam')) + '.json'), JSON.stringify({ classId: cls ? cls.id : '', className: cn, examGuid: String(hit.examGuid || ''), examName: String(hit.examName || ''), subject: sheetSubject, at: nowIso(), entries }, null, 1), 'utf8');
+            } catch { /* 清单失败不影响下载 */ }
           } catch (e) {
             job.error = String((e && e.message) || e).slice(0, 160);
           } finally {
@@ -8092,7 +8099,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
               if (!st3 || st3.isDirectory()) continue;
               const kind = mm[1];
               if (allF.some((x) => String(x.path) === fp)) continue;
-              if (allF.some((x) => x && x.kind === kind)) continue;
+              /* 答题卡是多文件：不能因为请求里已有 1 张就跳过其余；原卷/答案沿用单件兜底。 */
+              if (kind !== 'sheet' && allF.some((x) => x && x.kind === kind)) continue;
               allF.push({ path: fp, name: mm[2], kind });
               if (allP.indexOf(fp) < 0) allP.push(fp);
             }
@@ -8162,7 +8170,17 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           let cropsPath = '';
           let cropsAutoRan = false;
           /* 原卷优先取 paper-*.pdf；排除 answer/答案（答案卷里常附答题卡，会裁错） */
-          const pdfPaper = paperFiles.find((x) => /\.pdf$/i.test(x) && /(^|[\\/])paper-/i.test(String(x))) || paperFiles.find((x) => /\.pdf$/i.test(x) && !/answer|答案/i.test(String(x)));
+          let pdfPaper = paperFiles.find((x) => /\.pdf$/i.test(x) && /(^|[\\/])paper-/i.test(String(x))) || paperFiles.find((x) => /\.pdf$/i.test(x) && !/answer|答案/i.test(String(x)));
+          /* 原卷是手机照片/JPG/PNG 时先整理成 PDF（处理 EXIF 旋转）；所有学科都先做 OCR 四向打分转正，修掉“Q34/Q43/Q45 裁成竖条/侧字”的根因。 */
+          if (!pdfPaper) {
+            const pImgs = paperFiles.filter((x) => /\.(jpg|jpeg|png|webp|bmp)$/i.test(String(x)));
+            if (pImgs.length) {
+              try { const ipdf = join(dir, 'paper-from-images.pdf'); const ir = runPy([join(WB_PLUGIN_DIR, 'images_to_pdf.py'), ipdf, ...pImgs], dir); if (ir && ir.ok && existsSync(ipdf)) pdfPaper = ipdf; } catch { /* 保留原无 PDF 路径 */ }
+            }
+          }
+          if (pdfPaper) {
+            try { const opdf = join(dir, 'paper-oriented.pdf'); const orr = runPy([join(WB_PLUGIN_DIR, 'orient_pdf.py'), pdfPaper, opdf], dir); if (orr && orr.ok && existsSync(opdf)) pdfPaper = opdf; } catch { /* 方向校正失败继续原流程 */ }
+          }
           let pagesDir = join(dir, 'pages');
           if (pdfPaper) {
             try {
@@ -8192,7 +8210,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
             const cdir1 = join(root(), 'teaching', 'my-workbench', 'crops-lib');
             const ck1 = join(cdir1, String(examName || '').replace(/[\\/:*?"<>|]/g, '_') + '.json');
             /* 所有学科都做一次基于 OCR/墨迹的题位校准：英语等长卷 1–120 题、多栏版式不再只依赖文字层/前30题。 */
-            if (!existsSync(ck1) && existsSync(join(dir, 'crops.json')) && (existsSync(pagesDir) || existsSync(join(dir, 'pages')))) {
+            /* 非数学每次都用新的墨迹分栏/转正结果重算，避免沿用旧版 crops-lib 缓存里的半栏/错栏坐标。 */
+            if ((!existsSync(ck1) || !isMathSubject) && existsSync(join(dir, 'crops.json')) && (existsSync(pagesDir) || existsSync(join(dir, 'pages')))) {
               const mergeList = (function () {
                 const fromScores = (function () { try { return (JSON.parse(readFileSync(join(dir, 'scores.json'), 'utf8')).items || []).map((x) => String(x.no)).filter((x) => x.indexOf('-') > 0); } catch { return []; } })();
                 const fromCrops = Object.keys(JSON.parse(readFileSync(join(dir, 'crops.json'), 'utf8'))).filter((k) => k.indexOf('-') > 0);
@@ -8379,39 +8398,91 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const xlsx = join(dir, xlsxName);
         const man = join(dir, 'practice', 'manifest.json');
     /* 答题卡：整理成「每生一个子目录 + p01.jpg」的结构，传给报告做缩略图/查看原图 */
-        const sheetFiles = allF.filter((f) => f && f.kind === 'sheet').map((f) => String(f.path || '')).filter(Boolean);
+        let sheetFiles = allF.filter((f) => f && f.kind === 'sheet').map((f) => String(f.path || '')).filter(Boolean);
         const sheetsDir = join(dir, 'sheets');
-        /* 学生名→学号映射必须按本次 diagnosis 现算；旧版 globalThis 缓存会带到下一个班导致新班找不到学号。 */
-        const stuMap0 = {};
-        try { const dgs = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8')); for (const st0 of (dgs.students || [])) { const nm0 = String((st0 && st0.name) || '').trim(); const id0 = String((st0 && st0.id) || '').trim(); if (nm0 && id0) stuMap0[nm0] = id0; } } catch { /* 忽略 */ }
-        /* 本次分析新建的 sheets 目录先清空，避免上次同分钟重跑遗留旧命名/旧图片。 */
-        try { if (existsSync(sheetsDir)) rmSync(sheetsDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+        /* 答题卡匹配：1) 下载清单 sheet-manifest（学号+姓名→路径）优先；2) 文件名兼容 学号/姓名/学号-姓名/学科-学号-姓名；3) 姓名或学号包含；不再盲截姓名末尾数字。 */
+        const sheetMetaByPath = {};
         try {
-          for (const sf of sheetFiles) {
-            if (/\.zip$/i.test(sf)) {
-              try { mkdirSync(sheetsDir, { recursive: true }); execFileSync('powershell', ['-NoProfile', '-Command', "Expand-Archive -LiteralPath '" + sf.replace(/'/g, "''") + "' -DestinationPath '" + sheetsDir.replace(/'/g, "''") + "' -Force"], { windowsHide: true, timeout: 120000 }); } catch { /* 忽略 */ }
-            } else if (/\.(jpg|jpeg|png|webp|bmp)$/i.test(sf)) {
-              const raw0 = basename(sf).replace(/\.[^.]+$/, '').replace(/^(sheet|paper|answer)-/i, '');
-              /* 新版下载名 sheet-<学科>-<姓名>.jpg：剥离学科前缀后再匹配学号，避免生成「数学-姓名」目录。 */
-              let nm = raw0;
-              if (analysisSubject && nm.startsWith(analysisSubject + '-')) nm = nm.slice(analysisSubject.length + 1);
-              nm = nm.replace(/^(?:语文|数学|英语|物理|化学|生物|政治|历史|地理|道德与法治|科学|信息技术|体育|音乐|美术)-/, '');
-              let stu = nm.replace(/[_-]?(p|P)?0?\d{1,2}$/, '') || nm;
-              /* build_report 要求目录名形如「学号_姓名」。 */
-              const id0 = stuMap0[stu] || stuMap0[nm];
-              if (id0 && !/^\d+_/.test(stu)) stu = id0 + '_' + stu;
-              const sd = join(sheetsDir, stu);
-              mkdirSync(sd, { recursive: true });
-              copyFileSync(sf, join(sd, /p\d+\./i.test(nm) ? basename(sf) : 'p01.jpg'));
-            } else if (/\.pdf$/i.test(sf)) {
-              mkdirSync(sheetsDir, { recursive: true });
-              copyFileSync(sf, join(sheetsDir, basename(sf)));
+          const upRoot = join(root(), 'teaching', 'my-workbench', 'uploads');
+          for (const day of (existsSync(upRoot) ? readdirSync(upRoot) : [])) {
+            const d0 = join(upRoot, day); let stDay = null; try { stDay = statSync(d0); } catch { continue; } if (!stDay || !stDay.isDirectory()) continue;
+            for (const fn of readdirSync(d0)) {
+              if (!/^sheet-manifest-.*\.json$/i.test(fn)) continue;
+              try {
+                const mf = JSON.parse(readFileSync(join(d0, fn), 'utf8'));
+                if (mf.classId && cls && mf.classId !== cls.id) continue;
+                if (!mf.classId && mf.className && className && mf.className !== className) continue;
+                if (mf.subject && analysisSubject && mf.subject !== analysisSubject) continue;
+                if (mf.examName && examName && normExamKey(mf.examName) !== normExamKey(examName)) continue;
+                for (const e of (mf.entries || [])) {
+                  if (!e || !e.path) continue;
+                  const ep = String(e.path); let stE = null; try { stE = statSync(ep); } catch { /* 不存在 */ }
+                  if (!stE || !stE.isFile()) continue;
+                  sheetMetaByPath[ep] = e;
+                  if (!sheetFiles.some((x) => String(x) === ep)) sheetFiles.push(ep);
+                }
+              } catch { /* 忽略单个清单 */ }
             }
           }
-        } catch { /* 忽略 */ }
+        } catch { /* 忽略清单扫描 */ }
+        const stuInfo0 = [];
+        try { const dgs = JSON.parse(readFileSync(join(dir, 'diagnosis.json'), 'utf8')); for (const st0 of (dgs.students || [])) { const nm0 = String((st0 && st0.name) || '').trim(); const id0 = String((st0 && st0.id) || '').trim(); if (nm0) stuInfo0.push({ name: nm0, id: id0, raw: st0 }); } } catch { /* 忽略 */ }
+        const normSheetKey = (s) => String(s == null ? '' : s).normalize('NFKC').replace(/[\s\-_()（）·.、,，]/g, '').toLowerCase();
+        const byNameNorm = new Map(); const byId0 = new Map();
+        for (const st0 of stuInfo0) { if (st0.name) byNameNorm.set(normSheetKey(st0.name), st0); if (st0.id) byId0.set(String(st0.id).trim(), st0); }
+        function matchSheetStudent(sf) {
+          const meta = sheetMetaByPath[String(sf)] || null;
+          const cands = [];
+          if (meta) { if (meta.code) cands.push(String(meta.code)); if (meta.name) cands.push(String(meta.name)); }
+          let base = basename(sf).replace(/\.[^.]+$/, '').replace(/^(sheet|paper|answer)-/i, '');
+          base = base.replace(/^(?:语文|数学|英语|物理|化学|生物|政治|历史|地理|道德与法治|科学|信息技术|体育|音乐|美术)-/, '');
+          if (analysisSubject && base.startsWith(analysisSubject + '-')) base = base.slice(analysisSubject.length + 1);
+          base = base.replace(/[-_ ]?(?:p|P)\d{1,2}$/, '');
+          cands.push(base);
+          for (const p of base.split(/[-_\s]+/).filter(Boolean)) cands.push(p);
+          cands.push(base.replace(/[-_]\d{1,3}$/, ''));
+          for (const c0 of cands) {
+            const k0 = normSheetKey(c0); if (!k0) continue;
+            if (byNameNorm.has(k0)) return byNameNorm.get(k0);
+            if (byId0.has(String(c0).trim())) return byId0.get(String(c0).trim());
+          }
+          const nb = normSheetKey(base);
+          for (const st0 of stuInfo0) {
+            const idk = normSheetKey(st0.id); if (idk && idk.length >= 3 && nb.includes(idk)) return st0;
+            const nk = normSheetKey(st0.name); if (nk && nk.length >= 2 && nb.includes(nk)) return st0;
+          }
+          return null;
+        }
+        const sheetFor = new Map(); const unmatchedSheets = [];
+        for (const sf of sheetFiles) {
+          if (!/\.(jpg|jpeg|png|webp|bmp)$/i.test(sf)) continue;
+          const st0 = matchSheetStudent(sf);
+          if (!st0) { unmatchedSheets.push(basename(sf)); continue; }
+          sheetFor.set(st0.id ? ('id:' + st0.id) : ('name:' + st0.name), { sf, st: st0 });
+        }
+        /* 本次分析新建的 sheets 目录先清空，避免上次同分钟重跑遗留旧命名/旧图片。 */
+        try { if (existsSync(sheetsDir)) rmSync(sheetsDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+        let sheetsMapped = 0;
+        for (const st0 of stuInfo0) {
+          const hit = sheetFor.get(st0.id ? ('id:' + st0.id) : ('name:' + st0.name)); if (!hit) continue;
+          let stu = st0.id ? (st0.id + '_' + st0.name) : st0.name;
+          try {
+            const sd = join(sheetsDir, stu); mkdirSync(sd, { recursive: true });
+            if (/p\d+\./i.test(basename(hit.sf))) copyFileSync(hit.sf, join(sd, basename(hit.sf)));
+            else copyFileSync(hit.sf, join(sd, 'p01.jpg'));
+            sheetsMapped += 1;
+          } catch { /* 单张失败不影响其他 */ }
+        }
+        /* 旧格式 PDF 答题卡：复制进 sheets 目录（build_report 支持整卷 PDF） */
+        for (const sf of sheetFiles) {
+          if (!/\.pdf$/i.test(sf)) continue;
+          try { mkdirSync(sheetsDir, { recursive: true }); copyFileSync(sf, join(sheetsDir, basename(sf))); } catch { /* 忽略 */ }
+        }
+        try { writeFileSync(join(dir, 'sheets-match.json'), JSON.stringify({ mapped: sheetsMapped, totalStudents: stuInfo0.length, sheetFiles: sheetFiles.length, unmatchedSheets: unmatchedSheets.slice(0, 80), at: nowIso() }, null, 1), 'utf8'); } catch { /* 忽略 */ }
         let sheetCount = 0;
         try { sheetCount = existsSync(sheetsDir) ? readdirSync(sheetsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).length : 0; } catch { sheetCount = 0; }
         const hasAnswerDir = sheetCount > 0;
+
 
         const rArgs = [join(sk, 'build_report.py'), '--diag', join(dir, 'diagnosis.json'), '--out-docx', docx, '--out-xlsx', xlsx];
         for (const n of (existsSync(join(dir, 'raw')) ? readdirSync(join(dir, 'raw')) : [])) {
