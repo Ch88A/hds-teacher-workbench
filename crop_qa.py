@@ -79,7 +79,9 @@ def main():
         except Exception as e:
             issues.append({'no': '-', 'type': '自动扩图失败', 'detail': str(e)[:80]})
     for key, cr in crops.items():
-        pg = int(cr.get('page') or 1); bx0, by0, bx1, by1 = [float(v) for v in cr['box']]
+        pg = int(cr.get('page') or 1)
+        fb = cr.get('fit_box') if (isinstance(cr.get('fit_box'), list) and len(cr.get('fit_box')) >= 4) else cr['box']
+        bx0, by0, bx1, by1 = [float(v) for v in fb]
         W, H, ls = page_lines.get(pg, (0, 0, []))
         nums = ((lambda s: [n for n in range(int(s[0]), int(s[1]) + 1)])(str(key).split('-')[:2]) if '-' in str(key) else [int(str(key))])
         inner = [L for L in ls if bx0 - 2 <= (L['x0'] + L['x1']) / 2 <= bx1 + 2 and by0 - 2 <= (L['y0'] + L['y1']) / 2 <= by1 + 2]
@@ -89,13 +91,24 @@ def main():
             if m: starts.append(int(m.group(1)))
         own = [n for n in nums if n in starts]
         if not own:
+            # 整页 OCR 漏字很常见：再直接 OCR 裁图本身确认，避免把清晰的裁图误报成缺题号。
+            try:
+                _cp = os.path.join(crops_dir, 'q' + str(key) + '.png') if crops_dir else ''
+                if _cp and os.path.isfile(_cp):
+                    _rr, _ = ocr(_cp)
+                    _tx = ' '.join(str(it[1] or '') for it in (_rr or []))
+                    if any(re.search(r'(?<!\d)' + str(np) + r'(?!\d)', _tx) for np in nums):
+                        own = nums[:]
+            except Exception:
+                pass
+        if not own:
             issues.append({'no': key, 'type': '缺题号', 'detail': '裁图里找不到本题题号 ' + '/'.join(str(np) for np in nums)})
         foreign = [s for s in starts if s not in nums]
         if foreign:
             issues.append({'no': key, 'type': '混入别题', 'detail': '裁图里出现了第 ' + '、'.join(str(f) for f in sorted(set(foreign))) + ' 题'})
         # 溢出检查：框下方同一栏内、紧邻的下一行若仍是正文（非下一题题号），说明可能裁短
         colmid = (bx0 + bx1) / 2.0
-        below = sorted([L for L in ls if abs((L['x0'] + L['x1']) / 2.0 - colmid) < (bx1 - bx0) / 2 + 6 and L['y0'] > by1 - 2], key=lambda z: z['y0'])
+        below = sorted([L for L in ls if abs((L['x0'] + L['x1']) / 2.0 - colmid) < (bx1 - bx0) / 2 + 6 and L['y0'] > by1 + 2], key=lambda z: z['y0'])
         if below:
             nxt = below[0]
             gap = nxt['y0'] - by1

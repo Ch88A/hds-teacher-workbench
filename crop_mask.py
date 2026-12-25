@@ -48,34 +48,39 @@ def main():
         if im0 is None: continue
         im = im0.copy()   # 每道题在副本上遮罩，避免互相污染
         Wp, Hp = im.size
-        half = Wp // 2
-        right_col = bx0 >= half - 5
-        cx0, cx1 = (half, Wp) if right_col else (0, half)
-        PAD = 26
-        ex0 = max(cx0, int(bx0) - PAD); ex1 = min(cx1, int(bx1) + PAD)
-        ey0 = max(0, int(by0) - PAD); ey1 = min(Hp, int(by1) + PAD)
+        # 优先使用 crop_questions 写入的 fit_box（已按相邻题位/栏边界夹好）。旧坐标才自行扩边。
+        if cr.get('fit_box') and len(cr['fit_box']) >= 4:
+            ex0, ey0, ex1, ey1 = [int(v) for v in cr['fit_box']]
+            ex0, ex1 = max(0, min(Wp, ex0)), max(0, min(Wp, ex1))
+            ey0, ey1 = max(0, min(Hp, ey0)), max(0, min(Hp, ey1))
+        else:
+            try:
+                if cr.get('col_x0') is not None and cr.get('col_x1') is not None and int(cr['col_x1']) - int(cr['col_x0']) >= 10:
+                    cx0, cx1 = max(0, min(Wp, int(cr['col_x0']))), max(0, min(Wp, int(cr['col_x1'])))
+                else:
+                    raise ValueError('no col')
+            except Exception:
+                half = Wp // 2
+                right_col = bx0 >= half - 5
+                cx0, cx1 = (half, Wp) if right_col else (0, half)
+            PAD = 24
+            ex0 = max(cx0, int(bx0) - PAD); ex1 = min(cx1, int(bx1) + PAD)
+            ey0 = max(0, int(by0) - 12); ey1 = min(Hp, int(by1) + 8)
         nums = ((lambda s: [n for n in range(int(s[0]), int(s[1]) + 1)])(str(key).split('-')[:2]) if '-' in str(key) else [int(str(key))])
         ls = page_lines.get(pg, [])
-        inside = [L for L in ls if ex0 - 2 <= (L['x0'] + L['x1']) / 2 <= ex1 + 2 and ey0 - 2 <= (L['y0'] + L['y1']) / 2 <= ey1 + 2]
-        own_starts = [L for L in inside if Q_RE.match(L['t']) and int(Q_RE.match(L['t']).group(1)) in nums]
-        own_y = min(L['y0'] for L in own_starts) if own_starts else (by0 + 6)
-        foreign_y = min([L['y0'] for L in inside if Q_RE.match(L['t']) and int(Q_RE.match(L['t']).group(1)) not in nums] + [1e9])
+        inside = [L for L in ls if ex0 - 2 <= (L['x0'] + L['x1']) / 2 <= ex1 + 2 and L['y1'] > ey0 + 2 and L['y0'] < ey1 - 2]
         draw = ImageDraw.Draw(im)
         changed = False
         for L in inside:
             m = Q_RE.match(L['t'])
             is_foreign_start = bool(m and int(m.group(1)) not in nums)
-            is_above_own = L['y0'] < own_y - 6
-            is_below_foreign = (not is_above_own) and L['y1'] > foreign_y + 4 and foreign_y < 1e9
-            is_noise = bool(SEC_RE.match(L['t'])) or bool(re.search(r'第\s*\d+\s*页|参考答案|数学试卷|注意事项', L['t']))
-            if is_foreign_start or is_above_own or is_below_foreign or is_noise:
-                pad = 5
-                ry0 = max(0, L['y0'] - pad); ry1 = L['y1'] + pad
-                # 遮罩矩形不要压到本题/别题的分界线内，避免把本题第一行或下一题题干擦掉
-                if is_above_own: ry1 = min(ry1, own_y - 2)
-                if is_below_foreign and foreign_y < 1e9: ry0 = max(ry0, foreign_y - 2)
+            is_noise = bool(SEC_RE.match(L['t'])) or bool(re.search(r'第\s*\d+\s*页|参考答案|注意事项', L['t']))
+            # 只擦掉明确识别为别题题号/大题号/页眉页脚的行；不再根据低置信度 OCR 的“上方还有字”去抹掉裁切框顶行，避免把本题题干擦缺。
+            if is_foreign_start or is_noise:
+                pad = 4
+                ry0 = max(ey0, L['y0'] - pad); ry1 = min(ey1, L['y1'] + pad)
                 if ry1 > ry0:
-                    draw.rectangle([max(0, L['x0'] - pad), ry0, L['x1'] + pad, ry1], fill=(255, 255, 255))
+                    draw.rectangle([max(ex0, L['x0'] - pad), ry0, min(ex1, L['x1'] + pad), ry1], fill=(255, 255, 255))
                     changed = True
         if changed:
             masked.append(key)
