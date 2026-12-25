@@ -641,3 +641,25 @@
 - 匿名安装计数重新启用（仅所有者需要）：每个工作区首次启动向计数器 hit 1 次，成功后写 teaching/my-workbench/.install-id；升级/重启不重复；不携带姓名/学校/学生/成绩/安装 ID 等任何载荷；测试隔离区跳过；HDS_NO_INSTALL_STATS=1 可关闭。仅所有者 /api/owner/stats 返回 installs；其他用户无 UI、接口 403；对外介绍/发布说明不提及该统计。
 - 对外介绍精简：README 顶部与主要功能精简为短介绍（不再展开内部实现）；移除公开 README 的「所有者私有运营面板」章节；package.json/marketplace-listing/awesome-entry 描述改为精简干练版本，不暴露专家/变式/运营等内部细节。发布说明不提及安装计数/所有者入口。
 - 版本 2.10.0；技能 0.33.0。
+
+
+## 五十、2026-12-24 v2.10.0 发布记录与市场介绍更新
+
+- v2.10.0 已发布 Latest：release id 496086893；附件 hds-teacher-workbench-2.10.0.tgz / hds-teacher-workbench.tgz 均 3,679,631 字节、SHA-256 c31fa93728dffc3a42b889aad071afb942cdb3e78814500fd38ff9baa93dffd9；main 提交 b26ef50c7ab5c663ac207f5be55ff78756f31d45（另含 6049004 文档/版本提交）；别名工作流 51585239356 success。
+- 旧 v2.9.1 Release 已删除，只剩 v2.10.0；公开 Release 说明只写界面/体验优化，不提及所有者入口、安装计数等内部信息。
+- marketplace-listing.json 与 awesome-entry.yml 的简介改为精简版本（不展开多学科专家/变式/运营/计数等细节）；README 顶部/主要功能精简，并移除公开的“所有者私有运营面板”章节。
+- 本机 desktop profile 安装 v2.10.0；匿名安装计数第一次在所有者工作区触发时会计 1；其它用户界面无运营按钮、/api/owner/stats 403。
+- 备注：GitHub 仓库顶层误生成 VERSION 文件、嵌套 VERSION 远端仍显示 0.32.0（包内 VERSION 为 0.33.0）；不影响安装功能，后续可清理。
+
+- 官方市场简介 PR 已提交：#26198（awesome-dsh-plugin/awesome-dsh-plugin），仅修改 description en/zh 两行；等待维护者审核。
+
+
+## 五十一、2026-12-25 v2.11.0 全学科成绩分析材料流程对齐数学
+
+- 根因：client.js start() 在已有答题卡/小题得分时对 subjectPick !== '数学' 直接 runNow，只有数学进入 advanceMat 询问原卷/答案；服务端 paperFiles 只在 isMathSubject 计算，非数学上传原卷也被忽略；answer 只传给 subject_expert 而脚本未消费。
+- 前端：所有学科统一 material wizard：答题卡（已从七天网络取到/上传的显示并确认，可重传/不带）→ 原卷 → 答案；全部可跳过，上传新答题卡替换旧卡；所有学科不再因非数学跳过。
+- 服务端：paperFiles 全学科；非数学有原卷走同一套 pdf_split/OCR 题位 → crop_questions → build_error_bank 原卷裁图错题库（11/11 crop image，无 info 混入）；无原卷（或未产出裁图卡）才回退 subject info 错题库。非数学保留 subject_variants/教师版/学生版/45 份逐人补弱练习/学科重测卷；不进数学 build_student_practice/ensureVariants/auto_crops 路径。sync/normalize 保留 answer/analysis/answerSource。
+- 答案：subject_expert.py 支持 PDF/docx/txt 答案 → answer_text.txt、学科相关性守卫、answer_key；Word 增加参考答案要点，Excel 增加“参考答案” sheet，crop 错题卡写 answer/analysis；纯图片答案不 OCR、答案相关性偏保守；数学答案对非数学全部拒绝。
+- 测试：english-flow-fixes ALL PASS；英语无原卷回退专项：26 项功能全 PASS（仅单科 LLM 调用次数断言按全量 5 次而失败，单科 4 次）；english-paper-crop 最后完整跑 38 PASS/1 FAIL（唯一 FAIL 为同步 answer 字段），已修 normalize 映射并单测通过；数学回归未重跑（分支仅门控，math 原逻辑保留）；六门全量未重跑。
+- 已知限制：真实英语原卷未验证（合成 3 页 81 题文本层卷实测 11/11 crop）；扫描版英语依赖 pdf_ocr_split 仅识别 1–30 题，建议优先上传文字版 PDF；复杂排版文本层坐标可能需调优。
+- 版本 2.11.0；技能 0.34.0。

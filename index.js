@@ -1046,6 +1046,7 @@ function syncAnalysisDeliverables(rootDir, rec, cls) {
             no: noS, type: String(c0.type || ''), topic: String(c0.topic || ''),
             score: full, rate, avg: Math.round(full * rate * 10) / 10, zeroCount: zc,
             file: it0.f, image: img || '', dir: dir, ocr: cardText || ocr, textKind: cardText ? String(c0.text_kind || 'info') : 'ocr', subject: subjNow, scope: 'class',
+            answer: String(c0.answer || ''), analysis: String(c0.analysis || ''), answerSource: (c0.answer ? String(c0.answer_source || (String(c0.text_kind || '') === 'info' ? '上传答案' : '原卷答案')) : ''),
             createdAt: tNow,
           });
         }
@@ -1909,6 +1910,9 @@ function normalize(raw) {
       ocr: String(b.ocr || ''),
       textKind: String(b.textKind || 'ocr'),
       subject: String(b.subject || ''),
+      answer: String(b.answer || ''),
+      analysis: String(b.analysis || ''),
+      answerSource: String(b.answerSource || ''),
       createdAt: b.createdAt || nowIso(),
     }));
   }
@@ -7501,50 +7505,6 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         mark('diagnose', '逐人逐题诊断', hasDiag ? 'done' : 'fail', hasDiag ? '诊断完成' : r.out.slice(0, 120));
         if (!hasDiag) { a = saveRec(data, cls, examName, dir, dirName, allP, steps, 'failed'); json(res, 200, { ok: false, analysis: a, steps, reason: '诊断失败' }); return; }
 
-        /* 所有学科都生成专家分析：数学按选择/填空/解答给专家建议；语文/英语/物理/化学/道法/历史按学科板块。 */
-        if (hasDiag) {
-          const exKey = analysisSubject === '英语' ? 'english' : (isMathSubject ? 'math_expert' : 'subject_expert');
-          const exLabel = analysisSubject + '学科专家分析（题型板块 × 高频考点）';
-          mark(exKey, exLabel, 'doing', '');
-          try {
-            const attach0 = (Array.isArray(b.files) ? b.files : []).filter((f) => f && (f.kind === 'paper' || f.kind === 'answer')).map((f) => String(f.path || '')).filter(Boolean);
-            const exArgs = [join(sk, 'subject_expert.py'), '--subject', analysisSubject, '--diag', join(dir, 'diagnosis.json'), '--scores', join(dir, 'scores.json'), '--out', join(dir, 'subject_expert.json')];
-            if (!isMathSubject) for (const p0 of attach0) exArgs.push(/paper/i.test(basename(p0)) ? '--paper' : '--answer', p0);
-            let exr = exec(exArgs);
-            /* 非数学：用学科板块（如语文阅读/作文、物理实验/计算、化学用语/实验等）重跑一次诊断，让学生薄弱知识点与失分题不再是“第N题”；数学保留原知识点。 */
-            if (!isMathSubject) try {
-              const et = join(dir, 'subject_topics.json');
-              if (existsSync(et)) {
-                const d2 = dArgs.slice(); const ip = d2.indexOf('--paper'); if (ip >= 0) d2.splice(ip, 2); d2.push('--paper', et);
-                const dr2 = exec(d2);
-                if (dr2.ok && existsSync(join(dir, 'diagnosis.json'))) exr = exec(exArgs);
-              }
-            } catch { /* 保留第一轮专家分析 */ }
-            const exOk = exr.ok && existsSync(join(dir, 'subject_expert.json'));
-            if (exOk) {
-              try { if (analysisSubject === '英语') { copyFileSync(join(dir, 'subject_expert.json'), join(dir, 'english_expert.json')); copyFileSync(join(dir, 'subject_topics.json'), join(dir, 'english_topics.json')); } } catch { /* 忽略 */ }
-            }
-            mark(exKey, exLabel, exOk ? 'done' : 'fail', exOk ? ('已生成：' + analysisSubject + '板块得分、高频考点、四周提分行动、分层建议（薄弱点已按学科板块标注）') : String(exr.out || '').slice(0, 120));
-          } catch (eEx) { mark(exKey, exLabel, 'fail', String((eEx && eEx.message) || eEx).slice(0, 120)); }
-        }
-        /* 非数学：先建学科错题库（题号/板块/得分率/失分学生，不伪造原卷），再后台生成同类型变式。 */
-        let subjectBankN = 0;
-        if (!isMathSubject) {
-          try {
-            const sb = exec([join(sk, 'build_subject_bank.py'), '--diag', join(dir, 'diagnosis.json'), '--scores', join(dir, 'scores.json'), '--expert', join(dir, 'subject_expert.json'), '--out', join(dir, '错题库'), '--exam', examName || '本次考试', '--subject', analysisSubject, '--max-rate', '0.70']);
-            try { subjectBankN = Number((JSON.parse(readFileSync(join(dir, '错题库', 'index.json'), 'utf8')) || {}).count) || 0; } catch { subjectBankN = 0; }
-          } catch { subjectBankN = 0; }
-        }
-        /* 非数学：专家分析完成后立刻在后台调用当前模型生成同类型变式题组（与报告生成并行；不新开会话）。 */
-        let subjectVarLaunch = null;
-        let subjectVariantDoc = '';
-        let subjectPracticeOk = false;
-        if (!isMathSubject) {
-          try { subjectVarLaunch = await launchSubjectVariants(ctx, dir, examName, className, mark); if (subjectVarLaunch && subjectVarLaunch.skipped) mark('variants', '生成同类型变式', 'skip', subjectVarLaunch.reason || ''); } catch (eV) { subjectVarLaunch = { ok: false, skipped: true, reason: String((eV && eV.message) || eV).slice(0, 120) }; mark('variants', '生成同类型变式', 'skip', subjectVarLaunch.reason); }
-        }
-        /* 数学：错题库 + 每人练习；其他学科：同类型变式题组 + 分层练习（后面生成）。 */
-        if (isMathSubject) mark('practice', '建错题库 + 每人练习', 'doing', '');
-        else mark('practice', '同类型变式题 + 分层练习', 'wait', '准备生成学科同类型变式题组…');
         const allF = (Array.isArray(b.files) ? b.files : []);
         /* 兜底：今天上传过的原卷/答题卡/答案若没随请求带上，也从 uploads 目录捡回来 */
         try {
@@ -7565,17 +7525,52 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           }
           for (const x of allF) if (x && x.path && allP.indexOf(String(x.path)) < 0 && x.kind === 'report') allP.push(String(x.path));
         } catch { /* 忽略 */ }
-        /* 原卷/答案 PDF 只用于数学的错题库/裁题/变式；其他学科（如英语）绝不能因此进入数学裁题流水线。 */
-        let paperFiles = [];
-        const attachFiles = allF.filter((f) => f && (f.kind === 'paper' || f.kind === 'answer')).map((f) => String(f.path || '')).filter(Boolean);
-        if (isMathSubject) {
-          paperFiles = allF.filter((f) => f && f.kind === 'paper').map((f) => String(f.path || '')).filter(Boolean);
-          /* 新用户第一次成绩分析：先自动准备 OCR 依赖（装到 <工作区>/pylibs），否则裁题、自动考点、解析图片全都会静默失败。 */
-          if (paperFiles.length) { try { ensureRapidOcrLibs(root(), dir); } catch { /* 下面会如实报缺少裁图 */ } }
-          if (!paperFiles.length) {
-            for (const x of allP) if (/\.(pdf|docx)$/i.test(x) && paperFiles.indexOf(x) < 0) paperFiles.push(x);
-          }
+        /* 所有学科都生成专家分析：数学按选择/填空/解答给专家建议；语文/英语/物理/化学/道法/历史按学科板块。 */
+        if (hasDiag) {
+          const exKey = analysisSubject === '英语' ? 'english' : (isMathSubject ? 'math_expert' : 'subject_expert');
+          const exLabel = analysisSubject + '学科专家分析（题型板块 × 高频考点）';
+          mark(exKey, exLabel, 'doing', '');
+          try {
+            const attach0 = (Array.isArray(allF) ? allF : []).filter((f) => f && (f.kind === 'paper' || f.kind === 'answer')).map((f) => String(f.path || '')).filter(Boolean);
+            const exArgs = [join(sk, 'subject_expert.py'), '--subject', analysisSubject, '--diag', join(dir, 'diagnosis.json'), '--scores', join(dir, 'scores.json'), '--out', join(dir, 'subject_expert.json')];
+            if (!isMathSubject) for (const p0 of attach0) exArgs.push(/paper/i.test(basename(p0)) ? '--paper' : '--answer', p0);
+            let exr = exec(exArgs);
+            /* 非数学：用学科板块（如语文阅读/作文、物理实验/计算、化学用语/实验等）重跑一次诊断，让学生薄弱知识点与失分题不再是“第N题”；数学保留原知识点。 */
+            if (!isMathSubject) try {
+              const et = join(dir, 'subject_topics.json');
+              if (existsSync(et)) {
+                const d2 = dArgs.slice(); const ip = d2.indexOf('--paper'); if (ip >= 0) d2.splice(ip, 2); d2.push('--paper', et);
+                const dr2 = exec(d2);
+                if (dr2.ok && existsSync(join(dir, 'diagnosis.json'))) exr = exec(exArgs);
+              }
+            } catch { /* 保留第一轮专家分析 */ }
+            const exOk = exr.ok && existsSync(join(dir, 'subject_expert.json'));
+            if (exOk) {
+              try { if (analysisSubject === '英语') { copyFileSync(join(dir, 'subject_expert.json'), join(dir, 'english_expert.json')); copyFileSync(join(dir, 'subject_topics.json'), join(dir, 'english_topics.json')); } } catch { /* 忽略 */ }
+            }
+            mark(exKey, exLabel, exOk ? 'done' : 'fail', exOk ? ('已生成：' + analysisSubject + '板块得分、高频考点、四周提分行动、分层建议（薄弱点已按学科板块标注）') : String(exr.out || '').slice(0, 120));
+          } catch (eEx) { mark(exKey, exLabel, 'fail', String((eEx && eEx.message) || eEx).slice(0, 120)); }
         }
+        /* 非数学学科错题库：有原卷时先走原卷裁图；只有没有原卷（或裁图未产出题卡）时，才在下面回退到不伪造裁图的学科信息卡。 */
+        let subjectBankN = 0;
+        /* 非数学：专家分析完成后立刻在后台调用当前模型生成同类型变式题组（与报告生成并行；不新开会话）。 */
+        let subjectVarLaunch = null;
+        let subjectVariantDoc = '';
+        let subjectPracticeOk = false;
+        if (!isMathSubject) {
+          try { subjectVarLaunch = await launchSubjectVariants(ctx, dir, examName, className, mark); if (subjectVarLaunch && subjectVarLaunch.skipped) mark('variants', '生成同类型变式', 'skip', subjectVarLaunch.reason || ''); } catch (eV) { subjectVarLaunch = { ok: false, skipped: true, reason: String((eV && eV.message) || eV).slice(0, 120) }; mark('variants', '生成同类型变式', 'skip', subjectVarLaunch.reason); }
+        }
+        /* 数学：错题库 + 每人练习；其他学科：同类型变式题组 + 分层练习（后面生成）。 */
+        if (isMathSubject) mark('practice', '建错题库 + 每人练习', 'doing', '');
+        else mark('practice', '同类型变式题 + 分层练习', 'wait', '准备生成学科同类型变式题组…');
+        /* 所有学科上传的原卷都走同一套原卷裁图/错题库；数学保留旧兜底（无 paper 时把 pdf/docx 当原卷）。 */
+        let paperFiles = allF.filter((f) => f && f.kind === 'paper').map((f) => String(f.path || '')).filter(Boolean);
+        const attachFiles = allF.filter((f) => f && (f.kind === 'paper' || f.kind === 'answer')).map((f) => String(f.path || '')).filter(Boolean);
+        if (isMathSubject && !paperFiles.length) {
+          for (const x of allP) if (/\.(pdf|docx)$/i.test(x) && paperFiles.indexOf(x) < 0) paperFiles.push(x);
+        }
+        /* 新用户第一次成绩分析：先自动准备 OCR 依赖（装到 <工作区>/pylibs），否则裁题、自动考点、解析图片全都会静默失败。 */
+        if (paperFiles.length) { try { ensureRapidOcrLibs(root(), dir); } catch { /* 下面会如实报缺少裁图 */ } }
         const bankDir = join(dir, '错题库');
         const practiceDir = join(dir, 'practice');
         let banksN = 0;
@@ -7622,7 +7617,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           try {
             const cdir1 = join(root(), 'teaching', 'my-workbench', 'crops-lib');
             const ck1 = join(cdir1, String(examName || '').replace(/[\\/:*?"<>|]/g, '_') + '.json');
-            if (!existsSync(ck1) && existsSync(join(dir, 'crops.json'))) {
+            if (isMathSubject && !existsSync(ck1) && existsSync(join(dir, 'crops.json'))) {
               const mergeList = (function () {
                 const fromScores = (function () { try { return (JSON.parse(readFileSync(join(dir, 'scores.json'), 'utf8')).items || []).map((x) => String(x.no)).filter((x) => x.indexOf('-') > 0); } catch { return []; } })();
                 const fromCrops = Object.keys(JSON.parse(readFileSync(join(dir, 'crops.json'), 'utf8'))).filter((k) => k.indexOf('-') > 0);
@@ -7660,7 +7655,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           }
           /* 没有考点表时：按裁图 OCR 自动标考点，并重跑诊断，使报告/Excel/练习都带上考点 */
           try {
-            const tpKey = String(examName || '').replace(/[\\/:*?"<>|]/g, '_');
+            const tpKey = isMathSubject ? String(examName || '').replace(/[\\/:*?"<>|]/g, '_') : '';
             const tpFile = join(root(), 'teaching', 'my-workbench', 'topics', tpKey + '.json');
             if (tpKey && !existsSync(tpFile) && existsSync(join(dir, 'crops'))) {
               const tp = runPy([join(WB_PLUGIN_DIR, 'auto_topics.py'), join(dir, 'crops'), join(dir, 'scores.json'), join(dir, 'topics.json')], dir);
@@ -7676,16 +7671,24 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
             }
           } catch { /* 忽略 */ }
           /* 变式：尽早开 AI 会话（与错题库/报告并行跑），后面只需等它写完 */
-          try { await launchVariants(ctx, dir, examName, className, mark); } catch { /* 忽略 */ }
+          if (isMathSubject) { try { await launchVariants(ctx, dir, examName, className, mark); } catch { /* 忽略 */ } }
           if (existsSync(paperJson)) {
-            const bArgs = [join(sk, 'build_error_bank.py'), '--diag', join(dir, 'diagnosis.json'), '--paper', paperJson, '--exam', examName || '本次考试', '--out', bankDir, '--max-rate', '0.7'];
+            const bArgs = [join(sk, 'build_error_bank.py'), '--diag', join(dir, 'diagnosis.json'), '--paper', paperJson, '--exam', examName || '本次考试', '--out', bankDir, '--max-rate', '0.7', '--subject', analysisSubject];
             if (existsSync(join(dir, 'pages'))) bArgs.push('--pages-dir', join(dir, 'pages'));
             if (cropsPath) bArgs.push('--crops', cropsPath);
+            /* 原卷错题库消费上传答案：只写当前学科已通过相关性校验的答案键（数学不传）。 */
+            try {
+              const exj0 = JSON.parse(readFileSync(join(dir, 'subject_expert.json'), 'utf8'));
+              const am0 = {};
+              if (!isMathSubject && exj0 && exj0.answer_used) for (const x0 of (exj0.answer_key || [])) if (x0 && x0.no) am0[String(x0.no)] = String(x0.answer || '');
+              if (Object.keys(am0).length) { writeFileSync(join(dir, 'answer-key.json'), JSON.stringify(am0, null, 1), 'utf8'); bArgs.push('--answers', join(dir, 'answer-key.json')); }
+            } catch { /* 无答案键时保持空答案 */ }
             const br = await Promise.resolve(exec(bArgs));
             bankOut += String(br && br.out || '').slice(0, 240);
           }
         }
         const bankSpecs = [];
+        let bankViaCrop = false;
         const walkB = (d0, depth) => {
           if (depth > 4 || !existsSync(d0)) return;
           for (const n of readdirSync(d0)) {
@@ -7697,9 +7700,22 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         };
         walkB(bankDir, 0);
         banksN = bankSpecs.length;
+        bankViaCrop = banksN > 0;
+        /* 非数学无原卷（或原卷裁图未产出题卡）时，才回退到不伪造裁图的学科信息错题库；有裁图卡时不混入 info 卡。 */
+        if (!banksN && !isMathSubject) {
+          try {
+            exec([join(sk, 'build_subject_bank.py'), '--diag', join(dir, 'diagnosis.json'), '--scores', join(dir, 'scores.json'), '--expert', join(dir, 'subject_expert.json'), '--out', bankDir, '--exam', examName || '本次考试', '--subject', analysisSubject, '--max-rate', '0.70']);
+            bankSpecs.length = 0; walkB(bankDir, 0); banksN = bankSpecs.length;
+            try { subjectBankN = Number((JSON.parse(readFileSync(join(bankDir, 'index.json'), 'utf8')) || {}).count) || banksN; } catch { subjectBankN = banksN; }
+          } catch { subjectBankN = 0; banksN = 0; }
+        }
+        if (!isMathSubject) {
+          if (banksN) mark('bank', '学科错题库', 'done', (bankViaCrop ? '原卷裁图错题库：' : '学科信息错题库（未产出裁图，回退）：') + banksN + ' 题');
+          else mark('bank', '学科错题库', 'skip', '本次没有可入错题库的题目（或未生成）');
+        }
         let practiceOk = false;
         let practiceNote = '';
-        if (banksN) {
+        if (banksN && isMathSubject) {
           exec([join(sk, 'bank_index.py'), '--root', bankDir]);
           /* 把错题库题卡转成 build_student_practice 需要的「题库 spec」：按知识点分组 + sections(A/B/C) */
           const specFiles = [];
@@ -7779,7 +7795,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         } else {
           practiceNote = '原卷已收到（' + basename(paperFiles[0]) + '），但错题库未产出题卡：' + (bankOut.replace(/\s+/g, ' ').slice(0, 120) || '无输出');
         }
-        mark('practice', '建错题库 + 每人练习', !paperFiles.length ? 'skip' : (practiceOk ? 'done' : 'fail'), practiceNote);
+        if (isMathSubject) mark('practice', '建错题库 + 每人练习', !paperFiles.length ? 'skip' : (practiceOk ? 'done' : 'fail'), practiceNote);
 
         mark('report', '生成 Word / Excel', 'doing', '');
         const docxName = reportStem + '报告.docx';
@@ -7984,7 +8000,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         /* 旧的「错题重做」逐人卷已由后面的 A3 补弱练习替代，不再重复生成（省时） */
         /* 按《补弱练习生成提示词》生成 A3 双栏两页个人补弱练习 */
         let weakOk = false;
-        if (paperFiles.length) try {
+        if (paperFiles.length && isMathSubject) try {
           const weakDir = join(dir, 'practice', '个人练习');
           /* 答案 PDF → 页图，附在每份练习结尾 */
           try {
@@ -8051,7 +8067,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
                 const variantsReady = existsSync(join(dir, 'variants.json'));
         /* 练习生成成功后，重建一次报告/Excel，让「练习清单」与链接生效 */
         if (weakOk) { try { r = exec(rArgs); okRep = r.ok && existsSync(docx) && existsSync(xlsx); } catch { /* 忽略 */ } }
-        const practiceOptional = !paperFiles.length;   /* 新用户没传原卷 / 非数学学科：跳过数学练习不影响已生成的成绩报告 */
+        const practiceOptional = !paperFiles.length || !isMathSubject;   /* 数学：没传原卷可跳过数学练习；非数学：数学错题库/同构变式/补弱练习不适用，走学科变式练习 */
         const allOk = okRep && (weakOk || practiceOptional);   /* 有原卷仍要求补弱练习成功；缺变式时如实报错，不再假装完成 */
         const runMeta = { subject: analysisSubject, examName, docx: docxName, xlsx: xlsxName, variantDoc: subjectVariantDoc, at: nowIso() };
         try { writeFileSync(join(dir, 'analysis-meta.json'), JSON.stringify(runMeta, null, 2), 'utf8'); } catch { /* 忽略 */ }

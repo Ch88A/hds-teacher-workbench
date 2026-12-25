@@ -4413,7 +4413,7 @@ window.__ModuleLoader__.load({
       const [sheetAsk, setSheetAsk] = useState(false);
       const [sheetFetched, setSheetFetched] = useState(false);
       const [sheetMsg, setSheetMsg] = useState('');
-      const [matStep, setMatStep] = useState(0);      /* 0 无 / 1 原卷 / 2 答题卡 / 3 答案 */
+      const [matStep, setMatStep] = useState(0);      /* 0 无 / 1 答题卡 / 2 原卷 / 3 答案 */
       const [matStage, setMatStage] = useState('ask'); /* ask | upload */
       const [matList, setMatList] = useState([]);
       const [extras, setExtras] = useState([]);
@@ -4763,8 +4763,9 @@ window.__ModuleLoader__.load({
           } catch (e) { actions.toast('上传失败：' + String((e && e.message) || e), true); }
         }
         if (got.length) {
-          setFiles((prev) => prev.concat(got));
-          setExtras((prev) => prev.concat(got));
+          if ((kind || 'paper') === 'sheet') { setFiles((prev) => prev.filter((x) => x.kind !== 'sheet').concat(got)); setSheetFetched(false); }
+          else setFiles((prev) => prev.concat(got));
+          if ((kind || 'paper') !== 'sheet') setExtras((prev) => prev.concat(got));
           setMatList((prev) => prev.concat(got.map((x) => x.name)));
           actions.toast('已加入 ' + got.length + ' 个附件', false, 1000);
         }
@@ -4773,19 +4774,18 @@ window.__ModuleLoader__.load({
       function start() {
         if (!cls || busy) return;
         if (!hasReport) { actions.toast('先把成绩包拖进来上传', true); return; }
-        /* 开始 → 先问三个材料，走完后自动开跑，不需要再点一次 */
-        const hasSheet = sheetFetched || files.some((x) => /小题得分/.test(String(x.name || '')));
+        /* 开始 → 依次确认三个材料：答题卡 / 原卷 / 答案；所有学科统一走同一路径，不再只对数学询问。 */
+        const hasSheet = sheetFetched || files.some((x) => x.kind === 'sheet' || /小题得分/.test(String(x.name || '')));
         if (!hasSheet) { setSheetAsk(true); setSheetMsg(''); return; }
-        /* 数学需要原卷裁题，缺料时再问；英语等其他学科原卷/答案是可选的，已上传的会自动带上，不重复弹框。 */
-        if (subjectPick !== '数学') { setMatStep(0); setMatStage('ask'); runNow(); return; }
         advanceMat(0);
       }
 
       function advanceMat(doneStep) {
         const hasPaper = files.some((x) => x.kind === 'paper');
         const hasAns = files.some((x) => x.kind === 'answer');
-        if (!hasPaper && doneStep < 1) { setMatStep(1); setMatStage('ask'); return; }
-        if (!hasAns && doneStep < 2) { setMatStep(2); setMatStage('ask'); return; }
+        if (doneStep < 1) { setMatStep(1); setMatStage('ask'); return; }
+        if (doneStep < 2 && !hasPaper) { setMatStep(2); setMatStage('ask'); return; }
+        if (doneStep < 3 && !hasAns) { setMatStep(3); setMatStage('ask'); return; }
         setMatStep(0); setMatStage('ask');
         runNow();
       }
@@ -4952,7 +4952,7 @@ window.__ModuleLoader__.load({
           },
             h('input', { type: 'file', multiple: true, style: { display: 'none' }, onChange: (e) => { upload(e.target.files); e.target.value = ''; } }),
             h('div', { style: { fontSize: '14px', fontWeight: 600 } }, '把七天网络的「原始分报告」压缩包拖进来，或点这块区域选择'),
-            h('div', { style: { fontSize: '12px', color: '#8f959e', marginTop: '4px' } }, '按所选学科（' + subjectPick + '）读报表 → 逐人逐题诊断 → Word + Excel；' + (subjectPick === '数学' ? '数学另含错题库、同构变式与补弱练习。' : '所有学科均含学科专家分析、同类型变式题组（教师版/学生版/每人补弱练习）、学科错题库与同类型变式重测卷。')),
+            h('div', { style: { fontSize: '12px', color: '#8f959e', marginTop: '4px' } }, '按所选学科（' + subjectPick + '）读报表 → 逐人逐题诊断 → Word + Excel；' + '所有学科均含学科专家分析、错题库、同类型变式题组与逐人补弱练习；上传原卷后按原卷裁图建错题库。'),
           ),
           msg ? h('div', { style: { marginTop: '8px', fontSize: '12.5px', color: (result && result.ok === false) ? (result.reportOk ? '#b45309' : '#b4232c') : '#12808A' } }, msg) : null,
           qtMsg ? h('div', { style: { marginTop: '6px', fontSize: '12px', color: '#4a5058' } }, qtMsg) : null,
@@ -4997,28 +4997,36 @@ window.__ModuleLoader__.load({
         ) : null,
         matStep ? h('div', { className: 'wb-panel', style: { marginTop: '10px' } },
           h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '6px' } },
-            (matStep === 1 ? '有没有原卷（试卷）？' : '有没有试卷答案？')),
+            (matStep === 1 ? '有没有答题卡？' : matStep === 2 ? '有没有原卷（试卷）？' : '有没有试卷答案？')),
           matStage === 'ask' ? h('div', null,
             h('div', { style: { fontSize: '12px', color: '#6b7280', marginBottom: '8px' } },
-              matStep === 1 ? '原卷用于切出错题图、建班级错题库；没有就跳过。' : '答案用于错题库的解析；没有就跳过。'),
-            h('div', { className: 'wb-actions' },
-              h('button', { type: 'button', className: 'wb-btn primary', onClick: () => setMatStage('upload') }, '有，去上传'),
-              h('button', { type: 'button', className: 'wb-btn ghost', onClick: () => { setMatList([]); setMatStage('ask'); advanceMat(matStep); } }, '没有'),
+              matStep === 1 ? '答题卡用于在报告/Excel里插入每人已批改答题卡缩略图；已从七天网络取到的可直接使用，也可以重新上传。' : (matStep === 2 ? '原卷用于切出错题图、建班级错题库；所有学科通用，没有就跳过（改用学科同类型变式）。' : '答案用于错题库解析、专家分析与变式命题；没有就跳过，不影响成绩报告。')),
+            h('div', { className: 'wb-actions', style: { flexWrap: 'wrap' } },
+              matStep === 1 ? [
+                files.some((x) => x.kind === 'sheet') ? h('button', { key: 'use-sheet', type: 'button', className: 'wb-btn primary', onClick: () => { setMatList([]); setMatStage('ask'); advanceMat(1); } }, '使用已获取的答题卡，下一步') : null,
+                h('button', { key: 'up-sheet', type: 'button', className: 'wb-btn', onClick: () => { setMatList([]); setMatStage('upload'); } }, files.some((x) => x.kind === 'sheet') ? '重新上传答题卡' : '上传答题卡'),
+                (!files.some((x) => x.kind === 'sheet') && selExam && qtClsId) ? h('button', { key: 'qt-sheet', type: 'button', className: 'wb-btn', onClick: async () => { await downloadSheets(selExam, qtClsId); advanceMat(1); } }, '从七天网络获取答题卡') : null,
+                (!files.some((x) => x.kind === 'sheet') && !(selExam && qtClsId)) ? h('span', { key: 'qt-hint', style: { fontSize: '11.5px', color: '#8f959e' } }, '未选考试/班级：直接上传答题卡，或跳过') : null,
+                h('button', { key: 'skip-sheet', type: 'button', className: 'wb-btn ghost', onClick: () => { setFiles((prev) => prev.filter((x) => x.kind !== 'sheet')); setSheetFetched(false); setMatStage('ask'); advanceMat(1); } }, '跳过，不带答题卡'),
+              ] : [
+                h('button', { key: 'has', type: 'button', className: 'wb-btn primary', onClick: () => setMatStage('upload') }, '有，去上传'),
+                h('button', { key: 'no', type: 'button', className: 'wb-btn ghost', onClick: () => { setMatList([]); setMatStage('ask'); advanceMat(matStep); } }, '没有，跳过'),
+              ],
             )) : h('div', null,
               h('label', {
                 style: { display: 'block', border: '1.5px dashed rgba(18,128,138,.45)', borderRadius: '10px', padding: '14px', textAlign: 'center', color: '#12808A', cursor: 'pointer', background: 'rgba(18,128,138,.04)' },
                 onDragOver: (e) => { e.preventDefault(); },
-                onDrop: (e) => { e.preventDefault(); extraUpload(e.dataTransfer && e.dataTransfer.files, matStep === 1 ? 'paper' : 'answer'); },
-                onPaste: (e) => { const it = Array.from((e.clipboardData && e.clipboardData.files) || []); if (it.length) { e.preventDefault(); extraUpload(it, matStep === 1 ? 'paper' : 'answer'); } },
+                onDrop: (e) => { e.preventDefault(); extraUpload(e.dataTransfer && e.dataTransfer.files, matStep === 1 ? 'sheet' : matStep === 2 ? 'paper' : 'answer'); },
+                onPaste: (e) => { const it = Array.from((e.clipboardData && e.clipboardData.files) || []); if (it.length) { e.preventDefault(); extraUpload(it, matStep === 1 ? 'sheet' : matStep === 2 ? 'paper' : 'answer'); } },
               },
-                h('input', { type: 'file', multiple: true, style: { display: 'none' }, onChange: (e) => { extraUpload(e.target.files, matStep === 1 ? 'paper' : 'answer'); e.target.value = ''; } }),
-                h('div', { style: { fontSize: '12.5px' } }, '点这块区域选择文件 / 拖进来 / Ctrl+V 粘贴'),
+                h('input', { type: 'file', multiple: true, style: { display: 'none' }, onChange: (e) => { extraUpload(e.target.files, matStep === 1 ? 'sheet' : matStep === 2 ? 'paper' : 'answer'); e.target.value = ''; } }),
+                h('div', { style: { fontSize: '12.5px' } }, matStep === 1 ? '点这块区域选择 / 拖进来 / Ctrl+V 粘贴答题卡（图片、PDF 或压缩包）' : '点这块区域选择文件 / 拖进来 / Ctrl+V 粘贴'),
                 matList.length ? h('div', { style: { fontSize: '12px', color: '#4a5058', marginTop: '4px' } }, '已加入：' + matList.join('、')) : null,
               ),
               h('div', { className: 'wb-actions', style: { marginTop: '10px' } },
                 h('button', { type: 'button', className: 'wb-btn primary', onClick: () => { setMatList([]); setMatStage('ask'); advanceMat(matStep); } }, '上传完了，下一步'),
-                h('button', { type: 'button', className: 'wb-btn ghost', onClick: () => { setMatStage('ask'); } }, '← 上一步'),
-              )),
+                matStep > 1 ? h('button', { type: 'button', className: 'wb-btn ghost', onClick: () => { setMatStage('ask'); setMatStep(matStep - 1); } }, '← 上一步') : null),
+            )
         ) : null,
       );
     }
