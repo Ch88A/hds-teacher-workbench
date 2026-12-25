@@ -226,8 +226,8 @@ const inject = ['tools', 'systemPrompt'];
 const PALETTE = ['#4C7DF0', '#12A594', '#E0733B', '#8B5CF6', '#D64557', '#2E9E5B', '#B58900', '#0E8FB8'];
 /** 后台版本号：前台据此判断是否需要重启 DSH */
 const HOST_VERSION = '1.9.23';
-const BUILD_TAG = 'student-fields-1';
-const STUDENT_API_VERSION = 4;
+const BUILD_TAG = 'student-fields-2';
+const STUDENT_API_VERSION = 5;
 const UPDATE_REPO = 'Ch88A/hds-teacher-workbench';
 const UPDATE_TTL_MS = 6 * 60 * 60 * 1000;
 let PLUGIN_VERSION = '2.0.6';
@@ -1417,23 +1417,23 @@ function normalizeAvatar(v, subject) {
 }
 
 /* ---------------- 学生个人信息：字段白名单、校验与生命周期 ---------------- */
-const STUDENT_PROFILE_CORE_FIELDS = ['gender', 'idCard', 'leftBehind', 'rollStatus', 'rollNo', 'boarding', 'smallTable', 'address', 'familySituation', 'father', 'fatherPhone', 'fatherIdCard', 'mother', 'motherPhone', 'motherIdCard', 'guardian', 'guardianPhone', 'cardHolder', 'bankCard'];
+const STUDENT_PROFILE_CORE_FIELDS = ['gender', 'idCard', 'leftBehind', 'rollStatus', 'rollNo', 'boarding', 'smallTable', 'address', 'familySituation', 'father', 'fatherPhone', 'fatherIdCard', 'mother', 'motherPhone', 'motherIdCard', 'guardian', 'guardianPhone', 'cardHolder', 'bankCard', 'relation', 'migrant', 'economic', 'parentContact'];
 const STUDENT_SMALLTABLE_FIELDS = ['smallTableName', 'smallTableAddress', 'smallTableFloor'];
-const STUDENT_PROFILE_EXTRA_FIELDS = ['birthDate', 'note'];
+const STUDENT_PROFILE_EXTRA_FIELDS = ['birthDate', 'note', 'age'];
 const STUDENT_PROFILE_FIELDS = STUDENT_PROFILE_CORE_FIELDS.concat(STUDENT_SMALLTABLE_FIELDS, STUDENT_PROFILE_EXTRA_FIELDS);
-const STUDENT_PHONE_FIELDS = ['guardianPhone', 'fatherPhone', 'motherPhone'];
+const STUDENT_PHONE_FIELDS = ['guardianPhone', 'fatherPhone', 'motherPhone', 'parentContact'];
 const STUDENT_PROFILE_LIMITS = {
   rollStatus: 40, rollNo: 40, idCard: 18, gender: 8, leftBehind: 8, boarding: 8, smallTable: 8, smallTableName: 60,
   smallTableAddress: 200, smallTableFloor: 40, address: 200, guardian: 40, guardianPhone: 40,
   father: 40, fatherPhone: 40, fatherIdCard: 18, mother: 40, motherPhone: 40, motherIdCard: 18, familySituation: 500, cardHolder: 50,
-  bankCard: 40, birthDate: 10, note: 500,
+  bankCard: 40, birthDate: 10, note: 500, relation: 40, migrant: 8, economic: 200, parentContact: 40, age: 3,
 };
 const STUDENT_PROFILE_LABELS = {
-  rollStatus: '学籍', rollNo: '学籍号', idCard: '身份证号', gender: '性别', leftBehind: '是否留守儿童', boarding: '是否住宿', smallTable: '是否住小饭桌',
+  rollStatus: '学籍', rollNo: '学籍号', idCard: '身份证号码', gender: '性别', leftBehind: '留守儿童', boarding: '是否住宿', smallTable: '小饭桌',
   smallTableName: '小饭桌名称', smallTableAddress: '小饭桌地址', smallTableFloor: '住宿楼层', address: '家庭地址',
-  guardian: '监护人', guardianPhone: '监护人手机号', father: '父亲', fatherPhone: '父亲电话', fatherIdCard: '父亲身份证号', mother: '母亲',
-  motherPhone: '母亲电话', motherIdCard: '母亲身份证号', familySituation: '家庭情况', cardHolder: '持卡人', bankCard: '银行卡账号',
-  birthDate: '出生日期', note: '备注',
+  guardian: '监护人', guardianPhone: '联系方式', father: '父亲姓名', fatherPhone: '父亲电话', fatherIdCard: '父亲身份证号码', mother: '母亲姓名',
+  motherPhone: '母亲电话', motherIdCard: '母亲身份证号码', familySituation: '家庭情况', cardHolder: '账户名', bankCard: '账号',
+  birthDate: '出生日期', note: '备注', relation: '与学生关系', migrant: '随迁子女', economic: '经济困难', parentContact: '家长联系电话', age: '年龄',
 };
 function cleanStudentText(v, max, multiline) {
   let s = (typeof v === 'string' || typeof v === 'number') ? String(v) : '';
@@ -1450,6 +1450,15 @@ function validStudentBirthDate(s) {
   if (y < 1990 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return false;
   const dt = new Date(Date.UTC(y, mo - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+function studentAgeFromBirth(bd) {
+  try {
+    if (!validStudentBirthDate(bd)) return '';
+    const [y, mo, d] = String(bd).split('-').map(Number);
+    const now = new Date(); const ny = now.getFullYear(), nmo = now.getMonth() + 1, nd = now.getDate();
+    let age = ny - y - ((nmo < mo || (nmo === mo && nd < d)) ? 1 : 0);
+    return age >= 0 && age <= 60 ? age : '';
+  } catch { return ''; }
 }
 function validStudentIdCard(s) {
   const v = String(s || '').toUpperCase();
@@ -1478,6 +1487,10 @@ function cleanStoredStudentFields(p) {
     gender,
     leftBehind: yesNo(src.leftBehind),
     boarding: yesNo(src.boarding),
+    migrant: yesNo(src.migrant),
+    relation: cleanStudentText(src.relation, STUDENT_PROFILE_LIMITS.relation, false),
+    economic: cleanStudentText(src.economic, STUDENT_PROFILE_LIMITS.economic, false),
+    parentContact: cleanStudentText(src.parentContact, STUDENT_PROFILE_LIMITS.parentContact, false),
     smallTable,
     smallTableName: smallTable === '是' ? cleanStudentText(src.smallTableName, STUDENT_PROFILE_LIMITS.smallTableName, false) : '',
     smallTableAddress: smallTable === '是' ? cleanStudentText(src.smallTableAddress, STUDENT_PROFILE_LIMITS.smallTableAddress, false) : '',
@@ -1495,6 +1508,7 @@ function cleanStoredStudentFields(p) {
     cardHolder: cleanStudentText(src.cardHolder, STUDENT_PROFILE_LIMITS.cardHolder, false),
     bankCard: normalizeStudentBankCard(src.bankCard != null ? src.bankCard : src.bankCardNo),
     birthDate: validStudentBirthDate(bd) ? bd : '',
+    age: (function () { if (validStudentBirthDate(bd)) return String(studentAgeFromBirth(bd)); const ag = String(src.age == null ? '' : src.age).replace(/\D/g, ''); const n0 = Number(ag); return ag && n0 >= 3 && n0 <= 40 ? String(n0) : ''; })(),
     note: cleanStudentText(src.note, STUDENT_PROFILE_LIMITS.note, true),
   };
 }
@@ -1516,12 +1530,12 @@ function buildStudentProfileFields(body, existing) {
   if (g && g !== '男' && g !== '女') return { ok: false, reason: '性别只能选「男」「女」或留空' };
   const out = { gender: g };
   const enumPick = (k) => cleanStudentText(pick(k), 8, false);
-  for (const k of ['leftBehind', 'boarding', 'smallTable']) {
+  for (const k of ['leftBehind', 'boarding', 'smallTable', 'migrant']) {
     const v = enumPick(k);
     if (v && v !== '是' && v !== '否') return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '只能选「是」「否」或留空' };
     out[k] = v;
   }
-  const textKeys = ['rollStatus', 'rollNo', 'guardian', 'father', 'mother', 'address', 'smallTableName', 'smallTableAddress', 'smallTableFloor', 'familySituation', 'cardHolder', 'note'];
+  const textKeys = ['rollStatus', 'rollNo', 'guardian', 'father', 'mother', 'address', 'smallTableName', 'smallTableAddress', 'smallTableFloor', 'familySituation', 'cardHolder', 'note', 'relation', 'economic'];
   for (const k of textKeys) {
     const v = pick(k);
     if (v != null && typeof v !== 'string' && typeof v !== 'number') return { ok: false, reason: STUDENT_PROFILE_LABELS[k] + '格式不正确' };
@@ -1562,13 +1576,302 @@ function buildStudentProfileFields(body, existing) {
   const bd = String(pick('birthDate') == null ? '' : pick('birthDate')).trim();
   if (bd && !validStudentBirthDate(bd)) return { ok: false, reason: '出生日期格式不正确（应为有效的年-月-日）' };
   out.birthDate = bd;
+  if (bd) out.age = String(studentAgeFromBirth(bd));
+  else {
+    const agRaw = pick('age');
+    if (agRaw != null && agRaw !== '' && !/^\d{1,2}$/.test(String(agRaw).trim())) return { ok: false, reason: '年龄应为 3–40 的整数或留空' };
+    const agN = Number(String(agRaw == null ? '' : agRaw).trim());
+    if (String(agRaw == null ? '' : agRaw).trim() && !(agN >= 3 && agN <= 40)) return { ok: false, reason: '年龄应为 3–40 的整数或留空' };
+    out.age = String(agRaw == null ? '' : agRaw).trim() === '' ? '' : String(agN);
+  }
   if (out.smallTable !== '是') { for (const k of STUDENT_SMALLTABLE_FIELDS) out[k] = ''; }
-  else if (!out.smallTableName || !out.smallTableAddress || !out.smallTableFloor) return { ok: false, reason: '选择了住小饭桌，请完整填写小饭桌名称、地址和住宿楼层' };
+  /* 26 列表头只保留「小饭桌」一列；小饭桌=是 时名称/地址/楼层改为可选，保留旧字段读写。 */
   return { ok: true, fields: out };
 }
 function findStudentProfile(data, classId, name) {
   return (data.studentProfiles || []).find((p) => p.classId === classId && p.name === name) || null;
 }
+/* ================= 学生信息 26 列：导出 / 导入解析 / 模板 / 校验 ================= */
+const STUDENT_INFO_COLUMNS = [
+  { key: '_no', label: '序号', width: 6 },
+  { key: 'rollStatus', label: '学籍', width: 12, aliases: ['学籍状态', '学籍情况'] },
+  { key: 'name', label: '学生姓名', width: 12, aliases: ['姓名', '学生', '学生名字', '名字'] },
+  { key: 'gender', label: '性别', width: 7 },
+  { key: 'idCard', label: '身份证号码', width: 21, aliases: ['身份证号', '身份证', '公民身份号码', '身份证件号码'] },
+  { key: 'birthDate', label: '出生日期', width: 12, aliases: ['出生年月', '出生年月日', '生日'] },
+  { key: 'age', label: '年龄', width: 7 },
+  { key: 'boarding', label: '是否住宿', width: 10, aliases: ['住宿', '住宿情况', '是否住宿生'] },
+  { key: 'smallTable', label: '小饭桌', width: 9, aliases: ['是否小饭桌', '是否住小饭桌', '住小饭桌'] },
+  { key: 'leftBehind', label: '留守儿童', width: 10, aliases: ['是否留守儿童', '是否留守'] },
+  { key: 'guardian', label: '监护人', width: 11, aliases: ['监护人姓名'] },
+  { key: 'relation', label: '与学生关系', width: 11, aliases: ['关系', '和学生关系', '与学生关系（称谓）', '监护人关系', '称谓'] },
+  { key: 'guardianPhone', label: '联系方式', width: 15, aliases: ['联系电话', '监护人联系方式', '监护人手机号', '监护人电话', '手机号', '电话', '手机', '联系方式（监护人）'] },
+  { key: 'migrant', label: '随迁子女', width: 10, aliases: ['是否随迁子女', '是否随迁'] },
+  { key: 'economic', label: '经济困难', width: 14, aliases: ['家庭经济困难', '经济困难情况', '家庭经济困难情况', '是否经济困难'] },
+  { key: 'familySituation', label: '家庭情况', width: 20, wide: true, aliases: ['家庭基本情况', '家庭状况', '家庭情况说明'] },
+  { key: 'address', label: '家庭地址', width: 22, wide: true, aliases: ['家庭住址', '住址', '地址', '现住址'] },
+  { key: 'father', label: '父亲姓名', width: 11, aliases: ['父亲', '父', '爸爸', '父亲名字'] },
+  { key: 'fatherPhone', label: '父亲电话', width: 14, aliases: ['父亲手机号', '父亲联系电话', '父亲联系方式', '爸爸电话'] },
+  { key: 'fatherIdCard', label: '父亲身份证号码', width: 21, aliases: ['父亲身份证号', '父亲身份证', '父亲身份证件号码'] },
+  { key: 'mother', label: '母亲姓名', width: 11, aliases: ['母亲', '母', '妈妈', '母亲名字', '目前亲姓名'] },
+  { key: 'motherPhone', label: '母亲电话', width: 14, aliases: ['母亲手机号', '母亲联系电话', '母亲联系方式', '妈妈电话'] },
+  { key: 'motherIdCard', label: '母亲身份证号码', width: 21, aliases: ['母亲身份证号', '母亲身份证', '母亲身份证件号码', '家长身份证号码', '家长身份证号'] },
+  { key: 'parentContact', label: '家长联系电话', width: 15, aliases: ['家长电话', '家长手机号', '家长联系方式', '家长联系电话（备用）'] },
+  { key: 'cardHolder', label: '账户名', width: 12, aliases: ['持卡人', '开户名', '户名', '银行卡户名'] },
+  { key: 'bankCard', label: '账号', width: 21, aliases: ['银行卡账号', '银行卡号', '银行账号', '卡号', '账号/卡号'] },
+];
+function studentInfoColumnsSpec() { return STUDENT_INFO_COLUMNS.map((c) => ({ key: c.key, label: c.label, width: c.width, wide: !!c.wide, aliases: c.aliases || [] })); }
+function studentInfoColumnLabel(key) { const c = STUDENT_INFO_COLUMNS.find((x) => x.key === key); return c ? c.label : String(key || ''); }
+function wbStuNameKey(v) { return String(v == null ? '' : v).normalize('NFKC').replace(/\s+/g, '').trim(); }
+function wbStuYesNo(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase().replace(/\s+/g, '');
+  if (!s) return '';
+  if (['是', '是的', '有', '需要', '住', '住宿', '住宿生', '留守儿童', '留守', '随迁', '随迁子女', 'y', 'yes', 'true', '1', '✓'].indexOf(s) >= 0) return '是';
+  if (['否', '不是', '无', '没有', '不住', '走读', '非留守', '非留守儿童', '非随迁', 'n', 'no', 'false', '0', '×', 'x'].indexOf(s) >= 0) return '否';
+  return '';
+}
+function wbNormalizeImportDate(v) {
+  let s = String(v == null ? '' : v).trim().replace(/\s+/g, '');
+  if (!s) return '';
+  if (/^\d{5}$/.test(s)) { const n = Number(s); if (n >= 30000 && n <= 60000) { const dt = new Date(Date.UTC(1899, 11, 30) + n * 86400000); s = dt.getUTCFullYear() + '-' + pad(dt.getUTCMonth() + 1) + '-' + pad(dt.getUTCDate()); } }
+  let m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(s);
+  if (!m) m = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
+  if (!m) return '';
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const out = y + '-' + pad(mo) + '-' + pad(d);
+  return validStudentBirthDate(out) ? out : '';
+}
+function wbStudentImportScript() { return join(WB_PLUGIN_DIR, 'scripts', 'student_info.py'); }
+function wbStudentImportWorkDir(rootDir) { const d = join(rootDir, 'teaching', 'my-workbench', 'imports'); mkdirSync(d, { recursive: true }); return d; }
+function wbStudentResolveImportFile(body, rootDir) {
+  const b = body || {};
+  const teaching = join(rootDir, 'teaching');
+  let fp = ''; let fileName = '';
+  if (b.path) {
+    fp = resolve(String(b.path)); fileName = basename(fp);
+    if (!wbIsInside(teaching, fp)) return { ok: false, reason: '只能导入工作区内的文件' };
+    if (!existsSync(fp)) return { ok: false, reason: '导入文件不存在，请重新选择' };
+    return { ok: true, path: fp, fileName };
+  }
+  let data = String(b.dataBase64 || b.data || '');
+  data = data.replace(/^data:[^;,]*(;base64)?,/i, '').replace(/\s+/g, '');
+  if (!data) return { ok: false, reason: '请选择要导入的 Excel / CSV 文件' };
+  let buf = null; try { buf = Buffer.from(data, 'base64'); } catch { buf = null; }
+  if (!buf || !buf.length) return { ok: false, reason: '导入文件内容为空或 base64 解码失败' };
+  if (buf.length > 30 * 1024 * 1024) return { ok: false, reason: '导入文件超过 30MB，请精简后再导入' };
+  let fname = String(b.fileName || b.name || '学生信息导入.xlsx').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
+  let ext = extname(fname).toLowerCase();
+  if (!ext) { ext = '.xlsx'; fname += ext; }
+  if (['.xlsx', '.xlsm', '.csv', '.xls'].indexOf(ext) < 0) return { ok: false, reason: '只支持 .xlsx / .xlsm / .csv（.xls 请在 WPS/Excel 另存为 .xlsx）' };
+  const day = todayStr();
+  const dir = join(rootDir, 'teaching', 'my-workbench', 'uploads', day); mkdirSync(dir, { recursive: true });
+  const stamp = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  fp = join(dir, 'student-import-' + stamp + '-' + fname);
+  writeFileSync(fp, buf);
+  fileName = fname;
+  return { ok: true, path: fp, fileName };
+}
+function wbStudentImportParse(rawPath, rootDir) {
+  try {
+    const wd = wbStudentImportWorkDir(rootDir);
+    const colsF = join(wd, 'student-info-columns.json'); writeFileSync(colsF, JSON.stringify(studentInfoColumnsSpec()), 'utf8');
+    const outF = join(wd, 'student-info-parsed-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6) + '.json');
+    const r = runPy([wbStudentImportScript(), 'parse', '--input', rawPath, '--columns', colsF, '--out', outF], wd);
+    if (!r.ok || !existsSync(outF)) return { ok: false, reason: '解析失败：' + String((r && r.out) || '未知错误').replace(/^ERR\s*/, '').slice(0, 220) };
+    let parsed = null; try { parsed = JSON.parse(readFileSync(outF, 'utf8')); } catch { parsed = null; }
+    try { rmSync(outF, { force: true }); } catch { /* 忽略 */ }
+    if (!parsed || !parsed.ok) return { ok: false, reason: '解析失败：文件内容无法读取' };
+    return { ok: true, parsed };
+  } catch (e) { return { ok: false, reason: '解析失败：' + String((e && e.message) || e).slice(0, 200) }; }
+}
+function buildStudentImportPreview(data, cls, parsed, meta) {
+  const existingMap = new Map();
+  for (const p of (data.studentProfiles || [])) if (p && p.classId === cls.id && p.name) existingMap.set(p.name, p);
+  const roster = Array.isArray(cls.students) ? cls.students : [];
+  const rosterByName = new Map();
+  for (const sn of roster) { const k = wbStuNameKey(sn); if (k && !rosterByName.has(k)) rosterByName.set(k, sn); }
+  const rowsIn = Array.isArray(parsed.rows) ? parsed.rows : [];
+  const nameCount = new Map();
+  for (const rr of rowsIn) { const k = wbStuNameKey(cleanStudentText(rr.values && rr.values.name, 60, false)); if (k) nameCount.set(k, (nameCount.get(k) || 0) + 1); }
+  const seenNames = new Map();
+  const rows = []; const issues = [];
+  for (const rr of rowsIn) {
+    const rowNo = Number(rr.row) || 0;
+    const values = rr.values || {};
+    const row = { row: rowNo, name: '', matched: false, isNew: false, action: 'skip', fields: {}, raw: rr.raw || {}, values: Object.assign({}, values), issues: [], skippedFields: [] };
+    const rawName = cleanStudentText(values.name, 60, false);
+    row.name = rawName;
+    const addIssue = (field, level, code, message, value) => {
+      const it = { row: rowNo, name: rawName, field: field || '', label: field === 'name' ? '学生姓名' : studentInfoColumnLabel(field), value: value == null ? '' : String(value), message, level, severity: level, code };
+      row.issues.push(it); issues.push(it);
+    };
+    const raw = (k) => String(values[k] == null ? '' : values[k]).trim();
+    if (!rawName) { addIssue('name', 'error', 'NAME_REQUIRED', '学生姓名为空，已跳过该行', ''); rows.push(row); continue; }
+    const nk = wbStuNameKey(rawName);
+    const prev = seenNames.get(nk) || 0; seenNames.set(nk, prev + 1);
+    if (prev > 0) { addIssue('name', 'error', 'DUPLICATE_NAME', '文件内该姓名重复，只导入第一行，本行已跳过', rawName); rows.push(row); continue; }
+    const rosterName = rosterByName.get(nk);
+    if (rosterName) { row.matched = true; row.name = rosterName; }
+    else { row.isNew = true; addIssue('name', 'warn', 'NOT_IN_ROSTER', '本班名单中没有「' + rawName + '」，确认导入后会新增到班级名单', rawName); }
+    const existing = rosterName ? (existingMap.get(rosterName) || null) : null;
+    const fields = {};
+    const bad = (field, code, msg, val) => { if (row.skippedFields.indexOf(field) < 0) row.skippedFields.push(field); addIssue(field, 'error', code, msg, val); };
+    // 性别
+    let g = raw('gender');
+    if (g) {
+      const gm = { '男': '男', '男性': '男', '男生': '男', 'M': '男', 'MALE': '男', '女': '女', '女性': '女', '女生': '女', 'F': '女', 'FEMALE': '女' };
+      const gv = gm[g] || gm[g.toUpperCase()];
+      if (!gv) bad('gender', 'GENDER_INVALID', '性别无法识别（应为 男 / 女）', g); else fields.gender = gv;
+    }
+    // 是/否
+    for (const k of ['boarding', 'smallTable', 'leftBehind', 'migrant']) {
+      const v = raw(k); if (!v) continue;
+      const nv = wbStuYesNo(v);
+      if (!nv) bad(k, 'YESNO_INVALID', studentInfoColumnLabel(k) + '只能填「是」或「否」', v); else fields[k] = nv;
+    }
+    // 身份证 + 出生日期
+    const idRaw = raw('idCard'); let idBirth = ''; let idValid = false;
+    if (idRaw) {
+      const id = normalizeStudentIdCard(idRaw);
+      if (!validStudentIdCard(id)) bad('idCard', 'IDCARD_INVALID', '身份证号码格式或校验位不正确（应为 18 位居民身份证号）', idRaw);
+      else { fields.idCard = id; idValid = true; idBirth = id.slice(6, 10) + '-' + id.slice(10, 12) + '-' + id.slice(12, 14); }
+    }
+    const bdRaw = raw('birthDate');
+    if (bdRaw) {
+      const nb = wbNormalizeImportDate(bdRaw);
+      if (!nb) bad('birthDate', 'BIRTHDATE_INVALID', '出生日期非法（应为有效日期，如 2012-03-04）', bdRaw); else fields.birthDate = nb;
+    }
+    if (idValid && fields.birthDate && idBirth !== fields.birthDate) {
+      bad('idCard', 'ID_BIRTH_MISMATCH', '身份证号码中的出生日期 ' + idBirth + ' 与填写的出生日期 ' + fields.birthDate + ' 不一致，两项均未写入', idRaw);
+      delete fields.idCard; delete fields.birthDate; row.skippedFields.push('idCard', 'birthDate');
+    }
+    // 年龄
+    const agRaw = raw('age'); let agIn = '';
+    if (agRaw) {
+      if (!/^\d{1,2}$/.test(agRaw)) bad('age', 'AGE_INVALID', '年龄应为 3–40 的整数或留空', agRaw);
+      else { const an = Number(agRaw); if (an < 3 || an > 40) bad('age', 'AGE_INVALID', '年龄应为 3–40 的整数或留空', agRaw); else agIn = String(an); }
+    }
+    if (fields.birthDate) {
+      const da = String(studentAgeFromBirth(fields.birthDate) || '');
+      if (da) { if (agIn && agIn !== da) addIssue('age', 'warn', 'AGE_MISMATCH', '按出生日期计算为 ' + da + ' 岁，已采用计算值（填写为 ' + agIn + '）', agRaw); fields.age = da; }
+    } else if (agIn) fields.age = agIn;
+    // 电话
+    for (const k of ['guardianPhone', 'fatherPhone', 'motherPhone', 'parentContact']) {
+      let v = raw(k); if (!v) continue;
+      v = cleanStudentText(v, STUDENT_PROFILE_LIMITS[k], false);
+      if (!validStudentPhone(v)) bad(k, 'PHONE_INVALID', studentInfoColumnLabel(k) + '应为 7–20 位数字（可含 +、-、空格或括号），或留空', raw(k)); else fields[k] = v;
+    }
+    // 父母身份证
+    for (const [k, code] of [['fatherIdCard', 'FATHER_IDCARD_INVALID'], ['motherIdCard', 'MOTHER_IDCARD_INVALID']]) {
+      const vRaw = raw(k); if (!vRaw) continue;
+      const v = normalizeStudentIdCard(vRaw);
+      if (v === '无') fields[k] = '无';
+      else if (!validStudentIdCard(v)) bad(k, code, studentInfoColumnLabel(k) + '格式或校验位不正确（应为 18 位；没有可填「无」）', vRaw);
+      else fields[k] = v;
+    }
+    // 银行账号
+    const bankRaw = raw('bankCard');
+    if (bankRaw) { const bank = normalizeStudentBankCard(bankRaw); if (!/^\d{12,19}$/.test(bank)) bad('bankCard', 'BANK_INVALID', '账号应为 12–19 位数字，或留空', bankRaw); else fields.bankCard = bank; }
+    // 文本
+    for (const k of ['rollStatus', 'guardian', 'relation', 'economic', 'familySituation', 'address', 'father', 'mother', 'cardHolder']) {
+      const v = raw(k); if (!v) continue;
+      const lim = STUDENT_PROFILE_LIMITS[k] || 200;
+      const nv = cleanStudentText(v, lim, k === 'familySituation');
+      if (nv) fields[k] = nv;
+    }
+    // 覆盖已有值提醒
+    if (existing) {
+      for (const k of Object.keys(fields)) {
+        const ov = existing[k] == null ? '' : String(existing[k]).trim();
+        if (ov && ov !== fields[k]) addIssue(k, 'warn', 'OVERWRITE', '将覆盖已有' + studentInfoColumnLabel(k) + '：「' + ov + '」→「' + fields[k] + '」', fields[k]);
+      }
+      if (existing.smallTable === '是' && fields.smallTable === '否' && (existing.smallTableName || existing.smallTableAddress || existing.smallTableFloor)) addIssue('smallTable', 'warn', 'SMALLTABLE_DETAILS_CLEARED', '小饭桌改为「否」后，原小饭桌名称/地址/楼层将被清空', '否');
+    }
+    row.fields = fields;
+    if (row.isNew) row.action = 'create';
+    else if (Object.keys(fields).length) row.action = 'update';
+    else row.action = 'skip';
+    rows.push(row);
+  }
+  const mapped = rows.filter((r) => r.matched).map((r) => ({ row: r.row, name: r.name, studentName: r.name, hasProfile: existingMap.has(r.name), action: r.action }));
+  const unmapped = rows.filter((r) => r.isNew).map((r) => ({ row: r.row, name: r.name, studentName: r.name, action: 'create' }));
+  const errorRowSet = new Set(); const warnRowSet = new Set();
+  for (const it of issues) { if (it.level === 'error') errorRowSet.add(it.row); else warnRowSet.add(it.row); }
+  const issueRowSet = new Set([...errorRowSet, ...warnRowSet]);
+  const mappedColumns = (parsed.mappedColumns || []).map((c) => ({ source: c.source, field: c.key, label: studentInfoColumnLabel(c.key), index: c.index }));
+  const unmappedColumns = (parsed.unmappedColumns || []).map((c) => ({ source: c.source, index: c.index }));
+  const counts = {
+    total: rows.length, rows: rows.length, mapped: mapped.length, matched: mapped.length, unmapped: unmapped.length, newStudents: unmapped.length,
+    willUpdate: rows.filter((r) => r.action === 'update').length, willCreate: rows.filter((r) => r.action === 'create').length,
+    willSkip: rows.filter((r) => r.action === 'skip').length,
+    errorRows: errorRowSet.size, warnRows: warnRowSet.size, issueRows: issueRowSet.size, errors: issues.filter((x) => x.level === 'error').length, warnings: issues.filter((x) => x.level === 'warn').length,
+  };
+  return {
+    ok: true, apiVersion: 5, classId: cls.id, className: cls.name, path: meta.path || '', fileName: meta.fileName || '', format: parsed.format || '', sheetName: parsed.sheetName || '', headerRow: parsed.headerRow || 0,
+    headers: parsed.headers || [], columns: mappedColumns, mappedColumns, unmappedColumns,
+    mapped, unmapped, rows, issues, counts,
+  };
+}
+function wbStudentImportPreviewFromFile(data, cls, importRes, rootDir) {
+  const pr = wbStudentImportParse(importRes.path, rootDir);
+  if (!pr.ok) return pr;
+  return buildStudentImportPreview(data, cls, pr.parsed, { path: importRes.path, fileName: importRes.fileName });
+}
+function wbStudentImportApply(data, cls, preview, ignoreIssues) {
+  if (!ignoreIssues && preview.issues.length) return Object.assign({}, preview, { ok: false, needConfirm: true, code: 'NEED_CONFIRM' });
+  let created = 0, updated = 0, skipped = 0, addedToRoster = 0, fieldsApplied = 0, fieldSkipped = 0;
+  cls.students = Array.isArray(cls.students) ? cls.students : [];
+  for (const row of preview.rows) {
+    fieldSkipped += (row.skippedFields || []).length;
+    if (!row.name || row.action === 'skip') { skipped += 1; continue; }
+    const targetName = row.name;
+    if (row.isNew) {
+      const nk = wbStuNameKey(targetName);
+      if (!cls.students.some((s) => wbStuNameKey(s) === nk)) { cls.students.push(targetName); addedToRoster += 1; }
+      created += 1;
+      if (Object.keys(row.fields || {}).length) {
+        const rr = saveStudentProfileInData(data, cls, targetName, row.fields);
+        if (rr.ok) fieldsApplied += Object.keys(row.fields).length; else skipped += 1;
+      }
+      continue;
+    }
+    if (Object.keys(row.fields || {}).length) {
+      const rr = saveStudentProfileInData(data, cls, targetName, row.fields);
+      if (rr.ok) { updated += 1; fieldsApplied += Object.keys(row.fields).length; } else skipped += 1;
+    } else skipped += 1;
+  }
+  return {
+    ok: true, apiVersion: 5, imported: true, ignored: !!ignoreIssues, needConfirm: false,
+    classId: cls.id, className: cls.name, updated, created, skipped, addedToRoster, fieldsApplied, fieldSkipped,
+    totalStudents: cls.students.length, students: cls.students.slice(), issues: preview.issues,
+  };
+}
+function wbStudentExportRows(data, cls) {
+  const pmap = new Map();
+  for (const p of (data.studentProfiles || [])) if (p && p.classId === cls.id && p.name) pmap.set(p.name, p);
+  const names = (cls.students || []).slice();
+  const rows = names.map((nm, i) => {
+    const p = pmap.get(nm) || {};
+    return STUDENT_INFO_COLUMNS.map((c) => {
+      if (c.key === '_no') return i + 1;
+      if (c.key === 'name') return nm;
+      if (c.key === 'age') return String(studentAgeFromBirth(p.birthDate) || p.age || '');
+      return p[c.key] == null ? '' : String(p[c.key]);
+    });
+  });
+  return { rows, built: pmap.size, names };
+}
+function wbStudentTemplateFile(rootDir) {
+  try {
+    const tdir = join(rootDir, 'teaching', 'my-workbench', 'templates'); mkdirSync(tdir, { recursive: true });
+    const colsF = join(tdir, 'student-info-columns.json'); writeFileSync(colsF, JSON.stringify(studentInfoColumnsSpec()), 'utf8');
+    const out = join(tdir, '学生信息导入模板.xlsx');
+    const r = runPy([wbStudentImportScript(), 'template', '--columns', colsF, '--out', out], tdir);
+    if (!r.ok || !existsSync(out)) return { ok: false, reason: '模板生成失败：' + String((r && r.out) || '').slice(0, 200) };
+    return { ok: true, path: out, name: '学生信息导入模板.xlsx' };
+  } catch (e) { return { ok: false, reason: String((e && e.message) || e).slice(0, 200) }; }
+}
+
 function createStudentInClass(data, cls, studentName) {
   if (!cls) return { ok: false, status: 404, reason: '没有找到这个班级' };
   const sname = cleanStudentText(studentName, 60, false);
@@ -1623,16 +1926,17 @@ function studentProfileBrief(cls, name, p) {
   const yes = (v) => v === '是' ? '是' : v === '否' ? '否' : '未填写';
   const pair = (label, key) => x[key] ? (label + ' ' + x[key]) : '';
   const bits = [];
-  bits.push(pair('性别', 'gender')); bits.push(pair('出生日期', 'birthDate')); bits.push(pair('身份证号', 'idCard'));
-  bits.push('是否留守儿童 ' + yes(x.leftBehind));
+  bits.push(pair('性别', 'gender')); bits.push(pair('出生日期', 'birthDate')); bits.push(pair('年龄', studentAgeFromBirth(x.birthDate) || x.age || '')); bits.push(pair('身份证号码', 'idCard'));
+  bits.push('留守儿童 ' + yes(x.leftBehind));
   bits.push(pair('学籍', 'rollStatus')); bits.push(pair('学籍号', 'rollNo'));
   bits.push('是否住宿 ' + yes(x.boarding));
-  bits.push('是否住小饭桌 ' + yes(x.smallTable) + (x.smallTable === '是' ? '（' + [x.smallTableName, x.smallTableAddress, x.smallTableFloor].filter(Boolean).join('，') + '）' : ''));
+  bits.push('小饭桌 ' + yes(x.smallTable) + (x.smallTable === '是' ? '（' + [x.smallTableName, x.smallTableAddress, x.smallTableFloor].filter(Boolean).join('，') + '）' : ''));
+  bits.push(pair('随迁子女', 'migrant')); bits.push(pair('经济困难', 'economic'));
   bits.push(pair('家庭地址', 'address')); bits.push(pair('家庭情况', 'familySituation'));
-  bits.push(pair('父亲', 'father')); bits.push(pair('父亲电话', 'fatherPhone')); bits.push(pair('父亲身份证号', 'fatherIdCard'));
-  bits.push(pair('母亲', 'mother')); bits.push(pair('母亲电话', 'motherPhone')); bits.push(pair('母亲身份证号', 'motherIdCard'));
-  bits.push(pair('监护人', 'guardian')); bits.push(pair('监护人手机号', 'guardianPhone'));
-  bits.push(pair('持卡人', 'cardHolder')); bits.push(pair('银行卡账号', 'bankCard'));
+  bits.push(pair('父亲姓名', 'father')); bits.push(pair('父亲电话', 'fatherPhone')); bits.push(pair('父亲身份证号码', 'fatherIdCard'));
+  bits.push(pair('母亲姓名', 'mother')); bits.push(pair('母亲电话', 'motherPhone')); bits.push(pair('母亲身份证号码', 'motherIdCard'));
+  bits.push(pair('监护人', 'guardian')); bits.push(pair('与学生关系', 'relation')); bits.push(pair('联系方式', 'guardianPhone')); bits.push(pair('家长联系电话', 'parentContact'));
+  bits.push(pair('账户名', 'cardHolder')); bits.push(pair('账号', 'bankCard'));
   bits.push(x.note ? ('备注 ' + x.note.replace(/\n/g, ' / ')) : '');
   const body = bits.filter(Boolean).join('；');
   return (cls.name + '｜' + name + '｜已填 ' + prog.filled + '/' + prog.total + ' 项' + (prog.complete ? '（资料齐全）' : '') + (body ? '\n' + body : '\n（还没有填写个人信息）'));
@@ -1659,6 +1963,8 @@ function normalize(raw) {
   if (!raw || typeof raw !== 'object') return d;
   /* 四率表自动导入的已读文件标记；不保留会在下次读取时丢掉，导致每次重复解析。 */
   if (raw.settings && Array.isArray(raw.settings.fourrateSeen)) d.settings.fourrateSeen = raw.settings.fourrateSeen.map(String).slice(-80);
+  /* v2.12：保留全年级任课教师映射（四率表按 学科+班级 存储，不要求班级已在 data.classes）。 */
+  wbPreserveTeacherMaps(raw, d);
   if (Array.isArray(raw.classes)) {
     d.classes = raw.classes.map((c, i) => ({
       id: String(c.id || newId('c_')),
@@ -1872,6 +2178,9 @@ function normalize(raw) {
         subject: String(e.subject || '数学'),
         full: Number(e.full) || 150,
         source: String(e.source || 'manual'),
+        teacher: String(e.teacher || ''),
+        gradeName: String(e.gradeName || ''),
+        updatedAt: String(e.updatedAt || e.createdAt || ''),
         examGuid: String(e.examGuid || ''),
         summary: String(e.summary || ''),
         analysisAt: String(e.analysisAt || ''),
@@ -3375,9 +3684,208 @@ const LESSON_PY = "import sys, json, re\\nfrom docx import Document\\nfrom docx.
 
 const FOURRATE_PDF_PY = "import sys, json, re\\nimport pdfplumber\\nout = []\\nseen = set()\\ncls_re = re.compile(r\"((?:[一二三四五六七八九]|\\d{1,2})年级|初[一二三]|高[一二三])(\\d+)班\")\\nname_re = re.compile(r\"^[\\u4e00-\\u9fa5]{2,4}$\")\\nwith pdfplumber.open(sys.argv[1]) as pdf:\\n    for page in pdf.pages:\\n        txt = page.extract_text() or \"\"\\n        for line in txt.split(\"\\n\"):\\n            s = line.strip()\\n            m = cls_re.search(s)\\n            if not m:\\n                continue\\n            cname = m.group(0)\\n            if cname in seen:\\n                continue\\n            tail = s[m.end():].strip()\\n            parts = re.split(r\"[\\s]+\", tail)\\n            teacher = \"\"\\n            for p in parts[:3]:\\n                if name_re.match(p):\\n                    teacher = p\\n                    break\\n            if teacher:\\n                seen.add(cname)\\n                out.append({\"className\": cname, \"teacher\": teacher})\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
 
-const FOURRATE_PY = "import sys, json\\nimport openpyxl\\nwb = openpyxl.load_workbook(sys.argv[1], data_only=True)\\nout = []\\nfor ws in wb.worksheets:\\n    ci = ti = -1\\n    start = -1\\n    for r in range(1, min(ws.max_row, 80) + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if any(\"班级\" == v or v.startswith(\"班级\") for v in vals) and any(\"任课教师\" in v or \"教师\" == v for v in vals):\\n            ci = next((i for i, v in enumerate(vals) if \"班级\" in v), -1)\\n            ti = next((i for i, v in enumerate(vals) if \"任课教师\" in v or v == \"教师\"), -1)\\n            start = r + 1\\n            break\\n    if start < 0:\\n        continue\\n    for r in range(start, ws.max_row + 1):\\n        vals = [(\"\" if c.value is None else str(c.value)).strip() for c in ws[r]]\\n        if ci >= len(vals):\\n            continue\\n        cname = vals[ci]\\n        tname = vals[ti] if ti < len(vals) else \"\"\\n        if not cname or \"全校\" in cname:\\n            continue\\n        if not tname or tname in (\"-\", \"—\"):\\n            continue\\n        out.append({\"className\": cname, \"teacher\": tname})\\n    break\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
+const FOURRATE_PY = "import sys, json, re, os\nimport openpyxl\nSUBJECTS = ['道德与法治','语文','数学','英语','物理','化学','生物','政治','历史','地理','科学','信息技术','体育','音乐','美术']\ndef norm(s):\n    return re.sub(r'\\s+', '', str(s or ''))\ndef subject_of(*texts):\n    for t in texts:\n        tt = norm(t)\n        if not tt:\n            continue\n        if tt in ('总分','总分表','全科','总成绩'):\n            return '总分'\n        if '道法' in tt or '道德与法治' in tt:\n            return '政治'\n        for s in SUBJECTS:\n            if s in tt:\n                return s\n    return ''\nwb = openpyxl.load_workbook(sys.argv[1], data_only=True)\nout = []\nfor ws in wb.worksheets:\n    rows = [[('' if c is None else str(c).strip()) for c in row] for row in ws.iter_rows(values_only=True)]\n    sheet_subj = subject_of(ws.title)\n    block_subj = sheet_subj\n    i = 0\n    while i < len(rows):\n        vals = rows[i]\n        ne = [v for v in vals if v]\n        if len(ne) == 1 and len(ne[0]) <= 16 and not any(k in ne[0] for k in ('班级', '姓名', '教师')):\n            ss = subject_of(ne[0])\n            if ss:\n                block_subj = ss\n            i += 1\n            continue\n        ci = ti = si = -1\n        for j, v in enumerate(vals):\n            if ci < 0 and v == '班级':\n                ci = j\n            if ti < 0 and '任课教师' in v:\n                ti = j\n            if si < 0 and (v == '科目' or v == '学科'):\n                si = j\n        if ci >= 0 and ti >= 0:\n            r = i + 1\n            while r < len(rows):\n                vv = rows[r]\n                if not any(vv):\n                    break\n                if any(x == '班级' for x in vv) and any('任课教师' in x for x in vv):\n                    break\n                ne2 = [x for x in vv if x]\n                if len(ne2) == 1 and len(ne2[0]) <= 16 and subject_of(ne2[0]):\n                    break\n                cname = vv[ci] if ci < len(vv) else ''\n                teacher = vv[ti] if ti < len(vv) else ''\n                subj = subject_of(vv[si]) if si >= 0 and si < len(vv) else ''\n                if not subj:\n                    subj = block_subj\n                if cname and '全校' not in cname and '合计' not in cname and teacher not in ('', '-', '—'):\n                    out.append({'className': cname, 'teacher': teacher, 'subject': subj, 'sheet': ws.title, 'row': r + 1})\n                r += 1\n            i = r\n            continue\n        i += 1\njson.dump(out, open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False)\nprint(len(out))";
 const FOURRATE_PY_FIXED = String(FOURRATE_PY).replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
 const FOURRATE_PDF_PY_FIXED = String(FOURRATE_PDF_PY).replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+
+/* ================= 上传成绩包：多班同步 / 四率表教师映射（compare/sync 与 autoImportFourRate 共用） ================= */
+function wbSameSubject(a, b) {
+  const x = wbNormSubject(a || ''), y = wbNormSubject(b || '');
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const grp = (v) => (v === '政治' || v === '道德与法治' ? '政治' : v);
+  return grp(x) === grp(y);
+}
+function wbClassCanon(raw) { const c = wbCanonicalClassName(raw); return c || String(raw || '').trim(); }
+function wbExamNameKey(s) {
+  return String(s || '').normalize('NFKC').replace(/\s+/g, '')
+    .replace(/^20\d{2}[.\-年]?\d{1,2}[.\-月]?\d{1,2}日?/, '')
+    .replace(/原始分报告|成绩报告|考试$/g, '').replace(/^[（(].*?[)）]/g, '').trim();
+}
+function wbExamNamesMatch(a, b) {
+  const x = String(a || '').trim(), y = String(b || '').trim();
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const kx = wbExamNameKey(x), ky = wbExamNameKey(y);
+  if (!kx || !ky) return false;
+  return kx === ky || kx.indexOf(ky) >= 0 || ky.indexOf(kx) >= 0;
+}
+function wbExamDateFromName(name) {
+  const m = /^(20\d{2})(\d{1,2})(\d{1,2})/.exec(String(name || '').replace(/[.\-年]/g, '').trim());
+  if (!m) return '';
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return '';
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return '';
+  return y + '-' + pad(mo) + '-' + pad(d);
+}
+function wbGradeLabelFromName(name) {
+  const m = /(初[一二三]|[一二三四五六七八九]年级|[1-9]年级|高[一二三])/.exec(String(name || ''));
+  return m ? m[1] : '';
+}
+function wbSubjectFromText(text) {
+  const t = String(text || '');
+  for (const s of ['道德与法治', '语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理', '科学', '信息技术', '体育', '音乐', '美术']) {
+    if (t.indexOf(s) >= 0) return wbNormSubject(s);
+  }
+  if (/道法/.test(t)) return wbNormSubject('政治');
+  return '';
+}
+function wbParseExamNameFromFile(fp) {
+  const b = basename(String(fp || '')).replace(/\.(xlsx?|xlsm)$/i, '').replace(/\s*[（(]\d+[)）]\s*$/, '');
+  const parts = b.split('-').map((x) => x.trim()).filter(Boolean);
+  if (parts.length >= 3 && parts[0] !== '') {
+    const last = parts[parts.length - 1];
+    if (/^原始分报告/.test(last)) return parts[parts.length - 2] || '';
+    return last;
+  }
+  return b;
+}
+/* 从四率表文件更新教师映射：subject+class 维度持久化；不要求班级已在 data.classes。 */
+function wbApplyFourRateRows(data, rows, fallbackSubject) {
+  if (!data) return { applied: 0, classes: 0, subjects: [] };
+  data.settings = data.settings || {};
+  if (!data.settings.teacherByClass || typeof data.settings.teacherByClass !== 'object' || Array.isArray(data.settings.teacherByClass)) data.settings.teacherByClass = {};
+  if (!data.settings.teacherBySubject || typeof data.settings.teacherBySubject !== 'object' || Array.isArray(data.settings.teacherBySubject)) data.settings.teacherBySubject = {};
+  const fallback = wbNormSubject(fallbackSubject || '');
+  let applied = 0; const classes = new Set(); const subjects = new Set();
+  for (const r0 of (Array.isArray(rows) ? rows : [])) {
+    const rawCls = String((r0 && r0.className) || '').trim();
+    const teacher = String((r0 && r0.teacher) || '').trim();
+    const subj = wbNormSubject((r0 && r0.subject) || fallback || '');
+    if (!rawCls || !teacher || !subj || subj === '总分' || /全校|合计/.test(rawCls)) continue;
+    if (teacher === '-' || teacher === '—') continue;
+    const cls = (data.classes || []).find((c) => sameClass(c.name, rawCls) || c.name === rawCls) || null;
+    const canon = cls ? cls.name : wbClassCanon(rawCls);
+    if (!data.settings.teacherBySubject[subj] || typeof data.settings.teacherBySubject[subj] !== 'object') data.settings.teacherBySubject[subj] = {};
+    data.settings.teacherBySubject[subj][canon] = teacher;
+    data.settings.teacherByClass[canon] = teacher;
+    data.settings.teacherByClass[rawCls] = teacher;
+    if (cls) cls.teacher = teacher;
+    for (const ex of (data.exams || [])) {
+      if (!ex || !wbSameSubject(ex.subject || '数学', subj)) continue;
+      if (sameClass(ex.className || '', rawCls) || sameClass(ex.className || '', canon) || ex.className === canon || ex.className === rawCls) ex.teacher = teacher;
+    }
+    applied += 1; classes.add(subj + '|' + canon); subjects.add(subj);
+  }
+  return { applied, classes: classes.size, subjects: Array.from(subjects) };
+}
+function wbTeacherForClass(data, subject, rawClass) {
+  const subj = wbNormSubject(subject || ''); const raw = String(rawClass || '').trim();
+  if (!raw) return '';
+  const bySub = (((data || {}).settings || {}).teacherBySubject || {})[subj] || {};
+  for (const k of Object.keys(bySub)) { if (sameClass(k, raw) || k === raw || wbClassCanon(k) === wbClassCanon(raw)) return String(bySub[k] || ''); }
+  const byCls = (((data || {}).settings || {}).teacherByClass || {});
+  for (const k of Object.keys(byCls)) { if (sameClass(k, raw) || k === raw || wbClassCanon(k) === wbClassCanon(raw)) return String(byCls[k] || ''); }
+  const cls = ((data || {}).classes || []).find((c) => sameClass(c.name, raw) || c.name === raw);
+  return cls ? String(cls.teacher || '') : '';
+}
+function wbTeacherStats(data) {
+  const bySub = (((data || {}).settings || {}).teacherBySubject || {});
+  const keys = new Set(); const subjs = new Set();
+  for (const subj of Object.keys(bySub)) { const m = bySub[subj] || {}; for (const k of Object.keys(m)) { if (String(m[k] || '').trim()) { keys.add(subj + '|' + wbClassCanon(k)); subjs.add(subj); } } }
+  const flat = (((data || {}).settings || {}).teacherByClass || {});
+  for (const k of Object.keys(flat)) { if (String(flat[k] || '').trim()) keys.add('*|' + wbClassCanon(k)); }
+  const clsWith = ((data || {}).classes || []).filter((c) => String(c.teacher || '').trim()).length;
+  return { withTeacher: keys.size || clsWith, classes: keys.size, teachers: keys.size, subjects: Array.from(subjs), classTeachers: clsWith };
+}
+/* 让 normalize 保留教师映射，避免保存后丢失。 */
+function wbPreserveTeacherMaps(raw, d) {
+  try {
+    const src = (raw && raw.settings) || {};
+    if (src.teacherByClass && typeof src.teacherByClass === 'object' && !Array.isArray(src.teacherByClass)) {
+      const m = {}; for (const k of Object.keys(src.teacherByClass)) { const v = String(src.teacherByClass[k] || '').trim(); if (k && v) m[String(k)] = v; }
+      d.settings.teacherByClass = m;
+    }
+    if (src.teacherBySubject && typeof src.teacherBySubject === 'object' && !Array.isArray(src.teacherBySubject)) {
+      const m = {};
+      for (const s0 of Object.keys(src.teacherBySubject)) { const v0 = src.teacherBySubject[s0]; if (!v0 || typeof v0 !== 'object' || Array.isArray(v0)) continue; const mm = {}; for (const k of Object.keys(v0)) { const v = String(v0[k] || '').trim(); if (k && v) mm[String(k)] = v; } if (Object.keys(mm).length) m[wbNormSubject(s0) || s0] = mm; }
+      d.settings.teacherBySubject = m;
+    }
+  } catch { /* 忽略 */ }
+}
+/* 扫描上传的成绩包（解压目录：含「学校报表」或「班级报表」），按最近修改/上传优先。 */
+function wbFindGradePackages(rootDir) {
+  const out = []; const seen = new Set();
+  const visit = (dir0, depth) => {
+    if (depth > 6) return;
+    let real = dir0; try { real = realpathSync(dir0); } catch { real = dir0; }
+    if (seen.has(real)) return; seen.add(real);
+    let ents = []; try { ents = readdirSync(dir0, { withFileTypes: true }); } catch { return; }
+    const hasSchool = ents.some((e) => e.isDirectory() && e.name === '学校报表');
+    const hasClass = ents.some((e) => e.isDirectory() && e.name === '班级报表');
+    if (hasSchool || hasClass) { let mt = 0; try { mt = statSync(dir0).mtimeMs; } catch { /* 忽略 */ } out.push({ dir: dir0, name: basename(dir0), mtime: mt }); return; }
+    for (const e of ents) { if (!e.isDirectory()) continue; if (['node_modules', '.git', '__pycache__', 'tmp', 'pylibs'].indexOf(e.name) >= 0) continue; visit(join(dir0, e.name), depth + 1); }
+  };
+  for (const base of [join(rootDir, 'teaching', 'my-workbench', 'uploads'), join(rootDir, 'teaching', 'my-workbench', 'analysis')]) { try { visit(base, 0); } catch { /* 忽略 */ } }
+  out.sort((a, b) => (b.mtime - a.mtime) || String(b.name).localeCompare(String(a.name)));
+  return out;
+}
+function wbListFourRateFiles(pkgDir) {
+  const out = [];
+  const walk = (d0, depth) => {
+    if (depth > 8) return;
+    let ents = []; try { ents = readdirSync(d0, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const full = join(d0, e.name);
+      if (e.isDirectory()) { walk(full, depth + 1); continue; }
+      if (!e.isFile()) continue;
+      if (!/四率|一分四率/i.test(e.name)) continue;
+      if (!/\.(xlsx|xls|pdf)$/i.test(e.name)) continue;
+      out.push(full);
+    }
+  };
+  walk(pkgDir, 0);
+  out.sort((a, b) => Number(b.indexOf('学校报表') >= 0) - Number(a.indexOf('学校报表') >= 0));
+  return out;
+}
+/* 从上传包里找某学科的全年级成绩：优先 学校报表/<学科>/小题得分表；否则按 班级报表/<班>/<学科>/小题得分表 汇总。 */
+function wbPackageSubjectData(pkgDir, subject) {
+  const target = wbNormSubject(subject || '');
+  const out = { subject: target, schoolFile: '', classFiles: [], examName: '', examNames: [] };
+  if (!target) return out;
+  const schoolDir = join(pkgDir, '学校报表');
+  try {
+    if (existsSync(schoolDir)) {
+      for (const d0 of readdirSync(schoolDir)) {
+        if (!wbSameSubject(d0, target)) continue;
+        const sd = join(schoolDir, d0); let st = null; try { st = statSync(sd); } catch { continue; }
+        if (!st.isDirectory()) continue;
+        for (const f0 of readdirSync(sd)) {
+          if (!/^小题得分表.*\.xlsx$/i.test(f0)) continue;
+          const fp = join(sd, f0); const en = wbParseExamNameFromFile(fp);
+          if (en) out.examNames.push(en);
+          if (!out.schoolFile) { out.schoolFile = fp; out.examName = en || out.examName; }
+        }
+      }
+    }
+  } catch { /* 忽略 */ }
+  const classDir = join(pkgDir, '班级报表');
+  try {
+    if (existsSync(classDir)) {
+      for (const c0 of readdirSync(classDir)) {
+        const cd = join(classDir, c0); let st = null; try { st = statSync(cd); } catch { continue; }
+        if (!st.isDirectory()) continue;
+        for (const s0 of readdirSync(cd)) {
+          if (!wbSameSubject(s0, target)) continue;
+          const sd = join(cd, s0); let st2 = null; try { st2 = statSync(sd); } catch { continue; }
+          if (!st2.isDirectory()) continue;
+          for (const f0 of readdirSync(sd)) {
+            if (!/^小题得分表.*\.xlsx$/i.test(f0)) continue;
+            const fp = join(sd, f0); const en = wbParseExamNameFromFile(fp);
+            let rawCls = c0; const m = /^小题得分表-[^-]+-([^-]+)-/.exec(f0); if (m && m[1]) rawCls = m[1];
+            out.classFiles.push({ file: fp, classRaw: rawCls, examName: en });
+            if (en) out.examNames.push(en);
+            if (!out.examName && en) out.examName = en;
+          }
+        }
+      }
+    }
+  } catch { /* 忽略 */ }
+  out.examNames = Array.from(new Set(out.examNames.filter(Boolean)));
+  if (!out.examName && out.examNames.length) out.examName = out.examNames[0];
+  return out;
+}
 
 const EXPORT_PY = "import sys, json\\nfrom openpyxl import Workbook\\nfrom openpyxl.styles import Font, Alignment, PatternFill\\ndata = json.load(open(sys.argv[1], encoding=\"utf-8\"))\\nwb = Workbook(); ws = wb.active; ws.title = data.get(\"title\", \"scores\")[:31]\\nws.append(data[\"heads\"])\\nfor c in ws[1]:\\n    c.font = Font(bold=True); c.fill = PatternFill(\"solid\", fgColor=\"E6F4F1\"); c.alignment = Alignment(horizontal=\"center\")\\nfor r in data[\"rows\"]: ws.append(r)\\nfor i in range(1, len(data[\"heads\"]) + 1):\\n    ws.column_dimensions[chr(64 + i)].width = 14\\nwb.save(sys.argv[2])\\nprint(len(data[\"rows\"]))";
 
@@ -5136,53 +5644,78 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       json(res, 200, { ok: true, classId: cls.id, className: cls.name, studentName: String(b.studentName || b.name || '').trim(), removed: r.removed, count: cls.students.length });
     });
 
-    /* 学生信息总览导出 Excel：当前班级全部学生（含未建档、未填项留空），带样式，可在 WPS 中直接编辑 */
+    /* 学生信息总览导出：用户指定 26 列、青绿色统一版式（与导入模板一致），可直接修改后再导入 */
     add('/my-workbench/api/student/export', ['POST'], async (req, res) => {
       try {
         const b = await readJson(req);
         const { data } = readData(root());
-        const cid = String(b.classId || '').trim();
-        const cname = String(b.className || '').trim();
-        const cls = data.classes.find((c) => c.id === cid) || (cname ? data.classes.find((c) => c.name === cname) : null);
+        const cid = String(b.classId || '').trim(); const cname = String(b.className || '').trim();
+        const cls = data.classes.find((c) => c.id === cid) || (cname ? wbFindClassByName(data.classes, cname) : null);
         if (!cls) { json(res, 404, { ok: false, reason: '没有找到这个班级' }); return; }
-        const names = (cls.students || []).slice();
-        if (!names.length) { json(res, 200, { ok: false, reason: '这个班还没有学生，请先新增学生后再下载' }); return; }
-        const pmap = new Map();
-        for (const p of (data.studentProfiles || [])) if (p && p.classId === cls.id && p.name) pmap.set(p.name, p);
-        let built = 0, complete = 0, boarding = 0, smallTable = 0;
-        const rows = names.map((nm, i) => {
-          const p = pmap.get(nm) || {};
-          const prog = studentProfileProgress(p);
-          const has = hasStudentProfileData(p);
-          if (has) built++;
-          if (prog.complete) complete++;
-          if (p.boarding === '是') boarding++;
-          if (p.smallTable === '是') smallTable++;
-          return STUDENT_OVERVIEW_COLUMNS.map((c) => {
-            if (c.key === '_no') return i + 1;
-            if (c.key === 'name') return nm;
-            if (c.key === '_progress') return prog.complete ? '资料齐全' : (has ? (prog.filled + '/' + prog.total) : '待填写');
-            return p[c.key] == null ? '' : String(p[c.key]);
-          });
-        });
-        const now = new Date();
-        const p2 = (n) => String(n).padStart(2, '0');
+        const builtRows = wbStudentExportRows(data, cls);
+        if (!builtRows.rows.length) { json(res, 200, { ok: false, reason: '这个班还没有学生，请先新增学生后再下载' }); return; }
+        const now = new Date(); const p2 = (n) => String(n).padStart(2, '0');
         const stamp = '' + now.getFullYear() + p2(now.getMonth() + 1) + p2(now.getDate()) + '-' + p2(now.getHours()) + p2(now.getMinutes()) + p2(now.getSeconds());
-        const timeText = now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate()) + ' ' + p2(now.getHours()) + ':' + p2(now.getMinutes());
-        const work = join(root(), 'teaching', 'my-workbench', 'exports');
-        mkdirSync(work, { recursive: true });
+        const work = join(root(), 'teaching', 'my-workbench', 'exports'); mkdirSync(work, { recursive: true });
         const safeCls = String(cls.name || '班级').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40);
         const fname = '学生信息总览-' + safeCls + '-' + stamp + '.xlsx';
-        const out = join(work, fname);
-        const jp = join(work, 'student-overview-export-' + stamp + '.json');
-        writeFileSync(jp, JSON.stringify({ title: cls.name + ' 学生信息总览', subtitle: '共 ' + names.length + ' 人 · 已建档 ' + built + ' 人 · 资料齐全 ' + complete + ' 人 · 住宿 ' + boarding + ' 人 · 小饭桌 ' + smallTable + ' 人　｜　导出时间：' + timeText, sheet: '学生信息总览', columns: STUDENT_OVERVIEW_COLUMNS, rows }), 'utf8');
-        const pyF = join(work, 'gen_student_overview.py');
-        writeFileSync(pyF, STUDENT_OVERVIEW_PY, 'utf8');
-        const rp = runPy([pyF, jp, out], work);
+        const out = join(work, fname); const sp = join(work, 'student-overview-export-' + stamp + '.json');
+        writeFileSync(sp, JSON.stringify({ columns: studentInfoColumnsSpec(), rows: builtRows.rows, out }), 'utf8');
+        const rp = runPy([wbStudentImportScript(), 'export', '--spec', sp], work);
         if (!rp.ok || !existsSync(out)) { json(res, 200, { ok: false, reason: '导出失败：' + String(rp.out || '').slice(0, 200) }); return; }
         try { recordDeliverable(root(), { name: fname, path: out, kind: 'xlsx', source: '学生信息总览' }); } catch { /* 忽略 */ }
-        json(res, 200, { ok: true, path: out, name: fname, count: rows.length, generatedAt: now.toISOString() });
+        json(res, 200, { ok: true, path: out, name: fname, count: builtRows.rows.length, generatedAt: now.toISOString(), apiVersion: 5 });
       } catch (e) { json(res, 500, { ok: false, reason: String((e && e.message) || e).slice(0, 200) }); }
+    });
+
+    /* 学生信息表格导入：preview 不写数据；commit 校验通过（或 ignoreIssues）才写入 */
+    add('/my-workbench/api/student/import/preview', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const cid = String(b.classId || '').trim(); const cname = String(b.className || '').trim();
+        const cls = data.classes.find((c) => c.id === cid) || (cname ? wbFindClassByName(data.classes, cname) : null);
+        if (!cls) { json(res, 200, { ok: false, reason: '没有找到这个班级' }); return; }
+        const imp = wbStudentResolveImportFile(b, root());
+        if (!imp.ok) { json(res, 200, { ok: false, reason: imp.reason }); return; }
+        const pv = wbStudentImportPreviewFromFile(data, cls, imp, root());
+        if (!pv.ok) { json(res, 200, pv); return; }
+        json(res, 200, pv);
+      } catch (e) { json(res, 200, { ok: false, reason: '导入预览失败：' + String((e && e.message) || e).slice(0, 200) }); }
+    });
+
+    add('/my-workbench/api/student/import/commit', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const cid = String(b.classId || '').trim(); const cname = String(b.className || '').trim();
+        const cls = data.classes.find((c) => c.id === cid) || (cname ? wbFindClassByName(data.classes, cname) : null);
+        if (!cls) { json(res, 200, { ok: false, reason: '没有找到这个班级' }); return; }
+        const imp = wbStudentResolveImportFile(b, root());
+        if (!imp.ok) { json(res, 200, { ok: false, reason: imp.reason }); return; }
+        const pv = wbStudentImportPreviewFromFile(data, cls, imp, root());
+        if (!pv.ok) { json(res, 200, pv); return; }
+        const r = wbStudentImportApply(data, cls, pv, !!b.ignoreIssues);
+        if (r.needConfirm) { json(res, 200, r); return; }
+        if (!r.ok) { json(res, 200, r); return; }
+        save(data);
+        json(res, 200, r);
+      } catch (e) { json(res, 200, { ok: false, reason: '导入失败：' + String((e && e.message) || e).slice(0, 200) }); }
+    });
+
+    /* 标准导入模板：GET 返回 xlsx 二进制（前端 a.download 直开）；POST 返回 {ok,path,name} */
+    add('/my-workbench/api/student/import/template', ['GET', 'POST'], async (req, res) => {
+      try {
+        const r = wbStudentTemplateFile(root());
+        if (!r.ok) { json(res, 200, { ok: false, reason: r.reason || '模板生成失败' }); return; }
+        if (String(req.method || 'GET').toUpperCase() === 'POST') { json(res, 200, { ok: true, path: r.path, name: r.name, apiVersion: 5 }); return; }
+        const buf = readFileSync(r.path);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Length', String(buf.length));
+        res.setHeader('Content-Disposition', 'attachment; filename="student-import-template.xlsx"; filename*=UTF-8\'\'' + encodeURIComponent(r.name));
+        res.end(buf);
+      } catch (e) { json(res, 200, { ok: false, reason: '模板生成失败：' + String((e && e.message) || e).slice(0, 180) }); }
     });
 
     /* 在页面里直接看文件：只放行工作区 teaching/ 下的东西 */
@@ -5399,75 +5932,124 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 160) }); }
     });
 
-    /* 从七天网络同步本年级同学科各班成绩（用于多班对比） */
+    /* 从本地已上传的成绩压缩包同步整年级同学科各班成绩（用于多班对比；不再依赖七天登录）。 */
     add('/my-workbench/api/compare/sync', ['POST'], async (req, res) => {
-      const b = await readJson(req);
-      const { data } = readData(root());
-      const q = (data.settings && data.settings.qitian) || {};
-      if (!qitianState().loggedIn) {
-        if (!q.account || !q.password) { json(res, 200, { ok: false, reason: '先在设置里保存七天网络账号' }); return; }
-        const lg = await loginQitian({ account: q.account, password: q.password });
-        if (!lg.ok) { json(res, 200, { ok: false, reason: lg.reason || '登录失败' }); return; }
-      }
-      let seed = (data.exams || []).find((e) => e.name === String(b.examName || '') && e.examGuid) || null;
-      let gradeName = String(b.grade || (seed && seed.gradeName) || '');
-      let hitEx = null;
-      if (!seed) {
-        const list = await listQitianExams();
-        if (!list.ok) { json(res, 200, { ok: false, reason: list.reason || '取七天网络考试列表失败' }); return; }
-        const want = String(b.examName || '').trim();
-        const hit = list.exams.find((e) => e.examName === want)
-          || list.exams.find((e) => want && (e.examName.indexOf(want) >= 0 || want.indexOf(e.examName) >= 0));
-        if (!hit) { json(res, 200, { ok: false, reason: '七天网络里找不到这场考试：' + want }); return; }
-        hitEx = hit;
-        seed = { examGuid: hit.examGuid, name: hit.examName, date: String(hit.createdTime || '').slice(0, 10), gradeName: hit.gradeName, subjects: hit.subjects || [] };
-        gradeName = gradeName || hit.gradeName;
-      }
-      const km = wbResolveSubject(b.subject, hitEx || seed, data);
-      const hitSubjects = wbExamSubjects(hitEx || seed);
-      if (hitSubjects.length && hitSubjects.indexOf(km) < 0) { json(res, 200, { ok: false, reason: '这场考试没有发布「' + km + '」学科，可选：' + hitSubjects.join('、') }); return; }
-      let fullScore = Number(b.full) || Number(seed.full) || 0;
-      if (!fullScore) {
-        try { const its = await fetchItemStats({ km, examGuid: seed.examGuid }); if (its && its.ok && its.items && its.items.length) fullScore = its.items.reduce((s0, it) => s0 + (Number(it.full) || 0), 0); } catch { /* 取不到就用 150 */ }
-      }
-      const examFull = fullScore || 150;
+      let tmpDir = '';
       try {
-        const sc = await fetchQitianScores({ examGuid: seed.examGuid, km });
-        const gradeChar = /九/.test(gradeName) ? '九' : /八/.test(gradeName) ? '八' : /七/.test(gradeName) ? '七' : '';
-        const rowsInGrade = sc.rows.filter((r) => (!gradeChar || String(r.className || '').indexOf(gradeChar) >= 0));
-        const groups = new Map();
-        for (const r of rowsInGrade) {
-          if (!r.className) continue;
-          if (!groups.has(r.className)) groups.set(r.className, []);
-          groups.get(r.className).push(r);
+        const b = await readJson(req);
+        const { data } = readData(root());
+        const prof = (data.settings && data.settings.profile) || {};
+        const subject = wbNormSubject(b.subject || (data.settings && data.settings.analysisSubject) || prof.subject || '数学', '数学') || '数学';
+        const packages = wbFindGradePackages(root());
+        if (!packages.length) {
+          json(res, 200, { ok: false, reason: '本地还没有上传成绩压缩包。请先在「班级成绩分析」上传七天网络原始分报告（.zip 或解压目录），再点「同步成绩」。' });
+          return;
         }
-        let n = 0;
-        for (const [cname, list] of groups) {
-          let cls = data.classes.find((c) => sameClass(c.name, cname)) || null;
-          if (!cls) {
-            cls = { id: newId('c_'), name: cname, color: PALETTE[data.classes.length % PALETTE.length], students: [], teacher: '', createdAt: nowIso() };
-            data.classes.push(cls);
+        const candidates = packages.map((p) => Object.assign({}, p, { sd: wbPackageSubjectData(p.dir, subject) })).filter((x) => x.sd.schoolFile || x.sd.classFiles.length);
+        if (!candidates.length) {
+          const avail = Array.from(new Set(packages.flatMap((p) => { const d0 = join(p.dir, '学校报表'); try { return readdirSync(d0).map((n) => wbNormSubject(n)).filter(Boolean); } catch { return []; } })));
+          json(res, 200, { ok: false, reason: '上传的成绩压缩包里没有找到「' + subject + '」的小题得分表' + (avail.length ? '（包内有：' + avail.join('、') + '）' : '') + '。请确认上传的是包含该学科的七天网络原始分报告。' });
+          return;
+        }
+        const want = String(b.examName || '').trim();
+        let pick = null;
+        if (want) {
+          pick = candidates.find((x) => (x.sd.examNames || []).some((n) => wbExamNamesMatch(n, want)) || wbExamNamesMatch(x.sd.examName, want)) || null;
+          if (!pick) { json(res, 200, { ok: false, reason: '上传的成绩包里没有找到这场考试：' + want + '（' + subject + '）。' }); return; }
+        } else pick = candidates[0];
+        const pkg = pick.dir; const sd = pick.sd;
+        let examName = sd.examName || want || '';
+        tmpDir = join(root(), 'teaching', 'my-workbench', 'tmp', 'compare-sync-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6));
+        mkdirSync(tmpDir, { recursive: true });
+        /* 1) 先读这个包内的四率表（仅当前学科），把全年级 8 个班的任课教师写入映射（不要求班级已在 data.classes）。 */
+        let teacherRows = [];
+        try {
+          const frFiles = wbListFourRateFiles(pkg).filter((fr) => wbSameSubject(wbSubjectFromText(fr), subject));
+          for (let i = 0; i < frFiles.length; i += 1) {
+            const fr = frFiles[i];
+            const isPdf = /\.pdf$/i.test(fr);
+            const pyF = join(tmpDir, isPdf ? 'fourrate_pdf.py' : 'fourrate.py');
+            writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY_FIXED : FOURRATE_PY_FIXED, 'utf8');
+            const outJ = join(tmpDir, 'fourrate-' + i + '.json');
+            const rp = runPy([pyF, fr, outJ], tmpDir);
+            if (rp.ok && existsSync(outJ)) { try { teacherRows = teacherRows.concat(JSON.parse(readFileSync(outJ, 'utf8')) || []); } catch { /* 忽略单个坏表 */ } }
           }
-          const names = Array.from(new Set(list.map((x) => String(x.studentName || '')).filter(Boolean)));
-          cls.students = Array.from(new Set((cls.students || []).concat(names)));
-          const students = list.map((x) => ({ name: x.studentName, score: Number(x.score) || 0, no: x.studentCode }));
-          const ex = (data.exams || []).find((e) => e.classId === cls.id && e.name === seed.name && wbNormSubject(e.subject || '数学', '数学') === km);
-          if (ex) { ex.students = students; ex.full = examFull; ex.subject = km; ex.examGuid = seed.examGuid; ex.className = cls.name; }
-          else {
+        } catch { /* 四率表失败不影响成绩同步 */ }
+        const applied = wbApplyFourRateRows(data, teacherRows, subject);
+        /* 2) 解析全年级成绩：优先 学校报表/<学科>/小题得分表（含全年级所有班）；否则逐班 班级报表 汇总。 */
+        let loadScript = join(root(), 'teaching', 'my-workbench', 'skills', 'junior-math-score-diagnosis', 'scripts', 'load_qitian.py');
+        if (!existsSync(loadScript)) loadScript = join(WB_PLUGIN_DIR, 'assets', 'skills', 'junior-math-score-diagnosis', 'scripts', 'load_qitian.py');
+        const examDate = wbExamDateFromName(examName);
+        const parseScoreFile = (file, idx) => {
+          const outJ = join(tmpDir, 'scores-' + idx + '.json');
+          const r = runPy([loadScript, '--input', file, '--out', outJ, '--exam', examName || '本次考试', '--subject', subject, '--date', examDate || ''], tmpDir);
+          if (!r.ok || !existsSync(outJ)) return null;
+          try { return JSON.parse(readFileSync(outJ, 'utf8')); } catch { return null; }
+        };
+        const scoreSets = [];
+        if (sd.schoolFile) {
+          const j = parseScoreFile(sd.schoolFile, 0); if (j) scoreSets.push({ j, rawCls: '' });
+        } else {
+          for (let i = 0; i < sd.classFiles.length; i += 1) {
+            const cf = sd.classFiles[i]; const j = parseScoreFile(cf.file, i); if (j) scoreSets.push({ j, rawCls: cf.classRaw || '' });
+          }
+        }
+        if (!scoreSets.length) { json(res, 200, { ok: false, reason: '找到了「' + subject + '」的小题得分表，但成绩解析失败。请确认文件是完整的七天网络原始分报告。' }); return; }
+        const groups = new Map();
+        let fullScore = 0;
+        for (const ss of scoreSets) {
+          const j = ss.j; fullScore = Math.max(fullScore, Number(j && j.exam && j.exam.full_score) || 0);
+          for (const st of (j.students || [])) {
+            if (!st || !st.name) continue;
+            const rawCls = String(st.class || st.className || ss.rawCls || '').trim();
+            if (!rawCls) continue;
+            if (!groups.has(rawCls)) groups.set(rawCls, []);
+            groups.get(rawCls).push({ name: String(st.name).trim(), score: Number(st.total) || 0, no: String(st.id || st.no || '') });
+          }
+        }
+        if (!groups.size) { json(res, 200, { ok: false, reason: '成绩表里没有解析到学生成绩（' + subject + '）。' }); return; }
+        fullScore = fullScore || Number(b.full) || 100;
+        const classes = Array.from(groups.keys());
+        const grade = wbGradeLabelFromName(examName) || wbGradeLabelFromName(classes[0] || '') || String(b.grade || prof.grade || '').trim();
+        let mappedExisting = 0, newClasses = 0;
+        const ordered = classes.slice().sort((a, c) => { const ta = classToken(a), tc = classToken(c); const ga = Number(ta.grade) || 0, gc = Number(tc.grade) || 0; return (ga - gc) || ((Number(ta.no) || 0) - (Number(tc.no) || 0)) || String(a).localeCompare(String(c)); });
+        const teacherKeys = new Set();
+        for (const rawCls of ordered) {
+          const list = groups.get(rawCls);
+          if (!list.length) continue;
+          const canon = wbClassCanon(rawCls);
+          const cls = (data.classes || []).find((c) => sameClass(c.name, rawCls) || sameClass(c.name, canon) || c.name === canon) || null;
+          let classId = '';
+          if (cls) { classId = cls.id; mappedExisting += 1; } else { classId = 'vc_' + createHash('sha1').update('upload-grade|' + canon).digest('hex').slice(0, 10); newClasses += 1; }
+          const teacher = wbTeacherForClass(data, subject, rawCls) || wbTeacherForClass(data, subject, canon) || (cls ? String(cls.teacher || '') : '');
+          if (teacher) teacherKeys.add(canon);
+          const exClass = cls ? cls.name : canon;
+          const matches = (data.exams || []).filter((e) => e && wbSameSubject(e.subject || '数学', subject) && wbExamNamesMatch(e.name, examName) && (e.classId === classId || sameClass(e.className || '', rawCls) || sameClass(e.className || '', canon) || e.className === canon));
+          matches.sort((x, y) => ((y.analysisId ? 1 : 0) - (x.analysisId ? 1 : 0)) || ((Date.parse(y.analysisAt || y.updatedAt || '') || 0) - (Date.parse(x.analysisAt || x.updatedAt || '') || 0)) || String(y.id || '').localeCompare(String(x.id || '')));
+          const ex = matches[0] || null;
+          for (let i = 1; i < matches.length; i += 1) { const ix = data.exams.indexOf(matches[i]); if (ix >= 0) data.exams.splice(ix, 1); }
+          if (ex) {
+            ex.classId = classId; ex.className = exClass; ex.name = examName; ex.full = fullScore; ex.subject = subject;
+            ex.students = list; ex.teacher = teacher; ex.source = 'uploaded'; ex.gradeName = grade; ex.updatedAt = nowIso();
+            if (examDate) ex.date = examDate;
+          } else {
             data.exams.push({
-              id: newId('e_'), classId: cls.id, className: cls.name, name: seed.name,
-              date: seed.date || '', full: examFull, subject: km, students, examGuid: seed.examGuid, createdAt: nowIso(),
+              id: newId('e_'), classId, className: exClass, name: examName, date: examDate || todayStr(), full: fullScore,
+              subject, students: list, teacher, source: 'uploaded', gradeName: grade, examGuid: '', summary: '', createdAt: nowIso(), updatedAt: nowIso(),
             });
           }
-          n++;
         }
         save(data);
-        json(res, 200, { ok: true, classes: n, students: rowsInGrade.length, grade: gradeName, subject: km, full: examFull, examName: seed.name });
+        json(res, 200, {
+          ok: true, classes: groups.size, students: Array.from(groups.values()).reduce((n, a) => n + a.length, 0),
+          grade, subject, full: fullScore, examName, examKey: examName + '|' + subject, examCanon: wbExamNameKey(examName),
+          teacherCount: teacherKeys.size, source: 'uploaded', package: basename(pkg), packageDir: pkg,
+          mappedClasses: mappedExisting, newClasses, teachersApplied: applied.applied,
+        });
       } catch (e) {
-        json(res, 200, { ok: false, reason: String((e && e.message) || e) });
-      }
+        json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 240) });
+      } finally { if (tmpDir) { try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 忽略 */ } } }
     });
-
     /* 登录后预取：本班学生已批阅答题卡清单（供 Excel 嵌入） */
     add('/my-workbench/api/qitian/prefetch-sheets', ['POST'], async (req, res) => {
       const b = await readJson(req);
@@ -5937,8 +6519,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     add('/my-workbench/api/compare/fourrate/auto', ['POST'], async (req, res) => {
       await autoImportFourRate();
       const { data } = readData(root());
-      const n = (data.classes || []).filter((c) => c.teacher).length;
-      json(res, 200, { ok: true, withTeacher: n, total: (data.classes || []).length });
+      const st0 = wbTeacherStats(data);
+      json(res, 200, { ok: true, withTeacher: st0.withTeacher, total: st0.classes || st0.withTeacher || 0, classTeachers: st0.classTeachers, subjects: st0.subjects });
     });
 
     /* 解析七天网络「一分四率表」xlsx，把任课教师写进班级 */
@@ -5957,15 +6539,11 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       const rows = JSON.parse(readFileSync(out, 'utf8'));
       if (!rows.length) { json(res, 200, { ok: false, reason: '没找到「班级 + 任课教师」两列' }); return; }
       const { data } = readData(root());
-      let n = 0;
-      for (const r0 of rows) {
-        const cls = (data.classes || []).find((c) => sameClass(c.name, r0.className));
-        if (!cls) continue;
-        cls.teacher = String(r0.teacher || '').trim();
-        n++;
-      }
+      const fallbackSub = wbNormSubject(b.subject || '') || wbSubjectFromText(src) || wbNormSubject(((data.settings || {}).profile || {}).subject || '');
+      /* 用统一映射：不要求班级已在 data.classes；同时回写已有班级 teacher 与已有考试 teacher。 */
+      const applied = wbApplyFourRateRows(data, rows, fallbackSub);
       save(data);
-      json(res, 200, { ok: true, matched: n, total: rows.length, rows });
+      json(res, 200, { ok: true, matched: applied.applied, total: rows.length, rows, teachers: applied.applied, subjects: applied.subjects });
     });
 
     /* 成绩单导出 Excel */
@@ -6790,29 +7368,25 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
             }
           };
           walk(outDir, 0);
-          /* 顺手从压缩包里的四率表 / 成绩表读取任课教师 */
+          /* 顺手从压缩包里的四率表读取全年级任课教师（按学科映射，不要求班级已在 data.classes）。 */
           let teachers = 0;
           try {
             const { data } = readData(root());
-            for (const f2 of files) {
-              if (!/.(xlsx|xls|pdf)$/i.test(f2)) continue;
-              const isPdf = /.pdf$/i.test(f2);
-              const pyF = join(dir, isPdf ? 'fr_pdf.py' : 'fr.py');
+            const frFiles = wbListFourRateFiles(outDir).filter((x) => /\.(xlsx|xls|pdf)$/i.test(x));
+            const frTmp = join(dir, 'fr-tmp'); mkdirSync(frTmp, { recursive: true });
+            for (let i = 0; i < frFiles.length; i += 1) {
+              const f2 = frFiles[i]; const isPdf = /\.pdf$/i.test(f2);
+              const pyF = join(frTmp, isPdf ? 'fr_pdf.py' : 'fr.py');
               writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY_FIXED : FOURRATE_PY_FIXED, 'utf8');
-              const outJ = join(dir, 'fr.json');
-              const rp = runPy([pyF, f2, outJ], dir);
+              const outJ = join(frTmp, 'fr-' + i + '.json');
+              const rp = runPy([pyF, f2, outJ], frTmp);
               if (!rp.ok || !existsSync(outJ)) continue;
-              let rows2 = [];
-              try { rows2 = JSON.parse(readFileSync(outJ, 'utf8')); } catch { continue; }
-              for (const r0 of rows2) {
-                const cls = (data.classes || []).find((c) => sameClass(c.name, r0.className));
-                if (cls && r0.teacher) { cls.teacher = String(r0.teacher).trim(); teachers++; }
-              }
-              if (teachers) break;
+              let rows2 = []; try { rows2 = JSON.parse(readFileSync(outJ, 'utf8')) || []; } catch { continue; }
+              const ap = wbApplyFourRateRows(data, rows2, wbSubjectFromText(f2) || wbSubjectFromText(dirname(f2)));
+              teachers += ap.applied;
             }
             if (teachers) save(data);
-          } catch { /* 忽略 */ }
-          json(res, 200, { ok: true, path: file, kind, name: fname, size: buf.length, zipDir: outDir, files, count: files.length, teachers });
+          } catch { /* 忽略 */ }          json(res, 200, { ok: true, path: file, kind, name: fname, size: buf.length, zipDir: outDir, files, count: files.length, teachers });
           return;
         } catch (e) {
           json(res, 200, { ok: true, path: file, kind, name: fname, size: buf.length, zipError: String((e && e.message) || e) });
@@ -7617,7 +8191,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           try {
             const cdir1 = join(root(), 'teaching', 'my-workbench', 'crops-lib');
             const ck1 = join(cdir1, String(examName || '').replace(/[\\/:*?"<>|]/g, '_') + '.json');
-            if (isMathSubject && !existsSync(ck1) && existsSync(join(dir, 'crops.json'))) {
+            /* 所有学科都做一次基于 OCR/墨迹的题位校准：英语等长卷 1–120 题、多栏版式不再只依赖文字层/前30题。 */
+            if (!existsSync(ck1) && existsSync(join(dir, 'crops.json')) && (existsSync(pagesDir) || existsSync(join(dir, 'pages')))) {
               const mergeList = (function () {
                 const fromScores = (function () { try { return (JSON.parse(readFileSync(join(dir, 'scores.json'), 'utf8')).items || []).map((x) => String(x.no)).filter((x) => x.indexOf('-') > 0); } catch { return []; } })();
                 const fromCrops = Object.keys(JSON.parse(readFileSync(join(dir, 'crops.json'), 'utf8'))).filter((k) => k.indexOf('-') > 0);
@@ -8919,17 +9494,30 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     setTimeout(tick, 8000);
   }
 
-  /* ---------- 自动导入四率表：监听「下载」文件夹 ---------- */
+  /* ---------- 自动导入四率表：下载/桌面的四率表 + 上传成绩包里的四率表（全学科、全年级教师映射） ---------- */
   let fourRateTimer = null;
   async function autoImportFourRate() {
     try {
       const root0 = workspaceRoot(ctx);
       const { data } = readData(root0);
-      const seen = (data.settings.fourrateSeen || []).slice(-60);
-      const home = process.env.USERPROFILE || process.env.HOME || '';
-      const dirs = [join(home, 'Downloads'), join(home, 'Desktop')].filter(Boolean);
+      data.settings = data.settings || {};
+      if (!Array.isArray(data.settings.fourrateSeen)) data.settings.fourrateSeen = [];
+      const seen = data.settings.fourrateSeen.slice(-80);
       const work = join(root0, 'teaching', 'my-workbench', 'tmp');
       mkdirSync(work, { recursive: true });
+      let appliedTotal = 0; let seenChanged = false;
+      const parseFile = (full) => {
+        const isPdf = /\.pdf$/i.test(full);
+        const pyF = join(work, isPdf ? 'fourrate_pdf.py' : 'fourrate.py');
+        writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY_FIXED : FOURRATE_PY_FIXED, 'utf8');
+        const out = join(work, 'fourrate.json');
+        try { rmSync(out, { force: true }); } catch { /* 忽略 */ }
+        const rp = runPy([pyF, full, out], work);
+        if (!rp.ok || !existsSync(out)) return [];
+        try { const rows = JSON.parse(readFileSync(out, 'utf8')); return Array.isArray(rows) ? rows : []; } catch { return []; }
+      };
+      const home = process.env.USERPROFILE || process.env.HOME || '';
+      const dirs = [join(home, 'Downloads'), join(home, 'Desktop')].filter(Boolean);
       for (const d0 of dirs) {
         let names = [];
         try { names = readdirSync(d0); } catch { continue; }
@@ -8937,81 +9525,38 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           if (!/四率|一分四率/i.test(n)) continue;
           if (!/\.(xlsx|xls|pdf)$/i.test(n)) continue;
           const full = join(d0, n);
-          let st = null;
-          try { st = statSync(full); } catch { continue; }
+          let st = null; try { st = statSync(full); } catch { continue; }
           const key = n + '|' + st.size + '|' + Math.round(st.mtimeMs);
           if (seen.indexOf(key) >= 0) continue;
-          const isPdf = /\.pdf$/i.test(n);
-          const pyF = join(work, isPdf ? 'fourrate_pdf.py' : 'fourrate.py');
-          writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY_FIXED : FOURRATE_PY_FIXED, 'utf8');
-          const out = join(work, 'fourrate.json');
-          const rp = runPy([pyF, full, out], work);
-          if (rp.ok && existsSync(out)) {
-            const rows = JSON.parse(readFileSync(out, 'utf8'));
-            if (rows.length) {
-              let n2 = 0;
-              for (const r0 of rows) {
-                const cls = (data.classes || []).find((c) => sameClass(c.name, r0.className));
-                if (!cls) continue;
-                cls.teacher = String(r0.teacher || '').trim();
-                n2++;
-              }
-              if (n2) {
-                log('四率表自动导入：' + n2 + ' 个班的任课老师（' + n + '）');
-                save(data);
-              }
-            }
-          }
-          data.settings.fourrateSeen = (data.settings.fourrateSeen || []).concat([key]).slice(-60);
-          save(data);
+          const rows = parseFile(full);
+          const ap = wbApplyFourRateRows(data, rows, wbSubjectFromText(n) || wbNormSubject(((data.settings || {}).profile || {}).subject || ''));
+          if (ap.applied) { appliedTotal += ap.applied; log('四率表自动导入：' + ap.applied + ' 条任课老师（' + n + '）'); }
+          seen.push(key); seenChanged = true;
         }
       }
-      /* 成绩分析会上传「一分四率表」压缩包/解压目录。不要等用户手动去下载目录找：
-         从 uploads/analysis 里的当前学科四率表直接读取「任课教师」，写回对应班级。 */
-      const subject = String((data.settings.profile || {}).subject || '').trim();
-      if (subject) {
-        const found = [];
-        const collect4 = (dir, depth) => {
-          if (depth > 7) return;
-          let ents = [];
-          try { ents = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-          for (const ent of ents) {
-            const full = join(dir, ent.name);
-            if (ent.isDirectory()) collect4(full, depth + 1);
-            else if (ent.isFile() && /四率|一分四率/i.test(ent.name) && /\.(xlsx|xls|pdf)$/i.test(ent.name)) found.push(full);
-          }
-        };
-        collect4(join(root0, 'teaching', 'my-workbench', 'uploads'), 0);
-        collect4(join(root0, 'teaching', 'my-workbench', 'analysis'), 0);
-        found.sort((a, b) => Number(b.indexOf('学校报表') >= 0) - Number(a.indexOf('学校报表') >= 0));
-        for (const full of found) {
-          const n = basename(full);
-          if (n.indexOf(subject) < 0) continue;
-          let st = null; try { st = statSync(full); } catch { continue; }
-          const key = 'upload2|' + full + '|' + st.size + '|' + Math.round(st.mtimeMs);
-          if (seen.indexOf(key) >= 0) continue;
-          const isPdf = /\.pdf$/i.test(n);
-          const pyF = join(work, isPdf ? 'fourrate_pdf.py' : 'fourrate.py');
-          writeFileSync(pyF, isPdf ? FOURRATE_PDF_PY_FIXED : FOURRATE_PY_FIXED, 'utf8');
-          const out = join(work, 'fourrate.json');
-          const rp = runPy([pyF, full, out], work);
-          if (rp.ok && existsSync(out)) {
-            const rows = JSON.parse(readFileSync(out, 'utf8'));
-            let n2 = 0;
-            for (const r0 of rows || []) {
-              const cls = (data.classes || []).find((c) => sameClass(c.name, r0.className));
-              const tname = String(r0.teacher || '').trim();
-              if (!cls || !tname) continue;
-              cls.teacher = tname;
-              n2++;
-            }
-            if (n2) { log('四率表自动导入（成绩包）：' + n2 + ' 个班的任课老师（' + n + '）'); save(data); }
-          }
-          seen.push(key);
-          data.settings.fourrateSeen = (data.settings.fourrateSeen || []).concat([key]).slice(-80);
-          save(data);
-        }
+      /* 扫描上传的成绩包与历史分析目录中的四率表；优先使用 学校报表 的四率表（一张表覆盖全年级、全学科），避免重复解析班级副本。 */
+      const found = [];
+      for (const pkg of wbFindGradePackages(root0)) {
+        let schoolFr = [];
+        try { schoolFr = wbListFourRateFiles(join(pkg.dir, '学校报表')); } catch { schoolFr = []; }
+        if (schoolFr.length) found.push(...schoolFr);
+        else { try { found.push(...wbListFourRateFiles(pkg.dir)); } catch { /* 忽略 */ } }
       }
+      const seenFound = new Set();
+      for (let i = found.length - 1; i >= 0; i -= 1) { if (seenFound.has(found[i])) found.splice(i, 1); else seenFound.add(found[i]); }      found.sort((a, b) => (Number(b.indexOf('学校报表') >= 0) - Number(a.indexOf('学校报表') >= 0)) || String(b).localeCompare(String(a)));
+      for (const full of found) {
+        let st = null; try { st = statSync(full); } catch { continue; }
+        const key = 'upload-v3|' + full + '|' + st.size + '|' + Math.round(st.mtimeMs);
+        if (seen.indexOf(key) >= 0) continue;
+        const n = basename(full);
+        const rows = parseFile(full);
+        const fallback = wbSubjectFromText(full) || wbSubjectFromText(dirname(full)) || '';
+        const ap = wbApplyFourRateRows(data, rows, fallback);
+        if (ap.applied) { appliedTotal += ap.applied; log('四率表自动导入（成绩包）：' + ap.applied + ' 条任课老师（' + n + '）'); }
+        seen.push(key); seenChanged = true;
+      }
+      if (seenChanged) data.settings.fourrateSeen = seen.slice(-80);
+      if (appliedTotal || seenChanged) save(data);
     } catch (e) { log('四率表自动导入失败：' + String((e && e.message) || e)); }
   }
   try { fourRateTimer = setInterval(() => { autoImportFourRate(); }, 120000); setTimeout(() => { autoImportFourRate(); }, 15000); } catch (e) { log(String((e && e.message) || e)); }
@@ -9293,7 +9838,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
 
     toolsSvc.register({
       name: 'wb_student_get',
-      description: 'HDS教师工作台·查学生个人信息：给 className 列该班每个学生的填写情况（已填/齐全/待填写）；再给 studentName 返回该生完整档案：性别、出生日期、身份证号、是否留守儿童、学籍、学籍号、是否住宿、是否住小饭桌（名称/地址/楼层）、家庭地址、家庭情况、父亲、父亲电话、父亲身份证号、母亲、母亲电话、母亲身份证号、监护人、监护人手机号、持卡人、银行卡账号、备注。不给 className 列出各班已建档人数。',
+      description: 'HDS教师工作台·查学生个人信息：给 className 列该班每个学生的填写情况（已填/齐全/待填写）；再给 studentName 返回该生完整档案：学籍、姓名、性别、身份证号码、出生日期、年龄、是否住宿、小饭桌、留守儿童、监护人、与学生关系、联系方式、随迁子女、经济困难、家庭情况、家庭地址、父亲姓名/电话/身份证号码、母亲姓名/电话/身份证号码、家长联系电话、账户名、账号、备注。不给 className 列出各班已建档人数。',
       parameters: {
         type: 'object',
         properties: {
@@ -9336,7 +9881,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
 
     toolsSvc.register({
       name: 'wb_student_save',
-      description: 'HDS教师工作台·记学生个人信息：className、studentName 必填。字段：性别 gender（男/女）、出生日期 birthDate（YYYY-MM-DD）、身份证号 idCard、是否留守儿童 leftBehind（是/否）、学籍 rollStatus、学籍号 rollNo、是否住宿 boarding（是/否）、是否住小饭桌 smallTable（是/否）、小饭桌名称 smallTableName、地址 smallTableAddress、住宿楼层 smallTableFloor、家庭地址 address、家庭情况 familySituation、父亲 father、父亲电话 fatherPhone、父亲身份证号 fatherIdCard、母亲 mother、母亲电话 motherPhone、母亲身份证号 motherIdCard、监护人 guardian、监护人手机号 guardianPhone、持卡人 cardHolder、银行卡账号 bankCard、备注 note。只改传入的字段，空字符串清空；父亲/母亲身份证号没有可填「无」；全部清空会移除资料。选 smallTable=是 时须带三项小饭桌信息。',
+      description: 'HDS教师工作台·记学生个人信息：className、studentName 必填。字段：性别 gender（男/女）、出生日期 birthDate（YYYY-MM-DD）、年龄 age（可空；有出生日期时自动计算）、身份证号码 idCard、留守儿童 leftBehind（是/否）、学籍 rollStatus、学籍号 rollNo、是否住宿 boarding（是/否）、小饭桌 smallTable（是/否；名称/地址/楼层可选）、小饭桌名称 smallTableName、地址 smallTableAddress、住宿楼层 smallTableFloor、家庭地址 address、家庭情况 familySituation、父亲姓名 father、父亲电话 fatherPhone、父亲身份证号码 fatherIdCard、母亲姓名 mother、母亲电话 motherPhone、母亲身份证号码 motherIdCard、监护人 guardian、与学生关系 relation、联系方式 guardianPhone、家长联系电话 parentContact、随迁子女 migrant（是/否）、经济困难 economic、账户名 cardHolder、账号 bankCard、备注 note。旧字段兼容；空字符串清空；全部清空移除资料。',
       parameters: {
         type: 'object',
         properties: {
@@ -9354,18 +9899,23 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           smallTableFloor: { type: 'string', description: '住宿楼层（smallTable=是 时必填）' },
           address: { type: 'string', description: '家庭地址' },
           guardian: { type: 'string', description: '监护人姓名' },
-          guardianPhone: { type: 'string', description: '监护人手机号' },
+          relation: { type: 'string', description: '与学生关系，如 父亲 / 母亲 / 祖父' },
+          guardianPhone: { type: 'string', description: '联系方式（7–20 位电话；旧称监护人手机号）' },
+          parentContact: { type: 'string', description: '家长联系电话（7–20 位；可另留一个家长电话）' },
           phone: { type: 'string', description: '旧字段别名，等同 guardianPhone' },
+          migrant: { type: 'string', description: '随迁子女：是、否或留空' },
+          economic: { type: 'string', description: '经济困难情况（文本）' },
           father: { type: 'string', description: '父亲姓名' },
           fatherPhone: { type: 'string', description: '父亲电话' },
-          fatherIdCard: { type: 'string', description: '父亲身份证号（18 位；没有可填「无」）' },
+          fatherIdCard: { type: 'string', description: '父亲身份证号码（18 位；没有可填「无」）' },
           mother: { type: 'string', description: '母亲姓名' },
           motherPhone: { type: 'string', description: '母亲电话' },
-          motherIdCard: { type: 'string', description: '母亲身份证号（18 位；没有可填「无」）' },
+          motherIdCard: { type: 'string', description: '母亲身份证号码（18 位；没有可填「无」）' },
           familySituation: { type: 'string', description: '家庭情况' },
-          cardHolder: { type: 'string', description: '持卡人' },
-          bankCard: { type: 'string', description: '银行卡账号（12-19 位数字）' },
+          cardHolder: { type: 'string', description: '账户名（持卡人）' },
+          bankCard: { type: 'string', description: '账号（12–19 位数字）' },
           birthDate: { type: 'string', description: '出生日期 YYYY-MM-DD，可选' },
+          age: { type: 'string', description: '年龄（可空；有出生日期时自动计算）' },
           note: { type: 'string', description: '备注（旧版扩展字段，可选）' },
         },
         required: ['className', 'studentName'],
