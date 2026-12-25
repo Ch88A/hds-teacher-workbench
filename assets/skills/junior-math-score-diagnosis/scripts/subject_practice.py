@@ -13,6 +13,10 @@ from docx import Document
 from docx.shared import Pt, Cm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
+try:
+    from PIL import Image
+except Exception:
+    Image = None
 
 def load(p, default=None):
     try:
@@ -85,7 +89,91 @@ def render_variant(doc, v, with_answer=True, start_no=1):
         for _ in range(4):
             para(doc, ' ', 10.5, False, None, None, 6)
 
-def make_doc(heading, sub, sections, variants, teacher=True, note='', name='', class_name='', exam='', weak_line=''):
+def _crop_paths(d, no):
+    """返回该失分题的原题裁图：优先 q<题号>.png；合并题号兼容 q16-20.png，否则取 q16..q20.png。"""
+    base = os.path.join(d, 'crops')
+    if not os.path.isdir(base):
+        return []
+    n = str(no or '').strip()
+    direct = os.path.join(base, 'q' + safe_name(n) + '.png')
+    if os.path.exists(direct) and os.path.getsize(direct) > 0:
+        return [direct]
+    m = re.match(r'^(\d+)\s*-\s*(\d+)$', n)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        out = []
+        for k in range(a, min(b, a + 30) + 1):
+            p = os.path.join(base, 'q' + str(k) + '.png')
+            if os.path.exists(p) and os.path.getsize(p) > 0:
+                out.append(p)
+        return out
+    return []
+
+def _ocr_for(d, no):
+    ocr = load(os.path.join(d, 'ocr-text.json'), {}) or {}
+    n = str(no or '').strip()
+    if ocr.get(n):
+        return str(ocr.get(n))
+    m = re.match(r'^(\d+)\s*-\s*(\d+)$', n)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        parts = []
+        for k in range(a, min(b, a + 30) + 1):
+            t = str(ocr.get(str(k)) or '').strip()
+            if t:
+                parts.append(t)
+        return '\n'.join(parts)
+    return ''
+
+def render_originals(doc, items, d):
+    """逐人练习 - 原题重做：从 diagnosis 的 lost_items 取失分题，优先嵌入原卷裁图，无图回退 OCR。"""
+    lost = [it for it in (items or []) if isinstance(it, dict) and float(it.get('lost') or 0) > 0]
+    if not lost:
+        return
+    para(doc, '一、原题重做（先独立重做原卷失分题）', 14, True, (31, 59, 87), None, 4)
+    para(doc, '以下是你本次考试失分的原题，共 ' + str(len(lost)) + ' 题。先遮住答案独立重做，再完成后面的同类型变式。', 9.5, False, (100, 100, 100), None, 6)
+    for i, it in enumerate(lost, 1):
+        no = str(it.get('no') or '').strip()
+        topic = str(it.get('topic') or '').strip()
+        typ = str(it.get('type') or '').strip()
+        full = float(it.get('full') or 0)
+        lv = float(it.get('lost') or 0)
+        head = str(i) + '. 第' + no + '题' + (' · ' + topic if topic else '') + (' · ' + typ if typ else '') + '（满分 ' + ('%g' % full) + ' 分，失 ' + ('%g' % lv) + ' 分）'
+        para(doc, head, 10.5, True, (31, 59, 87), None, 3)
+        paths = _crop_paths(d, no)
+        placed = 0
+        for p in paths:
+            try:
+                if Image is None:
+                    break
+                with Image.open(p) as im:
+                    iw, ih = im.size
+                if iw < 5 or ih < 5:
+                    continue
+                ratio = ih / float(iw)
+                max_w, max_h = 16.2, 15.0
+                w_cm = min(max_w, max_h / ratio if ratio > 0 else max_w)
+                pp = doc.add_paragraph(); pp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                pp.paragraph_format.space_after = Pt(2)
+                pp.add_run().add_picture(p, width=Cm(w_cm))
+                placed += 1
+            except Exception:
+                continue
+        if not placed:
+            txt = _ocr_for(d, no)
+            if txt:
+                para(doc, '（原题图片暂缺，以下为原卷 OCR 文字，请以原卷为准）', 9, False, (150, 100, 40), None, 2)
+                for ln in txt.split('\n')[:10]:
+                    if ln.strip():
+                        para(doc, ln.strip()[:320], 10.5, False, None, None, 1)
+            else:
+                para(doc, '（原题图片与 OCR 文字暂缺，请对照原卷重做第' + no + '题，并在下方写出解答。）', 9.5, False, (150, 100, 40), None, 3)
+        para(doc, '答：', 10.5, False, (50, 50, 50), None, 1)
+        for _ in range(3):
+            para(doc, '_' * 58, 10.5, False, (120, 120, 120), None, 2)
+        para(doc, '', 4, False, None, None, 2)
+
+def make_doc(heading, sub, sections, variants, teacher=True, note='', name='', class_name='', exam='', weak_line='', original_items=None, data_dir=''):
     doc = Document()
     sec = doc.sections[0]
     sec.top_margin = Cm(1.8); sec.bottom_margin = Cm(1.8); sec.left_margin = Cm(2.0); sec.right_margin = Cm(2.0)
@@ -96,6 +184,10 @@ def make_doc(heading, sub, sections, variants, teacher=True, note='', name='', c
         para(doc, '姓名：____________　　班级：____________　　学号：____________', 10.5, False, (40, 40, 40), None, 8)
     if weak_line:
         para(doc, weak_line, 10, False, (180, 83, 9), None, 8)
+    if original_items:
+        render_originals(doc, original_items, data_dir)
+        if sections:
+            doc.add_page_break()
     for idx, s in enumerate(sections):
         key = s.get('key'); arr = variants.get(key) or []
         if not arr:
@@ -162,6 +254,8 @@ def main(argv=None):
     # 按学生薄弱板块生成个人练习
     per = []
     actions = expert.get('student_actions') or []
+    diag = load(os.path.join(d, 'diagnosis.json'), {}) or {}
+    diag_by_name = {str(x.get('name') or '').strip(): x for x in (diag.get('students') or []) if isinstance(x, dict)}
     label_to_key = {str(s.get('label')): str(s.get('key')) for s in sections}
     all_keys = [str(s.get('key')) for s in ordered]
     for st in actions:
@@ -179,7 +273,9 @@ def main(argv=None):
         if not pick:
             continue
         weak_line = '本次薄弱板块：' + '、'.join(str(w.get('section')) + ('（' + str(w.get('rate')) + '%）' if w.get('rate') is not None else '') for w in (st.get('weak_sections') or [])[:3]) if st.get('weak_sections') else ''
-        doc = make_doc(subj + ' · 学生补弱练习（个人版）', subtitle, pick, items, False, '按你本次最薄弱的板块选出的同类型变式；先独立做，再对照教师版订正', class_name=cls, exam=exam, weak_line=weak_line)
+        dstu = diag_by_name.get(nm) or {}
+        original_items = dstu.get('lost_items') or []
+        doc = make_doc(subj + ' · 学生补弱练习（个人版）', subtitle, pick, items, False, '先独立重做原卷失分题，再练同类型变式；做完对照教师版订正', class_name=cls, exam=exam, weak_line=weak_line, original_items=original_items, data_dir=d)
         # 在姓名行填入姓名
         for p0 in doc.paragraphs:
             if p0.text.startswith('姓名：'):
@@ -187,11 +283,11 @@ def main(argv=None):
                 break
         fn = '补弱练习-' + safe_name(nm) + '.docx'
         doc.save(os.path.join(personal, fn))
-        per.append({'name': nm, 'file': '个人练习/' + fn, 'sections': [s.get('label') for s in pick]})
+        per.append({'name': nm, 'file': '个人练习/' + fn, 'sections': [s.get('label') for s in pick], 'originals': len([it for it in original_items if float(it.get('lost') or 0) > 0])})
     manifest = {'subject': subj, 'exam': exam, 'className': cls, 'generatedAt': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), 'teacherDoc': teach_name, 'studentDoc': stud_name, 'classFiles': files, 'perStudent': per, 'count': len(per), 'sections': [s.get('label') for s in ordered]}
     with open(os.path.join(out_dir, 'manifest.json'), 'w', encoding='utf-8') as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
-    print(f'✅ {subj}同类型变式：{len(ordered)} 个板块；教师版/学生版已生成；个人练习 {len(per)} 份 → {out_dir}')
+    print(f'✅ {subj}同类型变式：{len(ordered)} 个板块；教师版/学生版已生成；个人练习 {len(per)} 份（含原题重做） → {out_dir}')
     return 0
 
 if __name__ == '__main__':

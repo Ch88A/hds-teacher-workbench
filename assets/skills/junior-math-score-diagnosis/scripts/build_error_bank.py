@@ -178,16 +178,26 @@ def main(argv=None):
             Image = None
         crops = json.load(open(a.crops, encoding="utf-8-sig"))
         for no, c in crops.items():
-            if not os.path.exists(os.path.join(qdir, f"第{no}题.json")):
+            # 合并题（如 16-20）在错题库里会展开成单题卡：把这整块原卷图分别裁给每个小题卡，避免“暂无截图”。
+            targets = []
+            if '-' in str(no):
+                try:
+                    _lo, _hi = [int(x) for x in str(no).split('-')[:2]]
+                    targets = [str(n) for n in range(_lo, _hi + 1) if os.path.exists(os.path.join(qdir, f'第{n}题.json'))]
+                except Exception:
+                    targets = []
+            elif os.path.exists(os.path.join(qdir, f'第{no}题.json')):
+                targets = [str(no)]
+            if not targets:
                 continue
-            box = c.get("box") if isinstance(c, dict) else c
-            page = (c.get("page") if isinstance(c, dict) else 1) or 1
+            box = c.get('box') if isinstance(c, dict) else c
+            page = (c.get('page') if isinstance(c, dict) else 1) or 1
             if not box or Image is None:
                 continue
-            page_img = os.path.join(root, "原卷", pages[min(int(page) - 1, len(pages) - 1)])
+            page_img = os.path.join(root, '原卷', pages[min(int(page) - 1, len(pages) - 1)])
             if not os.path.exists(page_img):
                 continue
-            src_im = Image.open(page_img).convert("L")
+            src_im = Image.open(page_img).convert('L')
             x0, y0, x1, y1 = (int(v) for v in box)
 
             def _empty(y):
@@ -204,17 +214,18 @@ def main(argv=None):
                             return cand
                 return y
 
-            y0, y1 = _snap(y0), _snap(y1)
-            if y1 - y0 < 12:
-                y0, y1 = int(box[1]), int(box[3])
-            im = src_im.crop((x0, y0, x1, y1))
-            out_png = os.path.join(qdir, f"第{no}题.png")
-            im.save(out_png)
-            qj = os.path.join(qdir, f"第{no}题.json")
-            if os.path.exists(qj):
-                d = json.load(open(qj, encoding="utf-8"))
-                d["image"] = os.path.basename(out_png)
-                json.dump(d, open(qj, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+            sy0, sy1 = _snap(y0), _snap(y1)
+            if sy1 - sy0 < 12:
+                sy0, sy1 = int(box[1]), int(box[3])
+            im = src_im.crop((x0, sy0, x1, sy1))
+            for one in targets:
+                out_png = os.path.join(qdir, f'第{one}题.png')
+                im.save(out_png)
+                qj = os.path.join(qdir, f'第{one}题.json')
+                if os.path.exists(qj):
+                    dj = json.load(open(qj, encoding='utf-8'))
+                    dj['image'] = os.path.basename(out_png)
+                    json.dump(dj, open(qj, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
 
     data = {"exam": exam_name, "generated": date.today().isoformat(),
             "threshold": errors.get("threshold", 0.3), "count": len(index),
