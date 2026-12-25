@@ -51,6 +51,7 @@ def norm_header(s):
     s = re.sub(r"[（(][^（）()]*[）)]", "", s)
     s = re.sub(r"\s+", "", s)
     s = s.replace("\u3000", "")
+    s = s.replace("的", "")
     s = re.sub(r"[*＊:：、，,。.\-_—/\\|【】\[\]\"\'“”‘’ ]+", "", s)
     s = s.replace("与否", "").replace("是否", "") if False else s
     return s.upper()
@@ -59,101 +60,192 @@ def load_cols(path):
     with open(path, encoding="utf-8-sig") as f:
         return json.load(f)
 
+def _all_cols_for_import(cols):
+    return list(cols) + [
+        {'key': 'rollNo', 'label': '学籍号', 'aliases': ['学籍编号', '学生学籍号', '全国学籍号', '国网学籍号', '安徽学籍号', '学籍号码', '学籍ID', '学籍id']},
+    ]
+
 def build_alias_map(cols):
     am = {}
-    for col in cols:
-        for a in [col.get("label", ""), col.get("key", "")] + list(col.get("aliases") or []):
+    for col in _all_cols_for_import(cols):
+        for a in [col.get('label', ''), col.get('key', '')] + list(col.get('aliases') or []):
             n = norm_header(a)
-            if n and n not in am: am[n] = col["key"]
+            if n and n not in am: am[n] = col['key']
     return am
 
 def norm_cell(v):
-    if v is None: return ""
+    if v is None: return ''
     if isinstance(v, (datetime.datetime, datetime.date)):
-        return v.strftime("%Y-%m-%d")
-    if isinstance(v, bool): return "是" if v else "否"
+        return v.strftime('%Y-%m-%d')
+    if isinstance(v, bool): return '是' if v else '否'
     if isinstance(v, int): return str(v)
     if isinstance(v, float):
         if v.is_integer(): return str(int(v))
-        return ("%.6f" % v).rstrip("0").rstrip(".")
-    s = str(v).replace("\r\n", "\n").replace("\r", "\n")
+        return ('%.6f' % v).rstrip('0').rstrip('.')
+    s = str(v).replace('\r\n', '\n').replace('\r', '\n')
     return s.strip()
 
 def read_csv(path):
-    raw = open(path, "rb").read()
-    if raw.startswith(b"\xef\xbb\xbf"): raw = raw[3:]
-    for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk", "utf-16"):
+    raw = open(path, 'rb').read()
+    if raw.startswith(b'\xef\xbb\xbf'): raw = raw[3:]
+    for enc in ('utf-8-sig', 'utf-8', 'gb18030', 'gbk', 'utf-16'):
         try:
             txt = raw.decode(enc); break
         except Exception: txt = None
-    if txt is None: txt = raw.decode("utf-8", errors="replace")
-    first = ""
+    if txt is None: txt = raw.decode('utf-8', errors='replace')
+    first = ''
     for ln in txt.splitlines():
         if ln.strip(): first = ln; break
-    delim = "\t" if "\t" in first else (";" if first.count(";") > first.count(",") else ",")
+    delim = '\t' if '\t' in first else (';' if first.count(';') > first.count(',') else ',')
     rows = list(csv.reader(io.StringIO(txt), delimiter=delim))
-    return [r for r in rows], "CSV"
+    return rows, 'CSV'
 
 def read_xlsx(path):
+    '读取工作簿内全部工作表（最多 12 个）；很多学生信息表把基础信息与学籍/身份证信息放在不同 sheet。'
     wb = load_workbook(path, data_only=True, read_only=True)
-    best = None
-    for ws in wb.worksheets[:4]:
-        rows = [];
+    sheets = []; names = []
+    for ws in wb.worksheets[:12]:
+        names.append(ws.title); rows = []
         for i, row in enumerate(ws.iter_rows(values_only=True)):
             if i > 3000: break
             rows.append([norm_cell(v) for v in row])
-        best = best or (ws.title, rows)
-    return [best[1]], [best[0]]
+        sheets.append(rows)
+    return sheets, names
+
+def _header_variants(n):
+    out = [n]
+    for pre in ('学生本人', '学生', '本人', '该生'):
+        if n.startswith(pre) and len(n) > len(pre) + 1: out.append(n[len(pre):])
+    for v in list(out):
+        for suf in ('详细信息', '基本信息', '信息', '资料'):
+            if v.endswith(suf) and len(v) > len(suf) + 1: out.append(v[:-len(suf)])
+    return list(dict.fromkeys(out))
+
+def match_header(cell, cols, amap):
+    '表头匹配：精确/同义别名优先；再按包含关系做同类型模糊匹配，防止把“学籍号/父亲身份证”误填到别的字段。'
+    n = norm_header(cell)
+    if not n: return None
+    if n in amap: return amap[n]
+    variants = _header_variants(n)
+    allcols = _all_cols_for_import(cols)
+    cands = []
+    for col in allcols:
+        key = col['key']
+        for alias in [col.get('label', '')] + list(col.get('aliases') or []):
+            an = norm_header(alias)
+            if not an: continue
+            for v in variants:
+                if v == an: return key
+                if len(an) >= 2 and (an in v or v in an):
+                    if ('号' in v or '编号' in v) and key == 'rollStatus': continue
+                    role = ('父亲' if '父' in v else '') + ('母亲' if '母' in v else '') + ('监护人' if '监护' in v else '') + ('家长' if '家长' in v else '')
+                    kl = key.lower()
+                    key_role = ('父亲' if '父' in kl else '') + ('母亲' if '母' in kl else '') + ('监护人' if '监护' in kl else '') + ('家长' if '家长' in kl else '')
+                    if role and key_role and role != key_role: continue
+                    if role and key in ('guardianPhone', 'parentContact') and key_role == '': continue
+                    if key == 'guardianPhone' and ('父' in v or '母' in v): continue
+                    if key == 'parentContact' and ('父' in v or '母' in v): continue
+                    score = min(len(an), len(v)) / float(max(len(an), len(v))) + (0.12 if v.startswith(an) else 0.0)
+                    cands.append((score, key, an))
+    if not cands: return None
+    cands.sort(reverse=True)
+    best = cands[0]
+    if best[0] < 0.55: return None
+    for sc, key, an in cands[1:]:
+        if key != best[1] and sc >= best[0] - 0.04: return None
+    return best[1]
+
+def _detect_sheet(rows, cols, amap):
+    best_i = -1; best_score = 0; best_cols = []
+    for i, row in enumerate(rows[:30]):
+        cols_i = []
+        for j, cell in enumerate(row):
+            if not str(cell or '').strip(): continue
+            k = match_header(cell, cols, amap)
+            if not k: continue
+            cols_i.append({'index': j, 'key': k, 'source': str(cell).strip()})
+        score = len(set(c['key'] for c in cols_i)) + (3 if any(c['key'] == 'name' for c in cols_i) else 0)
+        if score > best_score: best_score = score; best_i = i; best_cols = cols_i
+    ok = best_i >= 0 and any(c['key'] == 'name' for c in best_cols) and len(set(c['key'] for c in best_cols)) >= 2
+    return ok, best_i, best_cols
 
 def read_rows(path, cols):
     ext = os.path.splitext(path)[1].lower()
     amap = build_alias_map(cols)
-    if ext == ".csv":
-        sheets = [read_csv(path)[0]]; sheet_names = ["CSV"]; fmt = "csv"
-    elif ext in (".xlsx", ".xlsm"):
-        sheets = read_xlsx(path)[0]; wb = load_workbook(path, read_only=True); sheet_names = wb.sheetnames; fmt = "xlsx"
-    elif ext == ".xls":
+    if ext == '.csv':
+        sheets = [read_csv(path)[0]]; sheet_names = ['CSV']; fmt = 'csv'
+    elif ext in ('.xlsx', '.xlsm'):
+        sheets, sheet_names = read_xlsx(path); fmt = 'xlsx'
+    elif ext == '.xls':
         try:
             import xlrd
         except Exception:
-            raise ValueError("暂不支持旧版 .xls，请在 WPS/Excel 中另存为 .xlsx 或 .csv 后再导入")
-        book = xlrd.open_workbook(path); sh = book.sheet_by_index(0); sheet_names = [sh.name]; fmt = "xls"
+            raise ValueError('暂不支持旧版 .xls，请在 WPS/Excel 中另存为 .xlsx 或 .csv 后再导入')
+        book = xlrd.open_workbook(path); sh = book.sheet_by_index(0); sheet_names = [sh.name]; fmt = 'xls'
         allrows = []
         for r in range(min(sh.nrows, 3000)): allrows.append([norm_cell(sh.cell_value(r, c)) for c in range(sh.ncols)])
         sheets = [allrows]
     else:
-        raise ValueError("只支持 .xlsx / .xlsm / .csv（.xls 需另存为 .xlsx）")
-    # 选择表头行：匹配到最多已知列名、且在任意非空行中最靠前的行；优先前 20 行、至少 3 个匹配
-    best_i = -1; best_score = 0; best_cols = []
-    rows0 = sheets[0] if sheets else []
-    for i, row in enumerate(rows0[:25]):
-        cols_i = []; seen = {}
-        for j, cell in enumerate(row):
-            n = norm_header(cell)
-            if not n or n not in amap: continue
-            k = amap[n]
-            if k in seen: continue
-            seen[k] = j; cols_i.append({"index": j, "key": k})
-        score = len(cols_i) + (2 if any(c["key"] == "name" for c in cols_i) else 0)
-        if score > best_score: best_score = score; best_i = i; best_cols = cols_i
-    if best_i < 0 or best_score < 3 or not any(c["key"] == "name" for c in best_cols):
-        raise ValueError("没有识别到有效的 26 列表头（至少需要 3 个已知列，且必须含「学生姓名」）；请使用标准模板或检查表头")
-    header = [norm_cell(x) for x in rows0[best_i]]
-    key_by_idx = {c["index"]: c["key"] for c in best_cols}
-    mapped_cols = [{"index": c["index"], "key": c["key"], "source": header[c["index"]] if c["index"] < len(header) else ""} for c in best_cols]
-    mapped_idx = set(key_by_idx)
-    unmapped_cols = [{"index": j, "source": header[j]} for j in range(len(header)) if j not in mapped_idx and str(header[j]).strip()]
-    out_rows = []
-    for i in range(best_i + 1, len(rows0)):
-        row = rows0[i]
-        vals = {}; raw = {}
-        for j, k in key_by_idx.items():
-            v = row[j] if j < len(row) else ""
-            if str(v).strip() != "": vals[k] = v; raw[k] = v
-        # 整行空白：跳过
-        if not any(str(v).strip() for v in vals.values()): continue
-        out_rows.append({"row": i + 1, "values": vals, "raw": raw})
-    return {"ok": True, "format": fmt, "sheetName": sheet_names[0] if sheet_names else "", "headerRow": best_i + 1, "headers": header, "mappedColumns": mapped_cols, "unmappedColumns": unmapped_cols, "rows": out_rows}
+        raise ValueError('只支持 .xlsx / .xlsm / .csv（.xls 需另存为 .xlsx）')
+    # 每个工作表独立找表头；多个工作表识别到时按姓名合并
+    sheet_plans = []
+    for si, rows0 in enumerate(sheets):
+        ok0, hi, bcols = _detect_sheet(rows0, cols, amap)
+        if ok0: sheet_plans.append((si, rows0, hi, bcols))
+    if not sheet_plans:
+        raise ValueError('没有识别到有效的学生信息表头（需含「学生姓名」及至少 1 个可识别字段）；已尝试同义/同类型表头和全部工作表，请检查表头或使用标准模板')
+    merged = {}; order = []; mapped_cols = []; unmapped_cols = []
+    for si, rows0, hi, bcols in sheet_plans:
+        sn = sheet_names[si] if si < len(sheet_names) else ('Sheet' + str(si + 1))
+        header = [norm_cell(x) for x in rows0[hi]]
+        key_by_idx = {c['index']: c['key'] for c in bcols}
+        idxs_by_key = {}
+        for c in bcols: idxs_by_key.setdefault(c['key'], []).append(c['index'])
+        for c in bcols:
+            mapped_cols.append({'index': c['index'], 'key': c['key'], 'source': header[c['index']] if c['index'] < len(header) else '', 'sheet': sn})
+        for j in range(len(header)):
+            if j not in key_by_idx and str(header[j]).strip():
+                unmapped_cols.append({'index': j, 'source': header[j], 'sheet': sn})
+        seen_occ = {}
+        for i in range(hi + 1, len(rows0)):
+            row = rows0[i]
+            vals = {}; raw = {}
+            for k, idxs in idxs_by_key.items():
+                for j in idxs:
+                    v = row[j] if j < len(row) else ''
+                    if str(v).strip() != '':
+                        vals[k] = v; raw[k] = v; break
+            if not any(str(v).strip() for v in vals.values()): continue
+            nm = str(vals.get('name') or '').strip()
+            if not nm:
+                # 保留空姓名行，让导入预览明确报 NAME_REQUIRED，而不是悄悄跳过（多工作表时也各报各的）
+                mk = ('__blank__', len(order)); merged[mk] = {'row': i + 1, 'values': vals, 'raw': raw, 'sheet': sn, 'sheets': [sn]}; order.append(mk); continue
+            nk = re.sub(r'\s+', '', unicodedata.normalize('NFKC', nm)).upper()
+            occ = seen_occ.get(nk, 0); seen_occ[nk] = occ + 1
+            mk = (nk, occ)
+            if mk not in merged:
+                merged[mk] = {'row': i + 1, 'values': {}, 'raw': {}, 'sheet': sn, 'sheets': [sn]}
+                order.append(mk)
+            tgt = merged[mk]
+            if sn not in tgt['sheets']: tgt['sheets'].append(sn)
+            for k, v in vals.items():
+                if k == 'name':
+                    if not tgt['values'].get('name'): tgt['values']['name'] = v
+                    continue
+                old = tgt['values'].get(k, '')
+                if str(old).strip() == '' and str(v).strip() != '':
+                    tgt['values'][k] = v; tgt['raw'][k] = raw.get(k, v)
+    out_rows = [merged[k] for k in order]
+    for rr in out_rows:
+        if not rr['raw'].get('name') and rr['values'].get('name'): rr['raw']['name'] = rr['values']['name']
+    used_names = [sheet_names[p[0]] for p in sheet_plans]
+    primary_sheet = sheet_names[sheet_plans[0][0]]
+    primary_header = [norm_cell(x) for x in sheet_plans[0][1][sheet_plans[0][2]]]
+    return {'ok': True, 'format': fmt,
+            'sheetName': ('多工作表合并：' + '、'.join(str(s) for s in used_names)) if len(sheet_plans) > 1 else primary_sheet,
+            'headerRow': sheet_plans[0][2] + 1, 'headers': primary_header,
+            'mappedColumns': mapped_cols, 'unmappedColumns': unmapped_cols, 'rows': out_rows,
+            'sheetsUsed': [{'name': sheet_names[p[0]], 'headerRow': p[2] + 1, 'mapped': len(p[3]), 'rows': len(p[1]) - p[2] - 1} for p in sheet_plans]}
 
 def style_sheet(ws, cols, data_rows, template=False):
     ncol = len(cols); last = 1 + len(data_rows)
@@ -178,13 +270,14 @@ def style_sheet(ws, cols, data_rows, template=False):
             wide = bool(col.get("wide"))
             c.alignment = Alignment(horizontal=("left" if wide else "center"), vertical="center", wrap_text=wide)
         ws.row_dimensions[r].height = 22
-    # 即使模板无数据，也给后续 400 行套用青绿底纹和边框（便于直接在模板填写）
-    fill_row = 2 + len(data_rows)
-    for r in range(fill_row, max(fill_row + 200, 400)):
-        fill = PatternFill("solid", fgColor=("F7FCFB" if (r - 2) % 2 == 0 else "FFFFFF"))
-        for j in range(1, ncol + 1):
-            c = ws.cell(row=r, column=j)
-            c.fill = fill; c.border = border; c.font = Font(name=FONT_CN, size=10, color="22353A")
+    # 只有模板才预铺 400 行空白底纹；实际导出（尤其“只下载当前页面”）必须严格只有真实数据行，不能多带 200 个空行
+    if template:
+        fill_row = 2 + len(data_rows)
+        for r in range(fill_row, max(fill_row + 200, 400)):
+            fill = PatternFill("solid", fgColor=("F7FCFB" if (r - 2) % 2 == 0 else "FFFFFF"))
+            for j in range(1, ncol + 1):
+                c = ws.cell(row=r, column=j)
+                c.fill = fill; c.border = border; c.font = Font(name=FONT_CN, size=10, color="22353A")
     ws.freeze_panes = "B2"
     ws.auto_filter.ref = f"A1:{get_column_letter(ncol)}{max(last, 2)}"
     for key, formula in [("gender", '"男,女"'), ("boarding", '"是,否"'), ("smallTable", '"是,否"'), ("leftBehind", '"是,否"'), ("migrant", '"是,否"')]:
