@@ -143,6 +143,94 @@ def read_paper_text(paths):
 
 STOP = set('the a an and or but to of in on at for from with as by is are was were be been being this that these those it its he she they we you i my your his her their our not no do does did have has had can could may might will would should must what which who whom whose when where why how than then so if because about into over after before also more most some any many much very there here one two three first second last'.split())
 
+# 参考答案：仅用于当前学科；先做内容相关性守卫，避免把数学答案误用于英语等学科。
+ANSWER_CUES = {
+    '语文': ['语文','作文','阅读','文言','古诗','默写','修辞','描写','赏析','小说','散文','说明文','议论文','字音','字形','病句','名著','标点','衔接'],
+    '物理': ['物理','实验','电路','电压','电流','电阻','电功率','压强','浮力','重力','机械','物态','比热容','欧姆','透镜','惯性','二力平衡','动能','势能'],
+    '化学': ['化学','化学式','方程式','溶液','氧气','二氧化碳','金属','酸碱盐','配平','化合价','质量分数','催化剂','燃烧','溶解度','过滤','蒸发'],
+    '道法': ['道德与法治','道德','法治','宪法','权利','义务','社会','国家','法律','未成年人','文明','发展','观点','建议','启示','材料','个人','集体'],
+    '历史': ['历史','朝代','战争','革命','改革','世纪','年代','事件','意义','影响','材料','史实','文明','变法','运动','条约','王朝','时期'],
+}
+OTHER_SUBJECTS = ['数学','语文','英语','物理','化学','历史','道法','道德与法治','政治']
+
+def read_answer_text(paths):
+    texts, used, skipped = [], [], []
+    for p in (paths or []):
+        if not p or not os.path.exists(p):
+            continue
+        ext = os.path.splitext(p)[1].lower(); t = ''
+        try:
+            if ext == '.pdf':
+                import fitz
+                doc = fitz.open(p)
+                t = '\n'.join((pg.get_text('text') or '') for pg in doc)
+                doc.close()
+            elif ext in ('.txt', '.md'):
+                with open(p, 'r', encoding='utf-8-sig', errors='ignore') as f:
+                    t = f.read()
+            elif ext == '.docx':
+                import zipfile, html
+                with zipfile.ZipFile(p) as z:
+                    xml = z.read('word/document.xml').decode('utf-8', 'ignore')
+                t = html.unescape(re.sub(r'<[^>]+>', '', re.sub(r'</w:p>', '\n', xml)))
+        except Exception:
+            continue
+        if t.strip():
+            texts.append(t); used.append(os.path.basename(p))
+        else:
+            skipped.append(os.path.basename(p))
+    return '\n'.join(texts), used, skipped
+
+def answer_relevant(subj_label, text, paths):
+    t = str(text or '')
+    if not t.strip():
+        return False, '答案文件未能抽取到文字（可能是扫描图片，无文字层），未用于学科解析'
+    base = ' '.join(os.path.basename(str(p)) for p in (paths or []))
+    key = profile_of(subj_label)[0]
+    if key == '英语':
+        letters = len(re.findall(r'[A-Za-z]', t)); cjk = len(re.findall(r'[\u4e00-\u9fff]', t)); nonspace = len(re.sub(r'\s+', '', t)) or 1
+        others = [n for n in OTHER_SUBJECTS if n != '英语' and n in base]
+        if others:
+            return False, '答案文件名指向其他学科（' + '、'.join(others) + '），未用于英语解析'
+        if letters >= 30 and letters >= max(20, cjk * 0.9) and letters >= nonspace * 0.22:
+            return True, ''
+        return False, '答案内容看起来不是英语答案（英文内容不足或混入其他学科内容），未用于英语解析'
+    cues = ANSWER_CUES.get(key) or []
+    hits = [c for c in cues if c in t]
+    explicit = (key in t) or (key == '道法' and ('道德与法治' in t or '政治' in t))
+    others = [n for n in OTHER_SUBJECTS if n != key and n in t and (n not in ('道法', '道德与法治', '政治') or key != '道法')]
+    if others and not explicit:
+        return False, '答案内容出现其他学科标记（' + '、'.join(others[:3]) + '），未用于当前学科解析'
+    if explicit or len(hits) >= 2:
+        return True, ''
+    return False, '答案内容与当前学科不匹配（缺少' + key + '学科特征），未用于解析'
+
+def parse_answer_items(text, subject=''):
+    t = str(text or '').replace('\r', '\n')
+    seen = {}
+    for raw in t.split('\n'):
+        line = re.sub(r'[ \t]+', ' ', raw).strip()
+        if not line:
+            continue
+        inline = list(re.finditer(r'(?<!\d)(\d{1,2})\s*[.、．]\s*([A-D])(?![A-Za-z])', line))
+        if len(inline) >= 2:
+            for m in inline:
+                seen.setdefault(m.group(1), m.group(2))
+            continue
+        m2 = re.match(r'^(\d{1,2})\s*[-~—至]\s*(\d{1,2})\s*[:：.、]?\s*([A-Da-d]{2,})\s*$', line)
+        if m2:
+            a, b = int(m2.group(1)), int(m2.group(2)); letters = m2.group(3).upper()
+            if b - a + 1 == len(letters):
+                for i, ch in enumerate(letters):
+                    seen.setdefault(str(a + i), ch)
+                continue
+        m = re.match(r'^(\d{1,2})\s*[.、．:：)）]\s*(.+)$', line)
+        if m:
+            no, val = m.group(1), m.group(2).strip()
+            if val and re.sub(r'[^\w\u4e00-\u9fff]+', '', val):
+                seen.setdefault(no, val[:900])
+    return [{'no': k, 'answer': v} for k, v in sorted(seen.items(), key=lambda kv: (int(kv[0]) if kv[0].isdigit() else 999, kv[0]))][:100]
+
 def extract_vocab(text, limit=18):
     if not text:
         return []
@@ -300,6 +388,25 @@ def main(argv=None):
                 _pf.write(ptext[:200000])
     except Exception:
         pass
+    atext, used_answers, skipped_answers = read_answer_text(a.answer)
+    answer_used = False; answer_ignored_reason = ''; answer_key = []
+    try:
+        if atext:
+            _at = os.path.join(os.path.dirname(os.path.abspath(a.out)) or '.', 'answer_text.txt')
+            with open(_at, 'w', encoding='utf-8') as _af:
+                _af.write(atext[:200000])
+    except Exception:
+        pass
+    if a.answer:
+        if atext.strip():
+            _rel, _why = answer_relevant(subj_label, atext, a.answer)
+            if _rel:
+                answer_used = True
+                answer_key = parse_answer_items(atext, subj_label)
+            else:
+                answer_ignored_reason = _why
+        else:
+            answer_ignored_reason = '答案文件未能抽取到文字（扫描图片/无文字层）' + (('：' + '、'.join(skipped_answers)) if skipped_answers else '')
     vocab = extract_vocab(ptext) if subj_label == '英语' else []
     writing_prompt = extract_writing_prompt(ptext) if subj_label == '英语' else ''
     overview = []
@@ -311,7 +418,12 @@ def main(argv=None):
     if priority_sections:
         overview.append('第一讲：' + ' → '.join(f"{s['label']}（失 {s['lost']} 分）" for s in priority_sections[:3]) + '。')
     overview.append(prof.get('mantra') or '')
-    out = {'subject': subj_label, 'subject_key': profile_key, 'generated_at': __import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M'), 'exam': {'name': exam.get('name') or '', 'full_score': full, 'students': n, 'avg': avg_all, 'rate': pct(rate_all), 'pass_line': cs.get('pass_line'), 'good_line': cs.get('good_line'), 'top_line': cs.get('top_line')}, 'overview': [x for x in overview if x], 'sections': sections, 'priority_sections': priority_sections, 'high_freq_points': hf, 'teaching_plan': plan, 'tiers': tier_rows, 'student_actions': student_actions, 'vocab_high_freq': vocab, 'writing_prompt': writing_prompt, 'paper_text_pdfs': used_pdfs, 'band_bands': cs.get('bands') or {}}
+    if a.answer:
+        if answer_used:
+            overview.append('已读取参考答案：' + ('、'.join(used_answers) or '上传答案') + '，答案要点已用于错题库/解析与报告（仅当前学科）。')
+        else:
+            overview.append('参考答案未用于解析：' + (answer_ignored_reason or '答案与当前学科不匹配') + '。')
+    out = {'subject': subj_label, 'subject_key': profile_key, 'generated_at': __import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M'), 'exam': {'name': exam.get('name') or '', 'full_score': full, 'students': n, 'avg': avg_all, 'rate': pct(rate_all), 'pass_line': cs.get('pass_line'), 'good_line': cs.get('good_line'), 'top_line': cs.get('top_line')}, 'overview': [x for x in overview if x], 'sections': sections, 'priority_sections': priority_sections, 'high_freq_points': hf, 'teaching_plan': plan, 'tiers': tier_rows, 'student_actions': student_actions, 'vocab_high_freq': vocab, 'writing_prompt': writing_prompt, 'paper_text_pdfs': used_pdfs, 'answer_sources': used_answers, 'answer_used': answer_used, 'answer_ignored_reason': answer_ignored_reason, 'answer_key': answer_key, 'answer_excerpt': (re.sub(r'\s+', ' ', atext).strip()[:1600] if answer_used else ''), 'band_bands': cs.get('bands') or {}}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or '.', exist_ok=True)
     topics_items = []
     for it in items:

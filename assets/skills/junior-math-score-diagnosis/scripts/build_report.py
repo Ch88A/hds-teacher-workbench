@@ -375,6 +375,16 @@ def add_english_expert_docx(doc, expert):
     wp = expert.get('writing_prompt') or ''
     if wp:
         para(doc, "书面表达原题（审题用）：" + wp, BODY, 8.8, False, GRAY, before=4, after=2)
+    ak = expert.get('answer_key') or []
+    if expert.get('answer_used') and (ak or expert.get('answer_excerpt')):
+        para(doc, "（六）参考答案要点（来自上传答案文件，用于原卷订正与讲评）", HEAD, 10.5, True, DARK, before=8, after=3)
+        if ak:
+            for x in ak[:30]:
+                para(doc, '第' + str(x.get('no')) + '题：' + str(x.get('answer') or '')[:320], BODY, 8.8, False, DARK, after=2)
+            if len(ak) > 30:
+                para(doc, '（其余 ' + str(len(ak) - 30) + ' 题答案见 answer_text.txt）', BODY, 8.4, False, GRAY, after=2)
+        else:
+            para(doc, str(expert.get('answer_excerpt') or '')[:1200], BODY, 8.8, False, DARK, after=2)
 
 
 def add_english_expert_xlsx(wb, expert, head_fill, head_font, border, wrap, full=120):
@@ -423,6 +433,11 @@ def add_english_expert_xlsx(wb, expert, head_fill, head_font, border, wrap, full
     sheet(f'{_esubj}四周行动', ['周次', '主攻', '课堂/作业动作', '可检测目标'], rows, [12, 28, 68, 44])
     if expert.get('vocab_high_freq'):
         sheet(f'{_esubj}高频词', ['单词', '原卷出现次数'], [[x.get('word'), x.get('count')] for x in expert.get('vocab_high_freq')], [16, 16])
+    if expert.get('answer_used') and (expert.get('answer_key') or expert.get('answer_excerpt')):
+        arows = [[x.get('no'), x.get('answer')] for x in (expert.get('answer_key') or [])]
+        if not arows:
+            arows = [['摘要', expert.get('answer_excerpt')]]
+        sheet(f'{_esubj}参考答案', ['题号', '参考答案'], arows, [12, 100])
 
 
 def build_docx(d, manifest, commentary, out, class_paper=None, english_expert=None):

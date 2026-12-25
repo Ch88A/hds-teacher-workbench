@@ -40,6 +40,10 @@ def main(argv=None):
             item_sec[str(no)] = sec
     students = [s for s in (sc.get('students') or []) if not s.get('absent')]
     dg_students = {str(x.get('name')): x for x in (dg.get('students') or [])}
+    answer_map = {}
+    for x in (ex.get('answer_key') or []):
+        if isinstance(x, dict) and x.get('no') is not None:
+            answer_map[str(x.get('no'))] = str(x.get('answer') or '')
     cards = []
     for it in (dg.get('item_stats') or []):
         rate = it.get('rate')
@@ -65,10 +69,11 @@ def main(argv=None):
             ds = dg_students.get(str(st.get('name'))) or {}
             lost_rows.append({'name': str(st.get('name') or ''), 'got': got, 'lost': lost, 'total': st.get('total')})
         lost_rows.sort(key=lambda x: (-x['lost'], x['name']))
+        ans = answer_map.get(no, '')
         info = (f"第{no}题 · {label}\n"
                 f"题型：{it.get('type') or '—'}｜满分：{full:g} 分｜班级得分率：{round(float(rate) * 100, 1)}%｜零分 {sum(1 for x in lost_rows if x['got'] <= 0)} 人｜失分 {sum(x['lost'] for x in lost_rows):g} 分\n"
-                f"说明：{subj}学科未做原卷裁图，题干请对照原卷；本题已归入「{label}」错题，可在同类型变式题组中做同考点训练。")
-        card = {'no': no, 'topic': label, 'type': it.get('type') or '', 'full': full, 'class_rate': float(rate), 'avg': round(full * float(rate), 2), 'students': lost_rows[:20], 'lost_students': len(lost_rows), 'lost_points_total': round(sum(x['lost'] for x in lost_rows), 2), 'image': '', 'text': info, 'text_kind': 'info', 'section_key': key, 'section': label, 'subject': subj, 'examName': exam}
+                f"说明：{subj}学科未做原卷裁图，题干请对照原卷；本题已归入「{label}」错题，可在同类型变式题组中做同考点训练。" + (('\n参考答案：' + ans[:500]) if ans else ''))
+        card = {'no': no, 'topic': label, 'type': it.get('type') or '', 'full': full, 'class_rate': float(rate), 'avg': round(full * float(rate), 2), 'students': lost_rows[:20], 'lost_students': len(lost_rows), 'lost_points_total': round(sum(x['lost'] for x in lost_rows), 2), 'image': '', 'text': info, 'text_kind': 'info', 'section_key': key, 'section': label, 'subject': subj, 'examName': exam, 'answer': ans, 'answer_source': ('上传答案' if ans else '')}
         cards.append(card)
     out = a.out
     qdir = os.path.join(out, '题目'); os.makedirs(qdir, exist_ok=True)

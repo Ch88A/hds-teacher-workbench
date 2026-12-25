@@ -66,6 +66,8 @@ def main(argv=None):
     ap.add_argument("--out", default="错题库")
     ap.add_argument("--pages-dir", help="原卷整页图目录（可选，复制进错题库）")
     ap.add_argument("--crops", help='逐题裁切坐标 JSON：{"23":{"page":2,"box":[x0,y0,x1,y1]}}')
+    ap.add_argument("--answers", help='可选：参考答案 JSON（{no: answer} 或 [{no,answer}]），只用于当前学科原卷错题卡')
+    ap.add_argument("--subject", default="", help="学科（写入错题卡，供前端/同步区分）")
     ap.add_argument("--keep-students", type=int, default=12, help="每题留多少条学生失分记录")
     a = ap.parse_args(argv)
 
@@ -93,6 +95,19 @@ def main(argv=None):
             errors = json.load(f)
     with open(a.paper, encoding="utf-8-sig") as f:
         paper = json.load(f)
+    answer_map = {}
+    if a.answers and os.path.exists(a.answers):
+        try:
+            _aj = json.load(open(a.answers, encoding="utf-8-sig"))
+            if isinstance(_aj, dict):
+                for _k, _v in _aj.items():
+                    answer_map[str(_k)] = str(_v.get('answer') if isinstance(_v, dict) else _v)
+            elif isinstance(_aj, list):
+                for _x in _aj:
+                    if isinstance(_x, dict) and _x.get('no') is not None:
+                        answer_map[str(_x.get('no'))] = str(_x.get('answer') or '')
+        except Exception:
+            answer_map = {}
 
     exam_name = safe(a.exam)
     root = os.path.join(os.path.abspath(a.out), exam_name)
@@ -130,8 +145,9 @@ def main(argv=None):
                 "exam": exam_name,
                 "stem": "",
                 "image_only": True,
+                "subject": a.subject or "",
                 "options": [],
-                "answer": "",
+                "answer": str(answer_map.get(one, answer_map.get(no, "")) or ""),
                 "analysis": "",
                 "source": {"paper": "原卷", "note": "题干/答案可照原卷录入，或由模型转写"},
             }
