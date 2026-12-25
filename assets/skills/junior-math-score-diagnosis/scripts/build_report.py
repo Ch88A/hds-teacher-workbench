@@ -440,7 +440,54 @@ def add_english_expert_xlsx(wb, expert, head_fill, head_font, border, wrap, full
         sheet(f'{_esubj}参考答案', ['题号', '参考答案'], arows, [12, 100])
 
 
-def build_docx(d, manifest, commentary, out, class_paper=None, english_expert=None):
+def add_answer_preview_docx(doc, d, answer_dir):
+    """Word 附录：把已匹配的答题卡缩略图按 3 列嵌入报告正文，避免只有 Excel 有图。"""
+    if not answer_dir or not os.path.isdir(answer_dir):
+        return 0
+    try:
+        from PIL import Image as _PIL
+    except Exception:
+        return 0
+    index = {}
+    for dname in os.listdir(answer_dir):
+        m = re.match(r"^(\d+)_(.+)$", dname)
+        p = os.path.join(answer_dir, dname, "p01.jpg")
+        if m and os.path.isfile(p):
+            index[m.group(1)] = p
+            index.setdefault("name:" + m.group(2), p)
+    rows = []
+    for st in (d.get("students") or []):
+        if st.get("absent"):
+            continue
+        p = index.get(str(st.get("id"))) or index.get("name:" + str(st.get("name")))
+        if p:
+            rows.append((st, p))
+    if not rows:
+        return 0
+    doc.add_page_break()
+    h1(doc, "附：答题卡影像（批改后缩略图）")
+    para(doc, "共嵌入 " + str(len(rows)) + " 张已匹配的答题卡缩略图；原始大图可在 Excel 的「答题卡」页点击「查看原图」。", BODY, 9, False, GRAY, None, 4)
+    table = doc.add_table(rows=0, cols=3)
+    for j in range(0, len(rows), 3):
+        cells = table.add_row().cells
+        for k in range(3):
+            if j + k >= len(rows):
+                continue
+            st, p = rows[j + k]
+            cp = cells[k].paragraphs[0]
+            cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            try:
+                cp.add_run().add_picture(p, width=Cm(4.8))
+            except Exception:
+                cp.add_run("（图片嵌入失败）")
+            cap = cells[k].add_paragraph()
+            cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            rr = cap.add_run(str(st.get("id") or "") + " " + str(st.get("name") or ""))
+            set_run(rr, "答题卡", size=8, color=GRAY)
+    return len(rows)
+
+
+def build_docx(d, manifest, commentary, out, class_paper=None, english_expert=None, answer_dir=None):
     set_link_base(out)
     doc = Document()
     st = doc.styles["Normal"]
@@ -732,6 +779,11 @@ def build_docx(d, manifest, commentary, out, class_paper=None, english_expert=No
                 para(doc, "· " + line[1:].strip(), BODY, 9, after=2)
             else:
                 para(doc, line, BODY, 9, after=3)
+
+    try:
+        add_answer_preview_docx(doc, d, answer_dir)
+    except Exception:
+        pass
 
     # 页脚页码
     footer = sec.footer.paragraphs[0]
@@ -1590,7 +1642,7 @@ def main(argv=None):
     made = []
     _subject = str((d.get("exam") or {}).get("subject") or "数学").strip() or "数学"
     if a.only in (None, "docx") and a.out_docx:
-        made.append(build_docx(d, manifest, commentary, a.out_docx, a.class_paper, english_expert))
+        made.append(build_docx(d, manifest, commentary, a.out_docx, a.class_paper, english_expert, a.answer_dir))
     if a.only in (None, "xlsx") and a.out_xlsx:
         _sr = parse_school_rank(a.school_rank, _subject) if a.school_rank and os.path.exists(a.school_rank) else {}
         _pt, _pr = {}, {}
