@@ -663,3 +663,35 @@
 - 测试：english-flow-fixes ALL PASS；英语无原卷回退专项：26 项功能全 PASS（仅单科 LLM 调用次数断言按全量 5 次而失败，单科 4 次）；english-paper-crop 最后完整跑 38 PASS/1 FAIL（唯一 FAIL 为同步 answer 字段），已修 normalize 映射并单测通过；数学回归未重跑（分支仅门控，math 原逻辑保留）；六门全量未重跑。
 - 已知限制：真实英语原卷未验证（合成 3 页 81 题文本层卷实测 11/11 crop）；扫描版英语依赖 pdf_ocr_split 仅识别 1–30 题，建议优先上传文字版 PDF；复杂排版文本层坐标可能需调优。
 - 版本 2.11.0；技能 0.34.0。
+
+- v2.11.0 已发布 Latest：release id 496922389；release commit 1d94996；asset 3,684,038 字节 / SHA-256 f5944697a0f88b1e00c6cf8b973e9b174c46e51f518de7a4f1c8368331d27275；alias 工作流 51723453484 success；旧 v2.10.0 Release 已删，仅保留 v2.11.0。
+
+
+## 五十二、2026-12-25 v2.12.0-local.1 本地预览（未发布，按用户要求先不发布）
+
+- 成绩分析：取消“有没有答题卡”步骤/弹窗；答题卡继续由七天网络自动下载；所有学科仅依次询问原卷、答案。
+- 学生信息页重做为 26 列名册（序号/学籍/学生姓名/性别/身份证号码/出生日期/年龄/是否住宿/小饭桌/留守儿童/监护人/与学生关系/联系方式/随迁子女/经济困难/家庭情况/家庭地址/父亲姓名/父亲电话/父亲身份证号码/母亲姓名/母亲电话/母亲身份证号码/家长联系电话/账户名/账号）；“目前亲姓名”“家长身份证号码”按笔误规范为母亲姓名/母亲身份证号码。旧“学生信息总览”可直接进入同一名册（保留返回入口）；主页面内置班级切换、导入表格、下载标准模板、下载 Excel、WPS 打开、新增学生、编辑/删除。
+- 学生档案新增字段：relation、migrant、economic、parentContact（核心），age（可派生/导入，不计核心）；STUDENT_API_VERSION=5；标签更新；小饭桌=是 时名称/地址/楼层改为选填（保留字段）。
+- 导入：POST /student/import/preview | /commit，GET/POST /student/import/template；scripts/student_info.py（openpyxl，.xlsx/.xlsm/.csv；.xls 提示另存为 .xlsx）；智能识别表头/标题行/别名/空格/乱序/CSV；严格校验（身份证校验位、出生日期与身份证一致、年龄、电话、是否项、银行账号、父母身份证、重名、空姓名、覆盖提醒、缺失学生）；预览弹窗列出问题，可下载模板/重选/忽略问题直接导入（有效字段写入、问题字段跳过、缺失学生新增）；导出 26 列 + 填写说明 sheet + 5 组下拉。
+- 测试：student-import-flow ALL PASS；student-import ALL PASS；student-info ALL PASS；student-overview ALL PASS；student-info-ssr ALL PASS；english-flow-fixes ALL PASS；ESLint/node --check/py_compile 通过。
+- 本地预览包 release/v2.12.0-local-preview/hds-teacher-workbench-2.12.0-local.1.tgz（3,697,669 字节，SHA-256 c602e24ca38eb92644371fd8c8020f87af56ecfe39713e13041e79c019dcab9e）；已安装到 desktop profile；未提交 GitHub / 未发 Release / 未改市场元数据。
+
+
+## 五十三、2026-12-25 v2.12.0-local.2 本地预览（未发布）
+
+- 学生信息表头显示不全：加宽所有带筛选下拉的列（学籍86/性别74/出生日期116/是否住宿104/小饭桌96/留守儿童100等），下拉内边距收紧，第二列 sticky 偏移同步 46px。
+- 各班对比：移除「选择考试」「导入四率表」按钮；「同步成绩」改调本地 compare/sync（扫描上传成绩包，不再登录七天）；元信息显示“来自已上传的成绩压缩包”；行内老师优先取当前考试/学科 exam.teacher。
+- 后端 compare-sync：本地成绩包导入整年级同学科全部班级（真实包英语 8 班/389 人/满分120；九1均分55.01、九7 99.01、年级67.07；缺失班虚拟 classId；重复同步不重复）；四率表解析全学科教师映射 teacherBySubject/teacherByClass，不再要求班级存在；英语 8 班老师：张诗琦/张诗琦/刘彭/王偌彤/王瑞娟/王瑞娟/王偌彤/王安静。测试 compare-upload-sync 32项 ALL PASS。
+- 非数学原卷裁图：pdf_split/pdf_ocr_split/auto_crops 支持 1–120 题、1/2/4 栏动态、合并题号、col_x0/col_x1；crop_questions 按栏不跨栏；分析主流程所有学科启用 auto_crops；build_error_bank 把合并题原卷裁图分给展开后的每个小题卡（此前 16-20 合并块导致卡片无图）；错题库 11/11 真实 crop + answer。
+- 逐人练习：subject_practice.py 新增“一、原题重做”，嵌入每人失分原题裁图（q9/q16-20 等；无图 OCR/提示），后接同类型变式；教师版/学生版/manifest 兼容。
+- 测试：english-paper-crop.mjs ALL PASS（含 11/11 crop、16 卡 image 字段、45 份补练、重测卷）；english-crops-multicol 39 PASS（横版4栏120题/竖版2栏72题/扫描4栏120题、Q9补齐、跨栏、原题重做）；compare-upload-sync ALL PASS；english-flow-fixes、student-info-ssr ALL PASS；ESLint/node --check/py_compile 通过。
+- 已知：真实用户英语原卷无法取得，使用合成多栏卷/真实成绩包验证；旧分析目录不会自动回填，需要重新分析；低质扫描仍可能漏题号，优先文字版 PDF。
+- 本地预览包 release/v2.12.0-local.2-preview/hds-teacher-workbench-2.12.0-local.2.tgz（3,707,826 字节，SHA-256 67127232aa1425af692687a3e40c2a5ee7aeed60df4da1a1cc321fba105530e4）；已安装 desktop profile；未发布 GitHub/市场。
+
+
+## 五十四、2026-12-25 v2.12.0 正式发布记录
+
+- 学生信息 26 列名册正式发布：字段扩展/标签、导入表格与标准模板、留空问题字段提示、忽略导入、缺失学生新增、表头列宽修复。
+- 非数学原卷裁图升级：1–120 题、1/2/4 栏动态、合并题、按栏裁切；错题库 11/11 crop（含 16-20 合并题拆分）；逐人补练新增原题重做；英语 E2E ALL PASS。
+- 各班对比：移除选择考试/导入四率表按钮；同步成绩改为读上传成绩包（英语 8 班/389 人）；四率表全学科教师映射（8 班老师全部显示）；新增 KPI 概览、距年级均分列、名次徽标、老师标签、分层与提分建议等更具体的学情分析，排版优化；compare-upload-sync 32项 ALL PASS。
+- 本地预览 v2.12.0-local.2 已测试；正式版本 2.12.0 / 技能 0.35.0。

@@ -1,6 +1,6 @@
 {
   "name": "hds-teacher-workbench",
-  "version": "2.11.0",
+  "version": "2.12.0",
   "private": false,
   "type": "module",
   "engines": {
@@ -42,7 +42,8 @@
     "crop_mask.py",
     "auto_topics.py",
     "make_bank_specs.py",
-    "make_practice_crops.py"
+    "make_practice_crops.py",
+    "scripts"
   ],
   "dsh": {
     "bundle": {
