@@ -1,6 +1,6 @@
 {
   "name": "hds-teacher-workbench",
-  "version": "2.12.0",
+  "version": "2.12.1",
   "private": false,
   "type": "module",
   "engines": {
@@ -43,7 +43,9 @@
     "auto_topics.py",
     "make_bank_specs.py",
     "make_practice_crops.py",
-    "scripts"
+    "scripts",
+    "orient_pdf.py",
+    "images_to_pdf.py"
   ],
   "dsh": {
     "bundle": {

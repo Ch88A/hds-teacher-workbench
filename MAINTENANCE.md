@@ -695,3 +695,16 @@
 - 非数学原卷裁图升级：1–120 题、1/2/4 栏动态、合并题、按栏裁切；错题库 11/11 crop（含 16-20 合并题拆分）；逐人补练新增原题重做；英语 E2E ALL PASS。
 - 各班对比：移除选择考试/导入四率表按钮；同步成绩改为读上传成绩包（英语 8 班/389 人）；四率表全学科教师映射（8 班老师全部显示）；新增 KPI 概览、距年级均分列、名次徽标、老师标签、分层与提分建议等更具体的学情分析，排版优化；compare-upload-sync 32项 ALL PASS。
 - 本地预览 v2.12.0-local.2 已测试；正式版本 2.12.0 / 技能 0.35.0。
+
+- v2.12.0 已发布 Latest：release id 496988789；release commit 5491102；附件 3,710,141 字节 / SHA-256 d8edf3f2df23eaa25c2d4a58fb0afaf3fdba4b6d57bd46820d1e41aa784b81d7；alias 工作流 51735375967 success；旧 v2.11.0 Release 已删，仅保留 v2.12.0。
+
+
+## 五十五、2026-12-25 v2.12.1 发布记录（答题卡全量嵌入 + 原卷转正/裁题彻底修复）
+
+- 答题卡：qitian-sheets 下载文件名改为 `sheet-<学科>-<学号>-<姓名>.jpg`（学号保证唯一，避免同名/同序号并发覆盖），并写 sheet-manifest JSON；分析端按清单→学号→姓名→包含关系匹配（不再盲截姓名末尾数字）；uploads 兜底补全所有 sheet 文件。真实英语 45 张测试：sheets 45 个目录、answerCount=45、Excel 答题卡页 45 张图片且 0 个“未找到答题卡”、Word 附录也嵌入 45 张缩略图（新增 add_answer_preview_docx；Word 之前完全没有答题卡图）。旧版已下载的答题卡请重新下载一次。
+- 原卷裁题根因：crop_mask.py 仍按固定左右半栏重新裁图，把 auto_crops 的 col 边界覆盖掉（crop 只有半页宽、题干被截）；新版 crop_mask 使用 fit_box/col 边界，只擦明确别题题号行，不再按低质量 OCR “上方有文字”擦本题首行；crop_questions 按相邻题位夹上下边界（fit_box），不外扩到下一题/上一题；crop_qa 改用 fit_box，并对裁图单独 OCR 复核题号。
+- 旋转：新增 orient_pdf.py，对扫描/图片原卷 OCR 0/90/180/270 四向打分后自动转正（90°→270°）；新增 images_to_pdf.py 把 JPG/PNG 原卷（EXIF 转正）整理成 PDF；分析流程对原卷先做转正。照片/扫描不转正导致 Q34/Q43/Q45 竖条侧字的根因已修。
+- 分栏：auto_crops 增加墨迹竖向空白沟（投影）分栏，替代不可靠的 OCR x0 kmeans；旋转后 4 栏边界实测正确（原 OCR 聚类把第1栏切成 398px 导致题干右侧截断）。
+- 非数学每次重算 auto_crops，不沿用旧版 crops-lib 缓存；1–120 题、合并题号（16-20,41-45,73-75,76-80）覆盖校验。
+- 新测试：english-rotated-scan.mjs ALL PASS（90°旋转扫描→自动转正 3 页 270°，OCR 转正后 1–120 全覆盖，Q9 654px 满栏、Q34 711px 满栏）；english-paper-crop.mjs ALL PASS（45 张答题卡 Word+Excel 嵌入、错题 crop 11/11、原题练习）；english-crops-multicol.mjs ALL PASS（39+ 项，ink 分栏后 q31 583/q9 534 等仍通过）；compare-upload-sync、english-flow-fixes、student-info-ssr、ESLint、node --check、py_compile 通过。
+- 版本：插件 2.12.1 / 技能 0.35.1。
