@@ -1105,3 +1105,7 @@
 
 ### v2.13.62 本地预览（待批准发布）
 - 修复改名后运营面板「使用用户 0」：匿名安装计数 key 不能跟着 GitHub 改名换（新 key 空 404），WB_INSTALL_COUNTER_KEY 回退旧 key Ch88A/hds-teacher-workbench-users-v1（旧值4）。已把新 key 临时补计数到4，当前 v2.13.61 面板刷新即显示4；后续版本直接读旧 key。GitHub 下载数来自改名后同仓库 releases，26 即真实累计（v2.13.61 3 + v2.13.60 8 + v2.13.59 8 + v2.13.27 3 + 其他历史）。
+
+### v2.13.63 本地预览（待批准发布）
+- 电子课本翻页实时同步课时（全学科）：useEffect 监听 bookId/bookPage/itemId，按印刷页(bookPage-pageOffset)取目录 items 中 page ≤ printed 的最大起始页课节；同页多课时保留当前选中项。自动 setItemId/setDirCh/openCh，不改 bookPage。
+- 教研卡 useEffect 依 itemId 重新取 prep/lesson；教学视频自动跟随：itemId 或 sideTab=video 时按当前课时 vq 自动 searchVideos(qNow)，用 videoSearchSeq/useRef 防旧请求回写，取消 videosLoad 早退；进入视频标签即补搜。已验证数学9上 p12→25.2 降次，p18→25.3，p26→小结；全361本页扫描 9636 次课时切换。

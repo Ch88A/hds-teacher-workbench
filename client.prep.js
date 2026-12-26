@@ -45,6 +45,7 @@ window.__ModuleLoader__.load({
           const videoRef = useRef(null);
           const readerScrollRef = useRef(null);
           const readerCardRef = useRef(null);
+          const videoSearchSeq = useRef(0);
     
           const myClassKey = myClasses.map((cl) => cl.id).join('|');
           const weakSig = (data.analyses || []).map((a) => [a.id, a.status, a.syncedAt || '', a.createdAt || ''].join(':')).join('|') + '|' + String(data.settings && data.settings.analysisSyncAt || '');
@@ -93,6 +94,25 @@ window.__ModuleLoader__.load({
           }, [catData, bookId]);
     
           useEffect(() => { if (catData && selCh && !dirCh) setDirCh(selCh.id); }, [catData, dirCh, selCh && selCh.id]);
+
+          /* 翻页即同步课节：按教材印刷页找「起始页 ≤ 当前页」的最近一个课节；进入下一节（如数学从 25.1 翻到 25.2）时自动换教研卡和视频查询词，不改当前页码。 */
+          useEffect(() => {
+            if (tab !== 'book' || !selVol) return;
+            const curPage = Math.max(1, Math.min(Number(selVol.pages) || 99999, Number(bookPage) || 1));
+            const printed = curPage - Number(selVol.pageOffset || 0);
+            const anchors = [];
+            for (const ch of (selVol.chapters || [])) for (const it of (ch.items || [])) { const pg = Number(it.page) || 0; if (pg > 0 && pg <= printed) anchors.push({ ch, it, pg }); }
+            if (!anchors.length) return;
+            const bestPg = Math.max.apply(null, anchors.map((x) => x.pg));
+            const same = anchors.filter((x) => x.pg === bestPg);
+            const keep = same.find((x) => x.it.id === itemId);
+            const pick = keep || same[0];
+            if (pick && pick.it.id !== itemId) {
+              setItemId(pick.it.id); setDirCh(pick.ch.id);
+              setOpenCh((prev) => (prev[pick.ch.id] ? prev : Object.assign({}, prev, { [pick.ch.id]: true })));
+            }
+          }, [tab, bookId, bookPage, itemId, catData && selVol && selVol.id]);
+
     
           useEffect(() => {
             if (tab !== 'book' || !bookId || !itemId) return undefined;
@@ -128,6 +148,13 @@ window.__ModuleLoader__.load({
             setVq([prof.grade, prof.subject, selVol && selVol.volume].filter(Boolean).join('') + (String(selItem.title || '').replace(/^\d+(?:\.\d+)*[.．、]?\s*/, '') ? ' ' + String(selItem.title || '').replace(/^\d+(?:\.\d+)*[.．、]?\s*/, '') : '') + ' 教学视频');
             setVideos([]); setVideosErr(''); setVideo(null);
           }, [itemId]);
+
+          /* 当前在视频页时，翻到新课时自动重新搜索；切到视频标签也会按当前课时补搜，避免仍显示上一课的视频。 */
+          useEffect(() => {
+            if (tab !== 'book' || sideTab !== 'video' || !selItem || selItem.kind === 'full') return;
+            const qNow = [prof.grade, prof.subject, selVol && selVol.volume].filter(Boolean).join('') + (String(selItem.title || '').replace(/^\d+(?:\.\d+)*[.．、]?\s*/, '') ? ' ' + String(selItem.title || '').replace(/^\d+(?:\.\d+)*[.．、]?\s*/, '') : '') + ' 教学视频';
+            searchVideos(qNow);
+          }, [itemId, sideTab]);
     
           function openUrl(u) { try { window.open(u, '_blank', 'noopener,noreferrer'); } catch (e) { actions.toast('打开链接失败', true); } }
           function copyText(t) { try { navigator.clipboard.writeText(t).then(() => actions.toast('已复制：' + t), () => actions.toast('复制失败', true)); } catch (e) { actions.toast('复制失败', true); } }
@@ -152,15 +179,17 @@ window.__ModuleLoader__.load({
             } catch (e) { setVerifyMsg(String((e && e.message) || e)); }
             finally { setVerifying(false); }
           }
-          async function searchVideos() {
-            const q0 = String(vq || '').trim(); if (!q0 || videosLoad) return;
-            setVideosLoad(true); setVideosErr('');
+          async function searchVideos(qArg) {
+            const q0 = String(typeof qArg === 'string' ? qArg : (vq || '')).trim(); if (!q0) return;
+            const seq = ++videoSearchSeq.current;
+            setVideosLoad(true); setVideosErr(''); setVideos([]); setVideo(null);
             try {
               const url = 'prep/videos?q=' + encodeURIComponent(q0) + '&grade=' + encodeURIComponent(prof.grade || '') + '&subject=' + encodeURIComponent(prof.subject || '') + '&textbook=' + encodeURIComponent(tbLabel || '') + '&volume=' + encodeURIComponent(String((selVol && selVol.volume) || '')) + '&lesson=' + encodeURIComponent(String((selItem && selItem.title) || ''));
-              const r = await actions.getRaw(url); if (r && r.ok) setVideos(r.items || []); else { setVideos([]); setVideosErr((r && r.reason) || '视频搜索失败'); }
+              const r = await actions.getRaw(url); if (seq !== videoSearchSeq.current) return;
+              if (r && r.ok) setVideos(r.items || []); else { setVideos([]); setVideosErr((r && r.reason) || '视频搜索失败'); }
             }
-            catch (e) { setVideosErr(String((e && e.message) || e)); }
-            finally { setVideosLoad(false); }
+            catch (e) { if (seq === videoSearchSeq.current) setVideosErr(String((e && e.message) || e)); }
+            finally { if (seq === videoSearchSeq.current) setVideosLoad(false); }
           }
           function fullReader() {
             try {
@@ -355,7 +384,7 @@ window.__ModuleLoader__.load({
               ),
               h('div', { className: 'wb-prep-videosearch' },
                 h('input', { value: vq, placeholder: '输入课节关键词，找教学视频', onChange: (e) => setVq(e.target.value), onKeyDown: (e) => { if (e.key === 'Enter') searchVideos(); } }),
-                h('button', { type: 'button', onClick: searchVideos, disabled: videosLoad }, videosLoad ? '搜索中…' : '站内搜'),
+                h('button', { type: 'button', onClick: () => searchVideos(), disabled: videosLoad }, videosLoad ? '搜索中…' : '站内搜'),
               ),
               h('div', { className: 'wb-prep-videoframe', ref: videoRef },
                 video ? h('iframe', { src: video.embed, title: video.title, allowFullScreen: true, allow: 'autoplay; fullscreen; encrypted-media; picture-in-picture', sandbox: 'allow-scripts allow-same-origin allow-presentation', frameBorder: '0' })
