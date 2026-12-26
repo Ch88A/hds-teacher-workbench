@@ -4607,15 +4607,15 @@ export function apply(ctx) {
       wbAutoWrite({ state: 'downloading', phase: 'download', latestVersion: pub.latestVersion, currentVersion: pub.currentVersion, assetName: asset.name, total: Number(asset.size) || 0, downloaded: 0, percent: 0, message: '正在下载 v' + pub.latestVersion + '…', error: '', startedAt: nowIso(), route: '' });
       const ac = new AbortController(); wbAutoAbort = ac;
       /* 不设总下载时限。只有 60 秒没有任何字节进度（或连不上/卡住）才中止当前线路并切换下一线路；只要持续有数据就一直下载完。 */
-      const STALL_MS = 60 * 1000;
-      let currentTry = null;
-      const armStall = () => { if (wbAutoTimer) clearTimeout(wbAutoTimer); wbAutoTimer = setTimeout(() => { try { if (currentTry) currentTry.abort(); else ac.abort(); } catch { /* 忽略 */ } }, STALL_MS); };
+      const STALL_MS = 30 * 1000;
+      let currentTry = null; let activeReader = null; let stalledThisTry = false;
+      const armStall = () => { if (wbAutoTimer) clearTimeout(wbAutoTimer); wbAutoTimer = setTimeout(() => { stalledThisTry = true; try { if (activeReader && typeof activeReader.cancel === 'function') Promise.resolve(activeReader.cancel('stalled')).catch(() => {}); } catch { /* 忽略 */ } try { if (currentTry) currentTry.abort(); else ac.abort(); } catch { /* 忽略 */ } }, STALL_MS); };
       /* 优先走国内 GitHub 加速镜像；镜像失败或卡住不动才回退到 GitHub 官方线路。全程只信官方 GitHub API 给出的 asset.digest（SHA-256），镜像被换包会校验失败。 */
       const sources = wbAutoSources(asset.url); const sourceErr = [];
       let chunksOut = null; let gotN = 0; let gotSha = '';
       for (let si = 0; si < sources.length; si += 1) {
         const src = sources[si];
-        currentTry = new AbortController();
+        currentTry = new AbortController(); stalledThisTry = false; activeReader = null;
         try {
           let sig = currentTry.signal;
           try { if (typeof AbortSignal.any === 'function') sig = AbortSignal.any([ac.signal, currentTry.signal]); } catch { /* 用尝试信号 */ }
@@ -4627,7 +4627,7 @@ export function apply(ctx) {
           const total = Number(asset.size) || Number(rr.headers.get('content-length')) || 0;
           const chunks = []; const hasher = createHash('sha256'); let got = 0; let last = 0;
           if (rr.body && typeof rr.body.getReader === 'function') {
-            const reader = rr.body.getReader();
+            const reader = rr.body.getReader(); activeReader = reader;
             while (true) {
               const r = await reader.read(); if (r.done) break;
               armStall();
@@ -4638,11 +4638,12 @@ export function apply(ctx) {
           } else {
             const buf = Buffer.from(await rr.arrayBuffer()); chunks.push(buf); got = buf.length; hasher.update(buf);
           }
+          if (stalledThisTry) throw new Error('stalled');
           chunksOut = chunks; gotN = got; gotSha = hasher.digest('hex');
           break;
         } catch (e) {
           if (ac.signal.aborted) throw new Error('下载已取消');
-          if (currentTry && currentTry.signal.aborted) { sourceErr.push(src.route + '：60 秒没有任何下载进度，已切换下一线路'); continue; }
+          if (currentTry && (currentTry.signal.aborted || stalledThisTry)) { sourceErr.push(src.route + '：连续30秒没有任何下载进度，已切换下一线路'); continue; }
           sourceErr.push(src.route + '：' + String((e && e.message) || e).slice(0, 100));
         }
       }

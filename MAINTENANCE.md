@@ -1099,3 +1099,6 @@
 
 ### v2.13.60 本地预览（待批准发布）
 - 更新下载时限按用户要求调整：国内镜像不设总时长；只有连续60秒没有任何字节进度才中止当前线路并切换下一路（gh-proxy.com → ghfast.top → ghproxy.net → GitHub官方线路），持续有进度就下载到完。移除原10分钟全局限制和2/6万毫秒总时限；每个chunk重置watchdog。
+
+### v2.13.61 本地预览
+- 镜像卡住自动切换加固：无进度看门狗由60s改30s；到点同时 `reader.cancel()` + `AbortController.abort()`，并用 stalledThisTry 标志确保即使 cancel 让 read 返回 done 也进入下一线路而不是「不完整」报错。持续有字节进度就不触发，不设总时长。
