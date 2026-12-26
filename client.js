@@ -1700,10 +1700,237 @@ window.__ModuleLoader__.load({
       '.wb-cmp-insight-row.warn .wb-cmp-insight-tag { background: #FFF1EA; color: #B04A1C; }',
       '.wb-cmp-insight-row.good .wb-cmp-insight-tag { background: #EAF6F0; color: #15734A; }',
       '.wb-cmp-insight-row.tip .wb-cmp-insight-tag { background: #F1EBFE; color: #6942B5; }',
+      '.wb-prep-hero { background: linear-gradient(120deg, #0B5563 0%, #12808A 55%, #2AB3A6 100%); color: #fff; border-radius: 20px; padding: 22px 26px; margin-bottom: 16px; position: relative; overflow: hidden; box-shadow: 0 14px 34px rgba(11,85,99,.18); }',
+      '.wb-prep-hero::after { content: ""; position: absolute; right: -60px; top: -80px; width: 310px; height: 310px; border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.24), rgba(255,255,255,0)); pointer-events: none; }',
+      '.wb-prep-eyebrow { font-size: 12px; letter-spacing: 1.5px; opacity: .78; margin-bottom: 5px; }',
+      '.wb-prep-hero h1 { margin: 0 0 8px; font-size: 27px; line-height: 1.25; color: #fff; display: flex; align-items: center; gap: 10px; }',
+      '.wb-prep-hero p { margin: 0; font-size: 13px; line-height: 1.7; opacity: .9; max-width: 820px; }',
+      '.wb-prep-chiprow { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 13px; }',
+      '.wb-prep-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.25); font-size: 12px; color: #fff; }',
+      '.wb-prep-chip.solid { background: rgba(255,255,255,.93); color: #0B5563; border-color: transparent; font-weight: 600; }',
+      '.wb-prep-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }',
+      '.wb-prep-tab { border: 1px solid #d8e5e6; border-radius: 12px; background: #fff; color: #395158; padding: 9px 18px; font-size: 14px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 7px; transition: all .16s ease; }',
+      '.wb-prep-tab:hover { border-color: #12808A; color: #0b6a72; transform: translateY(-1px); }',
+      '.wb-prep-tab.on { background: #0F6F78; color: #fff; border-color: #0F6F78; box-shadow: 0 6px 16px rgba(15,111,120,.24); }',
+      '.wb-prep-tab .num { font-size: 11px; opacity: .72; background: rgba(0,0,0,.06); border-radius: 6px; padding: 1px 5px; }',
+      '.wb-prep-tab.on .num { background: rgba(255,255,255,.18); }',
+      '.wb-prep-weak-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(270px, .82fr); gap: 14px; align-items: start; }',
+      '.wb-prep-weak-list { display: flex; flex-direction: column; gap: 10px; }',
+      '.wb-prep-weakcard { background: #fff; border: 1px solid #e3ecee; border-radius: 15px; padding: 14px 15px; box-shadow: 0 3px 12px rgba(15,70,78,.04); }',
+      '.wb-prep-weakcard:hover { border-color: #a9d5d8; box-shadow: 0 8px 22px rgba(15,70,78,.08); }',
+      '.wb-prep-weaktop { display: flex; align-items: flex-start; gap: 10px; }',
+      '.wb-prep-rank { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 10px; background: #E6F4F3; color: #0F6F78; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 13px; }',
+      '.wb-prep-topic { font-size: 15px; font-weight: 700; color: #183b43; line-height: 1.5; }',
+      '.wb-prep-rate { margin-left: auto; flex: 0 0 auto; text-align: right; }',
+      '.wb-prep-rate b { font-size: 21px; color: #C2672A; font-weight: 800; }',
+      '.wb-prep-rate span { display: block; font-size: 11px; color: #8b9da2; }',
+      '.wb-prep-bar { height: 7px; border-radius: 99px; background: #edf3f4; overflow: hidden; margin: 10px 0 11px; }',
+      '.wb-prep-bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #E9A23B, #D2632C); }',
+      '.wb-prep-resbtns { display: flex; gap: 7px; flex-wrap: wrap; }',
+      '.wb-prep-resbtn { border: 1px solid #d4e4e6; background: #f8fcfc; color: #12616b; border-radius: 9px; padding: 6px 10px; font-size: 12px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }',
+      '.wb-prep-resbtn:hover { background: #e9f5f5; border-color: #12808A; }',
+      '.wb-prep-resbtn.primary { background: #0F6F78; color: #fff; border-color: #0F6F78; }',
+      '.wb-prep-resbtn.primary:hover { background: #0b5961; }',
+      '.wb-prep-note { font-size: 12px; color: #7a8b91; line-height: 1.7; }',
+      '.wb-prep-summary { background: linear-gradient(155deg, #fff7e9, #fff); border: 1px solid #f2dfb9; border-radius: 16px; padding: 16px 17px; }',
+      '.wb-prep-summary h3 { margin: 0 0 8px; font-size: 15px; color: #8a4b12; }',
+      '.wb-prep-summary .big { font-size: 28px; font-weight: 800; color: #B45A18; line-height: 1.2; }',
+      '.wb-prep-bookhead { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 10px; }',
+      '.wb-prep-source { font-size: 12px; color: #71848a; line-height: 1.8; }',
+      '.wb-prep-grid { display: grid; grid-template-columns: 248px minmax(0, 1fr) 310px; gap: 14px; align-items: start; }',
+      '.wb-prep-catalog { background: #fff; border: 1px solid #e3ecee; border-radius: 16px; padding: 12px; position: sticky; top: 8px; max-height: calc(100vh - 120px); overflow: auto; }',
+      '.wb-prep-vols { display: flex; gap: 6px; margin-bottom: 9px; }',
+      '.wb-prep-vol { flex: 1; border: 1px solid #d7e5e6; border-radius: 9px; background: #f7fbfb; color: #436168; padding: 6px 4px; cursor: pointer; font-size: 12px; font-weight: 600; }',
+      '.wb-prep-vol.on { background: #0F6F78; color: #fff; border-color: #0F6F78; }',
+      '.wb-prep-ch { margin: 5px 0 0; }',
+      '.wb-prep-chh { width: 100%; text-align: left; border: 0; background: transparent; padding: 7px 5px; border-radius: 8px; cursor: pointer; font-size: 12.5px; font-weight: 700; color: #23494f; display: flex; gap: 5px; align-items: flex-start; }',
+      '.wb-prep-chh:hover { background: #eef8f7; }',
+      '.wb-prep-chh .chev { flex: 0 0 auto; color: #8ca7aa; font-size: 10px; margin-top: 2px; width: 10px; }',
+      '.wb-prep-items { margin: 1px 0 4px 13px; padding-left: 6px; border-left: 1px dashed #d7e5e6; }',
+      '.wb-prep-item { width: 100%; text-align: left; border: 0; background: transparent; color: #4f666d; font-size: 12px; line-height: 1.45; padding: 5px 7px; border-radius: 7px; cursor: pointer; display: flex; gap: 5px; align-items: flex-start; }',
+      '.wb-prep-item:hover { background: #f0f9f8; color: #0c6b72; }',
+      '.wb-prep-item.on { background: #DBF1EF; color: #0B5D64; font-weight: 700; }',
+      '.wb-prep-item .pg { margin-left: auto; flex: 0 0 auto; font-size: 10.5px; color: #9aacaf; }',
+      '.wb-prep-item.aux { color: #8a9ca0; font-size: 11.5px; }',
+      '.wb-prep-book { min-width: 0; display: flex; flex-direction: column; gap: 13px; }',
+      '.wb-prep-bookcard { background: #fff; border: 1px solid #e3ecee; border-radius: 16px; overflow: hidden; }',
+      '.wb-prep-booktop { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 11px 14px; background: #f6fbfb; border-bottom: 1px solid #e7f0f1; }',
+      '.wb-prep-booktop b { font-size: 14px; color: #1e474e; }',
+      '.wb-prep-pageimg { background: #e9eeee; padding: 16px; display: flex; justify-content: center; }',
+      '.wb-prep-pageimg img { width: min(100%, 560px); height: auto; border-radius: 7px; box-shadow: 0 10px 28px rgba(10,40,45,.20); background: #fff; }',
+      '.wb-prep-brief { background: #fff; border: 1px solid #e3ecee; border-radius: 16px; padding: 17px 18px; }',
+      '.wb-prep-brief h2 { font-size: 18px; margin: 0 0 3px; color: #173c44; }',
+      '.wb-prep-brief h3 { font-size: 13.5px; margin: 16px 0 7px; color: #0d5e67; display: flex; align-items: center; gap: 6px; }',
+      '.wb-prep-brief p { margin: 0; font-size: 13px; color: #42575d; line-height: 1.8; }',
+      '.wb-prep-brief ul { margin: 0; padding-left: 18px; color: #42575d; font-size: 13px; line-height: 1.85; }',
+      '.wb-prep-brief li { margin-bottom: 2px; }',
+      '.wb-prep-ex { border: 1px solid #e2ecec; border-radius: 12px; padding: 12px 13px; margin-bottom: 8px; background: #fbfefe; }',
+      '.wb-prep-ex b { display: block; font-size: 12.5px; color: #14616a; margin-bottom: 5px; }',
+      '.wb-prep-ex p { font-size: 13px; }',
+      '.wb-prep-ex .ans { color: #466269; background: #f2f8f8; border-left: 3px solid #8dc8cc; border-radius: 0 7px 7px 0; padding: 6px 8px; margin-top: 6px; font-size: 12.5px; }',
+      '.wb-prep-tags { display: flex; flex-wrap: wrap; gap: 6px; }',
+      '.wb-prep-tag { background: #FFF2DD; color: #97540e; border: 1px solid #f0d7aa; border-radius: 8px; padding: 5px 8px; font-size: 12px; line-height: 1.5; }',
+      '.wb-prep-video { background: #122A30; color: #e8f4f2; border-radius: 16px; overflow: hidden; position: sticky; top: 8px; }',
+      '.wb-prep-videohead { padding: 13px 14px 10px; display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }',
+      '.wb-prep-videohead b { font-size: 14px; color: #fff; }',
+      '.wb-prep-videosearch { display: flex; gap: 6px; padding: 0 12px 11px; }',
+      '.wb-prep-videosearch input { flex: 1; min-width: 0; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.08); color: #fff; border-radius: 9px; padding: 7px 8px; font-size: 12px; outline: none; }',
+      '.wb-prep-videosearch input::placeholder { color: #a8c0c3; }',
+      '.wb-prep-videosearch button { border: 0; background: #2AB3A6; color: #06292d; border-radius: 9px; padding: 7px 10px; font-size: 12px; font-weight: 700; cursor: pointer; }',
+      '.wb-prep-videoframe { margin: 0 12px; border-radius: 10px; overflow: hidden; background: #000; aspect-ratio: 16 / 9; position: relative; display: flex; align-items: center; justify-content: center; }',
+      '.wb-prep-videoframe iframe { width: 100%; height: 100%; border: 0; display: block; }',
+      '.wb-prep-videoframe.fullscreen { border-radius: 0; aspect-ratio: auto; width: 100vw; height: 100vh; }',
+      '.wb-prep-videoframe.fullscreen iframe { width: 100vw; height: 100vh; }',
+      '.wb-prep-videotitle { padding: 8px 13px 0; font-size: 12px; line-height: 1.55; color: #d2e7e5; }',
+      '.wb-prep-videobtns { display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 12px 11px; }',
+      '.wb-prep-vitembtn { width: 100%; text-align: left; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.05); color: #dcf0ed; border-radius: 8px; padding: 6px 8px; cursor: pointer; font-size: 11.5px; line-height: 1.5; margin-top: 5px; display: block; }',
+      '.wb-prep-vitembtn:hover { background: rgba(42,179,166,.18); border-color: rgba(42,179,166,.5); }',
+      '.wb-prep-videolist { padding: 0 12px 12px; max-height: 250px; overflow: auto; }',
+      '.wb-prep-darkbtn { border: 1px solid rgba(255,255,255,.2); background: transparent; color: #cde9e5; border-radius: 8px; padding: 5px 8px; font-size: 11.5px; cursor: pointer; }',
+      '.wb-prep-darkbtn:hover { background: rgba(42,179,166,.22); border-color: #2AB3A6; }',
+      '@media (max-width: 1230px) { .wb-prep-grid { grid-template-columns: 225px minmax(0, 1fr); } .wb-prep-video { grid-column: 1 / -1; position: static; } .wb-prep-weak-grid { grid-template-columns: 1fr; } }',
+      '@media (max-width: 860px) { .wb-prep-grid { grid-template-columns: 1fr; } .wb-prep-catalog { position: static; max-height: 320px; } .wb-prep-hero { padding: 18px 17px; } .wb-prep-hero h1 { font-size: 22px; } }',
+      '.wb-prep-directory { background: #fff; border: 1px solid #dce9ea; border-radius: 16px; padding: 14px 16px 15px; margin-bottom: 14px; box-shadow: 0 4px 16px rgba(15,70,78,.04); }',
+      '.wb-prep-dirhead { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }',
+      '.wb-prep-chaptertabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 11px 0 9px; }',
+      '.wb-prep-chaptertab { border: 1px solid #d7e5e6; background: #f7fbfb; border-radius: 10px; padding: 7px 12px; font-size: 13px; font-weight: 700; color: #3e5b62; cursor: pointer; line-height: 1.3; transition: all .14s ease; }',
+      '.wb-prep-chaptertab:hover { border-color: #12808A; color: #0B5D64; }',
+      '.wb-prep-chaptertab.on { background: #0F6F78; color: #fff; border-color: #0F6F78; box-shadow: 0 4px 12px rgba(15,111,120,.18); }',
+      '.wb-prep-lesson-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 7px; }',
+      '.wb-prep-lessontile { display: flex; align-items: center; gap: 7px; border: 1px solid #e1ebec; border-radius: 10px; padding: 8px 10px; background: #fbfefe; cursor: pointer; text-align: left; font-size: 12.5px; color: #354f56; line-height: 1.45; }',
+      '.wb-prep-lessontile:hover { border-color: #7fc1c5; background: #f1fbfa; }',
+      '.wb-prep-lessontile.on { background: #DBF1EF; border-color: #12808A; color: #0B5D64; font-weight: 700; box-shadow: inset 3px 0 0 #12808A; }',
+      '.wb-prep-lessontile.aux { color: #7c9296; font-size: 12px; background: #fafcfc; }',
+      '.wb-prep-lesstitle { flex: 1 1 auto; min-width: 0; }',
+      '.wb-prep-lesspg { flex: 0 0 auto; font-size: 11px; color: #8da4a8; white-space: nowrap; }',
+      '.wb-prep-study-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(350px, .82fr); gap: 14px; align-items: start; }',
+      '.wb-prep-side { background: #fff; border: 1px solid #dce9ea; border-radius: 16px; position: sticky; top: 8px; max-height: calc(100vh - 70px); overflow: auto; box-shadow: 0 4px 16px rgba(15,70,78,.04); }',
+      '.wb-prep-sidetabs { display: flex; gap: 2px; padding: 8px 10px 0; background: #f7fcfb; border-bottom: 1px solid #e3eeee; position: sticky; top: 0; z-index: 3; }',
+      '.wb-prep-sidetab { flex: 1 1 0; border: 0; border-bottom: 3px solid transparent; background: transparent; padding: 9px 5px; font-size: 13px; font-weight: 700; color: #71878b; cursor: pointer; }',
+      '.wb-prep-sidetab.on { color: #0F6F78; border-bottom-color: #12808A; background: #fff; border-radius: 9px 9px 0 0; }',
+      '.wb-prep-side .wb-prep-brief { border: 0; border-radius: 0; padding: 14px 16px; }',
+      '.wb-prep-side .wb-prep-video { position: static; border-radius: 0; }',
+      '.wb-prep-pageimg { padding: 0; background: #edf2f2; display: block; }',
+      '.wb-prep-pageimg img { width: 100%; max-width: 100%; height: auto; display: block; border-radius: 0; box-shadow: none; min-height: 260px; }',
+      '.wb-prep-bookbottom { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 12px; background: #f7fbfb; border-top: 1px solid #e7f0f1; }',
+      '.wb-prep-pagebtn { border: 1px solid #cfe1e2; border-radius: 9px; padding: 7px 15px; background: #fff; color: #0f6169; font-weight: 700; font-size: 13px; cursor: pointer; }',
+      '.wb-prep-pagebtn:hover:not(:disabled) { background: #e9f5f5; border-color: #12808A; }',
+      '.wb-prep-pagebtn:disabled { opacity: .4; cursor: default; }',
+      '.wb-prep-pageno { font-size: 12px; color: #688087; white-space: nowrap; }',
+      '.wb-prep-booktop { position: sticky; top: 0; z-index: 2; }',
+      '@media (max-width: 1100px) { .wb-prep-study-grid { grid-template-columns: 1fr; } .wb-prep-side { position: static; max-height: none; } }',
+      '@media (max-width: 700px) { .wb-prep-lesson-tiles { grid-template-columns: 1fr 1fr; } .wb-prep-directory { padding: 11px 11px 12px; } .wb-prep-chaptertab { font-size: 12px; padding: 6px 9px; } }',
+      '.wb-prep-study-grid { grid-template-columns: minmax(0, 1fr) minmax(350px, .82fr); }',
+      '.wb-prep-study-grid.wide { grid-template-columns: 1fr; }',
+      '.wb-prep-reader { background: #fff; border: 1px solid #dce9ea; border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; position: sticky; top: 8px; max-height: calc(100vh - 24px); box-shadow: 0 4px 16px rgba(15,70,78,.04); }',
+      '.wb-prep-readerbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 9px 10px; background: #f7fcfb; border-bottom: 1px solid #e3eeee; }',
+      '.wb-prep-vsep { width: 1px; height: 20px; background: #d4e3e5; margin: 0 2px; }',
+      '.wb-prep-zoomval { font-size: 12px; font-weight: 700; color: #0f6169; min-width: 42px; text-align: center; }',
+      '.wb-prep-readerscroll { overflow: auto; background: #e8eded; max-height: calc(100vh - 240px); min-height: 420px; }',
+      '.wb-prep-pagesheet { margin: 0 auto; max-width: none; }',
+      '.wb-prep-pagesheet img { width: 100%; max-width: none; height: auto; display: block; background: #fff; border-radius: 0; box-shadow: none; }',
+      '.wb-prep-readerfoot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 9px 12px; background: #fff; border-top: 1px solid #e3eeee; }',
+      '.wb-prep-reader:fullscreen { background: #e8eded; max-height: none; border-radius: 0; }',
+      '.wb-prep-reader:fullscreen .wb-prep-readerscroll { max-height: calc(100vh - 120px); }',
+      '.wb-prep-dirbackdrop { position: fixed; inset: 0; background: rgba(8,35,40,.48); z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 22px; }',
+      '.wb-prep-dirmodal { background: #fff; width: min(1080px, 96vw); max-height: 86vh; overflow: auto; border-radius: 18px; padding: 17px 19px 19px; box-shadow: 0 26px 70px rgba(0,0,0,.32); }',
+      '.wb-prep-dirmodal .wb-prep-chaptertabs { margin: 9px 0 10px; }',
+      '.wb-prep-dirmodal .wb-prep-lesson-tiles { grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); }',
+      '@media (max-width: 1100px) { .wb-prep-reader { position: static; max-height: none; } .wb-prep-readerscroll { max-height: 76vh; } }',
+      '@media (max-width: 700px) { .wb-prep-readerbar { gap: 4px; padding: 7px 7px; } .wb-prep-readerscroll { max-height: 70vh; } .wb-prep-readerfoot .wb-prep-note { display: none; } }',
+      '.wb-prep-weakwrap { max-width: 1160px; margin: 0 auto; }',
+      '.wb-prep-weaktop { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: #fff; border: 1px solid #dfeaec; border-radius: 16px; padding: 11px 14px; margin-bottom: 12px; box-shadow: 0 4px 16px rgba(10,60,68,.04); }',
+      '.wb-prep-classbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }',
+      '.wb-prep-classlabel { font-size: 12.5px; font-weight: 700; color: #4e6a70; }',
+      '.wb-prep-classsel { height: 34px; border: 1px solid #d3e4e6; border-radius: 10px; padding: 0 10px; font-size: 13px; color: #173e45; background: #f8fcfc; font-weight: 600; outline: none; max-width: 250px; }',
+      '.wb-prep-examchip { display: inline-block; font-size: 12px; color: #1b6b72; background: #edf8f7; border: 1px solid #d2ebe8; border-radius: 999px; padding: 4px 10px; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+      '.wb-prep-weaktoplink { border: 1px solid #cfe3e4; background: #fff; color: #0f6f78; border-radius: 9px; padding: 6px 11px; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }',
+      '.wb-prep-weaktoplink:hover { background: #eef9f8; border-color: #12808A; }',
+      '.wb-prep-weaktoplink.solid { background: #0F6F78; color: #fff; border-color: #0F6F78; }',
+      '.wb-prep-weaktoplink.solid:hover { background: #0b5a62; }',
+      '.wb-prep-weakhero { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; background: linear-gradient(105deg, #f3fbfa 0%, #fffdf8 100%); border: 1px solid #d9ebe9; border-radius: 18px; padding: 17px 19px; margin-bottom: 10px; }',
+      '.wb-prep-weakhero-eyebrow { font-size: 10.5px; letter-spacing: 1.2px; font-weight: 700; color: #6e9694; margin-bottom: 3px; }',
+      '.wb-prep-weakhero-title { font-size: 20px; font-weight: 800; color: #123d44; line-height: 1.35; }',
+      '.wb-prep-weakhero-desc { font-size: 12.5px; color: #6a8388; line-height: 1.7; margin-top: 4px; max-width: 640px; }',
+      '.wb-prep-weakstats { display: flex; gap: 8px; flex-wrap: wrap; }',
+      '.wb-prep-wstat { min-width: 88px; background: rgba(255,255,255,.86); border: 1px solid #e0eded; border-radius: 12px; padding: 9px 12px; text-align: center; }',
+      '.wb-prep-wstat b { display: block; font-size: 20px; font-weight: 800; color: #0F6F78; line-height: 1.2; letter-spacing: -.3px; }',
+      '.wb-prep-wstat span { display: block; font-size: 11px; color: #7c9398; margin-top: 2px; white-space: nowrap; }',
+      '.wb-prep-weaknote { font-size: 11.5px; color: #6d858a; line-height: 1.65; margin: 0 2px 10px; }',
+      '.wb-prep-wloading { font-size: 12px; color: #0f6e75; margin: 6px 2px; }',
+      '.wb-prep-weaklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }',
+      '.wb-prep-wcard { background: #fff; border: 1px solid #e1ecee; border-radius: 16px; padding: 14px 15px 11px; box-shadow: 0 4px 14px rgba(10,55,62,.04); transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease; min-width: 0; }',
+      '.wb-prep-wcard:hover { border-color: #a8d3d4; box-shadow: 0 10px 25px rgba(10,60,68,.08); transform: translateY(-1px); }',
+      '.wb-prep-wcard.priority { border-color: #c4e2df; background: linear-gradient(180deg, #fbfffe 0%, #fff 70%); }',
+      '.wb-prep-whead { display: flex; align-items: flex-start; gap: 9px; }',
+      '.wb-prep-wrank { flex: 0 0 auto; width: 32px; height: 32px; border-radius: 10px; background: #e6f4f3; color: #0f6f78; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800; letter-spacing: .3px; }',
+      '.wb-prep-wcard.priority .wb-prep-wrank { background: #0F6F78; color: #fff; }',
+      '.wb-prep-wmainbox { flex: 1 1 auto; min-width: 0; }',
+      '.wb-prep-wtitle { font-size: 15px; font-weight: 800; color: #153c43; line-height: 1.5; overflow-wrap: anywhere; }',
+      '.wb-prep-wbadge { display: inline-block; vertical-align: 2px; margin-left: 6px; font-size: 10px; font-weight: 700; color: #8a4b0d; background: #fff1dc; border: 1px solid #f0d6a8; border-radius: 999px; padding: 1px 7px; white-space: nowrap; }',
+      '.wb-prep-wmeta { font-size: 11.5px; color: #8b9da1; margin-top: 2px; line-height: 1.5; }',
+      '.wb-prep-wscore { flex: 0 0 auto; text-align: right; line-height: 1.1; padding-left: 4px; }',
+      '.wb-prep-wscore b { display: block; font-size: 23px; font-weight: 800; color: #b75f16; letter-spacing: -.5px; }',
+      '.wb-prep-wscore span { display: block; font-size: 10.5px; color: #95a6a9; margin-top: 3px; }',
+      '.wb-prep-wbar { height: 5px; background: #edf3f3; border-radius: 99px; overflow: hidden; margin: 11px 0 11px; }',
+      '.wb-prep-wbar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #D9A441, #E9B85C); }',
+      '.wb-prep-wactions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
+      '.wb-prep-wbtn { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #d6e6e8; border-radius: 9px; background: #fff; color: #1e5962; padding: 6px 10px; font-size: 12px; font-weight: 600; cursor: pointer; line-height: 1.4; transition: all .14s ease; white-space: nowrap; }',
+      '.wb-prep-wbtn:hover { background: #edf9f8; border-color: #6fb9bb; color: #0c6068; }',
+      '.wb-prep-wbtn.primary { background: #0F6F78; color: #fff; border-color: #0F6F78; }',
+      '.wb-prep-wbtn.primary:hover { background: #0b5961; border-color: #0b5961; }',
+      '.wb-prep-wbtn.ghost { background: #f7fbfb; color: #526e73; }',
+      '.wb-prep-wkw { display: flex; align-items: center; gap: 6px; border-top: 1px dashed #e4edee; margin-top: 10px; padding-top: 8px; font-size: 11px; min-width: 0; }',
+      '.wb-prep-wkwlabel { flex: 0 0 auto; color: #94a5a8; }',
+      '.wb-prep-wkwtext { flex: 1 1 auto; min-width: 0; color: #7a9094; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+      '.wb-prep-copybtn { flex: 0 0 auto; border: 0; border-radius: 7px; padding: 3px 7px; background: #f0f7f7; color: #0f6f78; font-size: 11px; font-weight: 600; cursor: pointer; }',
+      '.wb-prep-copybtn:hover { background: #dff0ef; }',
+      '.wb-prep-weakfoot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: #f8fbfb; border: 1px dashed #d9e8e9; border-radius: 12px; padding: 9px 12px; margin-top: 12px; font-size: 12px; color: #70878b; line-height: 1.6; }',
+      '.wb-prep-wempty { background: #fff; border: 1px dashed #d8e6e8; border-radius: 14px; padding: 28px 18px; text-align: center; color: #789095; font-size: 13px; }',
+      '.wb-prep-wempty.err { color: #b4232c; border-color: #f1c5c8; }',
+      '@media (max-width: 900px) { .wb-prep-weaklist { grid-template-columns: 1fr; } .wb-prep-weakhero { padding: 14px; } .wb-prep-wstat { flex: 1 1 88px; } }',
+      '.wb-prep-topbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: #fff; border: 1px solid #e0ebec; border-radius: 14px; padding: 6px 12px; margin-bottom: 9px; box-shadow: 0 3px 12px rgba(10,60,68,.04); }',
+      '.wb-prep-back { padding: 4px 8px; font-size: 12px; border-radius: 8px; }',
+      '.wb-prep-topicon { font-size: 17px; line-height: 1; }',
+      '.wb-prep-toptitle { font-size: 19px; font-weight: 800; color: #123d44; letter-spacing: .2px; white-space: nowrap; }',
+      '.wb-prep-topline { width: 1px; height: 17px; background: #dbe8ea; margin: 0 2px; }',
+      '.wb-prep-topmeta { font-size: 12px; color: #6c858a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 380px; }',
+      '.wb-prep-tabs.wb-prep-tabstop { margin-bottom: 0; gap: 4px; flex-wrap: nowrap; }',
+      '.wb-prep-tabstop .wb-prep-tab { padding: 5px 11px; font-size: 12.5px; border-radius: 9px; gap: 0; }',
+      '@media (max-width: 720px) { .wb-prep-topmeta { max-width: 100%; flex: 1 1 100%; order: 9; white-space: normal; } .wb-prep-tabstop { flex-wrap: wrap; } }',
+      '.wb-prep-topbar-rich { background: linear-gradient(105deg, #0A4C58 0%, #0F6F78 48%, #19A39A 100%); border-color: transparent; box-shadow: 0 10px 26px rgba(8,67,77,.18); padding: 10px 13px; }',
+      '.wb-prep-topbar-rich .wb-prep-toptitle { color: #fff; font-size: 21px; }',
+      '.wb-prep-topbar-rich .wb-prep-topicon { font-size: 20px; }',
+      '.wb-prep-topbar-rich .wb-prep-topmeta { color: rgba(232,250,247,.86); font-weight: 500; }',
+      '.wb-prep-topbar-rich .wb-prep-topline { background: rgba(255,255,255,.24); }',
+      '.wb-prep-backglass { border: 1px solid rgba(255,255,255,.26); background: rgba(255,255,255,.10); color: #effdfb; border-radius: 9px; padding: 4px 9px; font-size: 12px; cursor: pointer; }',
+      '.wb-prep-backglass:hover { background: rgba(255,255,255,.2); }',
+      '.wb-prep-topbar-rich .wb-prep-tabstop { gap: 4px; padding: 0; }',
+      '.wb-prep-topbar-rich .wb-prep-tab { background: rgba(255,255,255,.11); color: rgba(240,255,252,.92); border-color: rgba(255,255,255,.24); box-shadow: none; }',
+      '.wb-prep-topbar-rich .wb-prep-tab:hover { background: rgba(255,255,255,.2); color: #fff; }',
+      '.wb-prep-topbar-rich .wb-prep-tab.on { background: #fff; color: #0A545E; border-color: #fff; box-shadow: 0 4px 12px rgba(0,30,36,.2); }',
+      '.wb-prep-weakhead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 3px 10px; }',
+      '.wb-prep-weakheadmain { flex: 1 1 360px; min-width: 0; }',
+      '.wb-prep-weakheadtitle { font-size: 20px; font-weight: 800; color: #123d44; line-height: 1.3; }',
+      '.wb-prep-weakheaddesc { font-size: 12px; color: #7a9094; line-height: 1.6; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+      '.wb-prep-weakmetrics { display: flex; gap: 7px; flex-wrap: wrap; }',
+      '.wb-prep-wmetric { display: inline-flex; align-items: baseline; gap: 3px; background: #fff; border: 1px solid #dce9ea; border-radius: 999px; padding: 4px 11px; font-size: 11.5px; color: #71868a; white-space: nowrap; }',
+      '.wb-prep-wmetric b { font-size: 16px; color: #0F6F78; font-weight: 800; letter-spacing: -.2px; }',
+      '.wb-prep-wmeta { display: flex; align-items: center; flex-wrap: wrap; }',
+      '.wb-prep-inlinelink { border: 0; background: transparent; color: #0F6F78; font-size: 11.5px; cursor: pointer; padding: 0; font-weight: 600; }',
+      '.wb-prep-inlinelink:hover { text-decoration: underline; }',
+      '.wb-prep-weaklist { align-items: stretch; }',
+      '.wb-prep-wcard { display: flex; flex-direction: column; padding: 13px 15px 10px; box-shadow: 0 3px 10px rgba(10,55,62,.035); }',
+      '.wb-prep-wcard:hover { transform: none; box-shadow: 0 8px 22px rgba(10,60,68,.08); }',
+      '.wb-prep-wtitle { font-size: 15px; }',
+      '.wb-prep-wactions { flex-wrap: nowrap; gap: 5px; margin-top: 11px; }',
+      '.wb-prep-wbtn { padding: 6px 9px; font-size: 11.5px; }',
+      '.wb-prep-wkw { margin-top: 9px; padding-top: 7px; }',
+      '@media (max-width: 900px) { .wb-prep-weakheaddesc { white-space: normal; } }',
       '@media (max-width: 900px) { .wb-cmp-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }',
     ].join('\n');
 
-    const CSS_VER = '2026-12-25-student-info-v50';
+    const CSS_VER = '2026-12-25-prep-v57';
     function ensureStyle() {
       if (typeof document === 'undefined') return;
       const el = document.getElementById('wb-css');
@@ -2713,7 +2940,7 @@ window.__ModuleLoader__.load({
         (async () => {
           try {
             const r = await actions.getRaw('class/insight?classId=' + encodeURIComponent(cl.id) + (curAid ? '&analysisId=' + encodeURIComponent(curAid) : ''));
-            if (alive) { setIns(r || null); setSheet(0); }
+            if (alive) setIns(r || null); /* 自动刷新数据时只更新数据，不再重置当前 sheet/单词练习 tab（否则过一会跳回诊断总表） */
           } catch (e) {
             if (alive) setIns({ ok: false, reason: String((e && e.message) || e) });
           } finally {
@@ -2722,6 +2949,9 @@ window.__ModuleLoader__.load({
         })();
         return () => { alive = false; };
       }, [cl && cl.id, anaSig, analysisId]);
+
+      /* 只有切换班级或切换分析时才回到诊断总表；后台数据自动刷新不动用户当前选择的 sheet。 */
+      useEffect(() => { setSheet(0); setPtab(false); setQ(''); setSort({ col: -1, dir: 0 }); setSelCell(''); setZoom(100); }, [cl && cl.id, analysisId]);
 
       if (!cl) return h('div', { className: 'wb-panel' },
         h('div', { className: 'wb-head' }, h('button', { type: 'button', className: 'wb-btn ghost', onClick: onBack }, '← 返回'), h('h1', null, '班级学情')),
@@ -5296,6 +5526,448 @@ window.__ModuleLoader__.load({
 
     /* ================= 交付物 ================= */
     
+    /* ================= 一键备课（薄弱击破 + 电子备课） ================= */
+    function PrepView({ data, actions, onBack }) {
+      const prof = data.profile || {};
+      const tbLabel = (function () { const tt = String(prof.textbook || '').trim(); return !tt ? '' : (/版$/.test(tt) ? tt : tt + '版'); })();
+      const profTag = [prof.grade, prof.subject, tbLabel].filter(Boolean).join(' ');
+      const myClasses = (data.classes || []).filter((cl) => (prof.classes || []).includes(cl.name));
+      const [tab, setTab] = useState('weak');
+      const [cat, setCat] = useState(null);
+      const [catErr, setCatErr] = useState('');
+      const [catLoading, setCatLoading] = useState(true);
+      const [verifying, setVerifying] = useState(false);
+      const [verifyMsg, setVerifyMsg] = useState('');
+      const [bookId, setBookId] = useState('');
+      const [itemId, setItemId] = useState('');
+      const [bookPage, setBookPage] = useState(1);
+      const [openCh, setOpenCh] = useState({});
+      const [dirCh, setDirCh] = useState('');
+      const [sideTab, setSideTab] = useState('brief');
+      const [showDir, setShowDir] = useState(false);
+      const [sideOpen, setSideOpen] = useState(true);
+      const [zoomPct, setZoomPct] = useState(100);
+      const [brief, setBrief] = useState(null);
+      const [briefLoad, setBriefLoad] = useState(false);
+      const [briefErr, setBriefErr] = useState('');
+      const [briefFallback, setBriefFallback] = useState(false);
+      const [briefReason, setBriefReason] = useState('');
+      const [briefSource, setBriefSource] = useState('');
+      const [briefNonce, setBriefNonce] = useState(0);
+      const [vq, setVq] = useState('');
+      const [videos, setVideos] = useState([]);
+      const [videosLoad, setVideosLoad] = useState(false);
+      const [videosErr, setVideosErr] = useState('');
+      const [video, setVideo] = useState(null);
+      const [weakCls, setWeakCls] = useState('');
+      const [ins, setIns] = useState(null);
+      const [insLoad, setInsLoad] = useState(false);
+      const [insErr, setInsErr] = useState('');
+      const videoRef = useRef(null);
+      const readerScrollRef = useRef(null);
+      const readerCardRef = useRef(null);
+
+      const myClassKey = myClasses.map((cl) => cl.id).join('|');
+      const weakSig = (data.analyses || []).map((a) => [a.id, a.status, a.syncedAt || '', a.createdAt || ''].join(':')).join('|') + '|' + String(data.settings && data.settings.analysisSyncAt || '');
+      useEffect(() => { if (!weakCls && myClasses.length) setWeakCls(myClasses[0].id || ''); }, [myClassKey]);
+      useEffect(() => { if (!myClassKey) return; if (!myClassKey.split('|').includes(weakCls)) setWeakCls(myClasses[0].id || ''); }, [myClassKey]);
+
+      useEffect(() => {
+        let alive = true;
+        (async () => {
+          try {
+            const r = await actions.getRaw('prep/catalog');
+            if (alive) { setCat(r || null); if (!r || !r.ok) setCatErr((r && r.reason) || '读取电子教材目录失败'); }
+          } catch (e) { if (alive) setCatErr(String((e && e.message) || e)); }
+          finally { if (alive) setCatLoading(false); }
+        })();
+        return () => { alive = false; };
+      }, []);
+
+      useEffect(() => {
+        if (tab !== 'weak' || !weakCls) return undefined;
+        let alive = true; setInsLoad(true); setInsErr('');
+        (async () => {
+          try {
+            const r = await actions.getRaw('class/insight?classId=' + encodeURIComponent(weakCls));
+            if (alive) setIns(r || null);
+          } catch (e) { if (alive) setInsErr(String((e && e.message) || e)); }
+          finally { if (alive) setInsLoad(false); }
+        })();
+        return () => { alive = false; };
+      }, [tab, weakCls, weakSig]);
+
+      const catData = (cat && cat.ok && cat.found && cat.catalog) ? cat.catalog : null;
+      let selVol = null, selCh = null, selItem = null;
+      if (catData && bookId) {
+        selVol = (catData.volumes || []).find((v) => v.id === bookId) || null;
+        if (selVol) { for (const ch of selVol.chapters || []) { const hit = (ch.items || []).find((it) => it.id === itemId); if (hit) { selCh = ch; selItem = hit; break; } } }
+      }
+
+      useEffect(() => {
+        if (!catData || bookId) return;
+        const v = (catData.volumes || [])[0]; if (!v) return;
+        const ch = (v.chapters || [])[0]; if (!ch) return;
+        const it = (ch.items || []).find((x) => x.kind === 'section') || (ch.items || [])[0];
+        setBookId(v.id); setOpenCh({ [ch.id]: true }); setDirCh(ch.id);
+        if (it) { setItemId(it.id); setBookPage(Number(it.page || 1) + Number(v.pageOffset || 0)); }
+      }, [catData, bookId]);
+
+      useEffect(() => { if (catData && selCh && !dirCh) setDirCh(selCh.id); }, [catData, dirCh, selCh && selCh.id]);
+
+      useEffect(() => {
+        if (tab !== 'book' || !bookId || !itemId) return undefined;
+        if (selItem && selItem.kind === 'full') { setBriefLoad(false); setBriefErr(''); setBrief(null); setBriefFallback(false); setBriefReason(''); return undefined; }
+        let alive = true; setBriefLoad(true); setBriefErr(''); setBrief(null); setBriefFallback(false); setBriefReason('');
+        (async () => {
+          try {
+            const r = await actions.postRaw('prep/lesson', { bookId, itemId });
+            if (!alive) return;
+            if (r && r.ok) { setBrief(r.brief || null); setBriefFallback(!!r.fallback); setBriefReason(r.reason || ''); setBriefSource(r.source || ''); }
+            else setBriefErr((r && r.reason) || '教研卡读取失败');
+          } catch (e) { if (alive) setBriefErr(String((e && e.message) || e)); }
+          finally { if (alive) setBriefLoad(false); }
+        })();
+        return () => { alive = false; };
+      }, [tab, bookId, itemId, briefNonce]);
+
+      useEffect(() => { try { if (readerScrollRef.current) readerScrollRef.current.scrollTop = 0; } catch (e) { /* 忽略 */ } }, [bookPage]);
+      useEffect(() => {
+        if (tab !== 'book' || showDir) return undefined;
+        const onKey = (e) => {
+          const tg = e.target; const tag = tg && tg.tagName ? String(tg.tagName).toLowerCase() : '';
+          if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+          if (e.key === 'ArrowLeft') { setBookPage((p) => Math.max(1, Number(p) - 1)); }
+          else if (e.key === 'ArrowRight') { setBookPage((p) => Math.min(Number(selVol && selVol.pages ? selVol.pages : 9999), Number(p) + 1)); }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => { try { window.removeEventListener('keydown', onKey); } catch (e) { /* 忽略 */ } };
+      }, [tab, showDir, selVol && selVol.id, selVol && selVol.pages]);
+
+      useEffect(() => {
+        if (!selItem) return;
+        setVq([profTag, selVol && selVol.volume, String(selItem.title || '').replace(/^\d+(?:\.\d+)*[.．、]?\s*/, '')].filter(Boolean).join(' ') + ' 教学示范课 优质课');
+        setVideos([]); setVideosErr(''); setVideo(null);
+      }, [itemId]);
+
+      function openUrl(u) { try { window.open(u, '_blank', 'noopener,noreferrer'); } catch (e) { actions.toast('打开链接失败', true); } }
+      function copyText(t) { try { navigator.clipboard.writeText(t).then(() => actions.toast('已复制：' + t), () => actions.toast('复制失败', true)); } catch (e) { actions.toast('复制失败', true); } }
+      function selectItem(vol, ch, it) {
+        setBookId(vol.id); setItemId(it.id); setBookPage(Number(it.page || 1) + Number(vol.pageOffset || 0));
+        setOpenCh((prev) => Object.assign({}, prev, { [ch.id]: true })); setDirCh(ch.id); setSideTab('brief'); setShowDir(false);
+        setTimeout(() => { try { const el = document.getElementById('wb-prep-book-anchor'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) { /* 忽略 */ } }, 120);
+      }
+      function changeVol(v) {
+        setBookId(v.id); setOpenCh({}); const ch = (v.chapters || [])[0]; const it = ch ? ((ch.items || []).find((x) => x.kind === 'section') || (ch.items || [])[0]) : null;
+        if (ch) { setOpenCh({ [ch.id]: true }); setDirCh(ch.id); }
+        if (it) { setItemId(it.id); setBookPage(Number(it.page || 1) + Number(v.pageOffset || 0)); } else { setItemId(''); setBookPage(1); }
+      }
+      async function refreshCatalog() {
+        if (verifying) return; setVerifying(true); setVerifyMsg('');
+        try {
+          const r = await actions.postRaw('prep/catalog', { refresh: true });
+          if (r && r.ok) { setCat(r); setVerifyMsg(r.warning || ((r.verify && r.verify.ok && !r.verify.changed) ? '已与官方平台核对：教材版本、页数与更新时间一致。' : '已刷新')); }
+          else setVerifyMsg((r && r.reason) || '核对失败');
+        } catch (e) { setVerifyMsg(String((e && e.message) || e)); }
+        finally { setVerifying(false); }
+      }
+      async function searchVideos() {
+        const q0 = String(vq || '').trim(); if (!q0 || videosLoad) return;
+        setVideosLoad(true); setVideosErr('');
+        try { const r = await actions.getRaw('prep/videos?q=' + encodeURIComponent(q0)); if (r && r.ok) setVideos(r.items || []); else { setVideos([]); setVideosErr((r && r.reason) || '视频搜索失败'); } }
+        catch (e) { setVideosErr(String((e && e.message) || e)); }
+        finally { setVideosLoad(false); }
+      }
+      function fullReader() {
+        try {
+          const el = readerCardRef.current; if (!el) return;
+          if (document.fullscreenElement) { document.exitFullscreen(); return; }
+          if (el.requestFullscreen) el.requestFullscreen(); else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+        } catch (e) { /* 忽略 */ }
+      }
+      function toggleFullscreen() {
+        const el = videoRef.current; if (!el) return;
+        try {
+          if (document.fullscreenElement) { document.exitFullscreen(); return; }
+          if (el.requestFullscreen) el.requestFullscreen(); else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+        } catch (e) { actions.toast('当前窗口不支持全屏', true); }
+      }
+      function localBankCount(clsId, topic) {
+        const clsName = (myClasses.find((x) => x.id === clsId) || {}).name || '';
+        const t0 = String(topic || '').replace(/\s+/g, '').slice(0, 10);
+        return (data.errorBank || []).filter((b) => (b.classId === clsId || b.className === clsName) && t0 && String(b.topic || '').replace(/\s+/g, '').includes(t0)).length;
+      }
+
+      const topbar = h('div', { className: 'wb-prep-topbar wb-prep-topbar-rich' },
+        h('button', { type: 'button', className: 'wb-prep-backglass', onClick: onBack, title: '返回工作台' }, '← 返回'),
+        h('span', { className: 'wb-prep-topicon' }, '⚡'),
+        h('span', { className: 'wb-prep-toptitle' }, '一键备课'),
+        h('span', { className: 'wb-prep-topline' }),
+        h('span', { className: 'wb-prep-topmeta', title: '来自个人资料；修改后自动更新' }, '👩‍🏫 ' + (prof.name || '老师') + '　' + (prof.grade || '未填年级') + ' · ' + (prof.subject || '未填学科') + ' · ' + (prof.textbook || '未填教材版本') + ' · 任教 ' + myClasses.length + ' 个班'),
+        h('span', { style: { flex: '1 1 auto' } }),
+        h('div', { className: 'wb-prep-tabs wb-prep-tabstop' },
+          h('button', { type: 'button', title: '从班级学情薄弱点出发，找练习与微课', className: 'wb-prep-tab' + (tab === 'weak' ? ' on' : ''), onClick: () => setTab('weak') }, '① 薄弱击破'),
+          h('button', { type: 'button', title: '电子教材、教研卡与教学视频', className: 'wb-prep-tab' + (tab === 'book' ? ' on' : ''), onClick: () => setTab('book') }, '② 电子备课'),
+        ),
+      );
+
+      let body = null;
+      if (tab === 'weak') {
+        const ov = (ins && ins.overview) || {};
+        const weakTopics = Array.isArray(ov.weakTopics) ? ov.weakTopics : [];
+        const examName = (ins && ins.analysis && ins.analysis.examName) || '';
+        const clsNow = myClasses.find((x) => x.id === weakCls);
+        const localCounts = weakTopics.map((w) => localBankCount(weakCls, w.topic));
+        const localTotal = localCounts.reduce((a0, b0) => a0 + b0, 0);
+        const minRate = weakTopics.length ? Math.min.apply(null, weakTopics.map((w) => Number(w.rate) || 0)) : 0;
+        const ratePctOf = (r) => Math.round((Number(r) || 0) * 1000) / 10;
+
+        let listEl;
+        if (insLoad && !ins) listEl = h('div', { className: 'wb-prep-wempty' }, '正在读取本班最近一次成绩分析的薄弱点…');
+        else if (insErr) listEl = h('div', { className: 'wb-prep-wempty err' }, '读取班级学情失败：' + insErr);
+        else if (!ins || !ins.found) listEl = h('div', { className: 'wb-prep-wempty' }, '这个班还没有可用的成绩分析。请先在「班级成绩分析」完成一次分析，薄弱点会自动出现在这里。');
+        else if (!weakTopics.length) listEl = h('div', { className: 'wb-prep-wempty' }, '本次分析没有识别到薄弱知识点（需要逐题得分/知识点数据）。');
+        else listEl = h('div', { className: 'wb-prep-weaklist' }, weakTopics.map((w, i) => {
+          const topic = String(w.topic || '').trim();
+          const ratePct = ratePctOf(w.rate);
+          const baseKey = [profTag, topic].filter(Boolean).join(' ');
+          const kwPractice = baseKey + ' 同步练习 作业';
+          const kwMicro = baseKey + ' 微课 视频';
+          const zxPractice = 'https://search.zxxk.com/doc/?kw=' + encodeURIComponent(kwPractice);
+          const zxMicro = 'https://search.zxxk.com/doc/?kw=' + encodeURIComponent(kwMicro);
+          const bingVideo = 'https://cn.bing.com/videos/search?q=' + encodeURIComponent(baseKey + ' 教学示范课 优质课 比赛 视频');
+          const localN = localCounts[i] || 0;
+          return h('article', { className: 'wb-prep-wcard' + (i < 2 ? ' priority' : ''), key: w.topic || ('weak' + i) },
+            h('div', { className: 'wb-prep-whead' },
+              h('span', { className: 'wb-prep-wrank' }, String(i + 1).padStart(2, '0')),
+              h('div', { className: 'wb-prep-wmainbox' },
+                h('div', { className: 'wb-prep-wtitle' }, topic),
+                h('div', { className: 'wb-prep-wmeta' }, i < 2 ? '建议优先讲评' : '建议安排针对性练习', localN ? h('button', { type: 'button', className: 'wb-prep-inlinelink', onClick: () => actions.go({ name: 'bank' }) }, ' · 📚 本地错题 ' + localN + ' 道 →') : h('span', null, ' · 暂无本地错题')),
+              ),
+              h('div', { className: 'wb-prep-wscore' }, h('b', null, ratePct + '%'), h('span', null, '得分率')),
+            ),
+            h('div', { className: 'wb-prep-wbar' }, h('i', { style: { width: Math.max(3, Math.min(100, ratePct)) + '%' } })),
+            h('div', { className: 'wb-prep-wactions' },
+              h('button', { type: 'button', className: 'wb-prep-wbtn primary', title: '打开学科网搜索同步练习作业（沿用浏览器已登录会员账号）', onClick: () => openUrl(zxPractice) }, '📝 找练习'),
+              h('button', { type: 'button', className: 'wb-prep-wbtn', title: '打开学科网搜索本课时微课', onClick: () => openUrl(zxMicro) }, '🎬 找微课'),
+              h('button', { type: 'button', className: 'wb-prep-wbtn', title: '用 Bing 搜教学示范课/优质课比赛视频', onClick: () => openUrl(bingVideo) }, '▶ 教学视频'),
+            ),
+            h('div', { className: 'wb-prep-wkw' },
+              h('span', { className: 'wb-prep-wkwlabel' }, '🔍'),
+              h('span', { className: 'wb-prep-wkwtext', title: kwPractice }, kwPractice),
+              h('button', { type: 'button', className: 'wb-prep-copybtn', title: '复制检索词', onClick: () => copyText(kwPractice) }, '复制'),
+            ),
+          );
+        }));
+
+        body = h('div', { className: 'wb-prep-weakwrap' },
+          h('div', { className: 'wb-prep-weaktop' },
+            h('div', { className: 'wb-prep-classbar' },
+              h('span', { className: 'wb-prep-classlabel' }, '任教班级'),
+              h('select', { className: 'wb-prep-classsel', value: weakCls, onChange: (e) => setWeakCls(e.target.value) },
+                myClasses.length ? myClasses.map((cl) => h('option', { key: cl.id, value: cl.id }, cl.name + '（' + ((cl.students || []).length) + ' 人）')) : h('option', { value: '' }, '暂无任教班级')),
+              examName ? h('span', { className: 'wb-prep-examchip' }, '最近考试 · ' + examName) : h('span', { className: 'wb-prep-examchip' }, '最近一次分析'),
+            ),
+            h('span', { style: { flex: '1 1 auto' } }),
+            h('button', { type: 'button', className: 'wb-prep-weaktoplink', onClick: () => actions.go({ name: 'class', classId: weakCls }) }, '查看班级学情 →'),
+          ),
+          h('div', { className: 'wb-prep-weakhead' },
+            h('div', { className: 'wb-prep-weakheadmain' },
+              h('div', { className: 'wb-prep-weakheadtitle' }, '🎯 薄弱击破'),
+              h('div', { className: 'wb-prep-weakheaddesc' }, (clsNow ? clsNow.name + ' · ' : '') + (examName || '最近一次分析') + ' · 按得分率从低到高，先讲评最低分再练同类题'),
+            ),
+            h('div', { className: 'wb-prep-weakmetrics' },
+              h('span', { className: 'wb-prep-wmetric' }, h('b', null, weakTopics.length || '—'), ' 个薄弱点'),
+              h('span', { className: 'wb-prep-wmetric' }, h('b', null, weakTopics.length ? ratePctOf(minRate) + '%' : '—'), ' 最低得分率'),
+              h('span', { className: 'wb-prep-wmetric' }, h('b', null, localTotal || '—'), ' 道本地错题'),
+            ),
+          ),
+          insLoad ? h('div', { className: 'wb-prep-wloading' }, '正在刷新薄弱点…') : null,
+          listEl,
+          h('div', { className: 'wb-prep-weakfoot' },
+            h('span', null, '💡 练习/微课/视频链接在浏览器打开，沿用你已登录的学科网会员账号；工作台不保存账号密码。'),
+            h('span', { style: { flex: '1 1 auto' } }),
+            weakTopics.length ? h('button', { type: 'button', className: 'wb-prep-weaktoplink', onClick: () => copyText(weakTopics.map((w) => w.topic).join('；')) }, '⧉ 复制薄弱点清单') : null,
+            weakCls && weakTopics.length ? h('button', { type: 'button', className: 'wb-prep-weaktoplink solid', onClick: () => { setTab('book'); } }, '去电子备课 →') : null,
+          ),
+        );
+      } else if (catLoading && !cat) {
+        body = h('div', { className: 'wb-panel' }, h('div', { className: 'wb-note' }, '正在读取官方电子教材目录…'));
+      } else if (catErr) {
+        body = h('div', { className: 'wb-panel' }, h('div', { className: 'wb-note', style: { color: '#b4232c' } }, catErr), h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: () => location.reload() }, '重新加载'));
+      } else if (!catData) {
+        body = h('div', { className: 'wb-panel' },
+          h('h2', { style: { marginTop: 0, fontSize: '17px', color: '#1e474e' } }, '这个教材版本还没有电子目录'),
+          h('p', { className: 'wb-prep-note', style: { fontSize: '13px' } }, (cat && cat.reason) || '当前已收录「人教·数学·九年级」的官方电子教材目录。'),
+          h('div', { className: 'wb-prep-resbtns' },
+            h('button', { type: 'button', className: 'wb-prep-resbtn primary', onClick: () => openUrl('https://basic.smartedu.cn/') }, '打开国家中小学智慧教育平台'),
+            h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: () => openUrl('https://www.pep.com.cn/') }, '打开人教社官网'),
+          ),
+          h('div', { className: 'wb-prep-note', style: { marginTop: '12px' } }, '如需我继续收录其他教材版本，请告诉我版本名；电子教材仅接入官方公开页面，不复制、不传播整本教材。'),
+        );
+      } else {
+        const vlist = (catData.volumes || []).map((v) =>
+          h('button', { type: 'button', key: v.id, className: 'wb-prep-vol' + (selVol && v.id === selVol.id ? ' on' : ''), onClick: () => changeVol(v) }, v.volume));
+        const dirChapters = selVol ? (selVol.chapters || []) : [];
+        const dirChNow = dirChapters.find((x) => x.id === dirCh) || selCh || dirChapters[0] || null;
+        const chapterTabs = h('div', { className: 'wb-prep-chaptertabs' }, dirChapters.map((ch) =>
+          h('button', { key: ch.id, type: 'button', className: 'wb-prep-chaptertab' + (dirChNow && ch.id === dirChNow.id ? ' on' : ''), onClick: () => setDirCh(ch.id) }, ch.title)));
+        const lessonTiles = dirChNow ? h('div', { className: 'wb-prep-lesson-tiles' }, (dirChNow.items || []).map((it) =>
+          h('button', { key: it.id, type: 'button', className: 'wb-prep-lessontile' + (it.id === itemId ? ' on' : '') + (it.kind !== 'section' ? ' aux' : ''), onClick: () => selectItem(selVol, dirChNow, it) },
+            h('span', { className: 'wb-prep-lesstitle' }, it.title),
+            h('span', { className: 'wb-prep-lesspg' }, 'p.' + it.page + (it.kind !== 'section' ? ' · 拓展' : '')))) ) : null;
+
+        const pageNo = Math.max(1, Math.min(Number(selVol ? selVol.pages : 1) || 1, Number(bookPage) || 1));
+        const tocPending = !!(catData.tocUnverified || (selVol && selVol.tocUnverified));
+        const itemStartPage = selItem ? Math.max(1, Math.min(selVol.pages, Number(selItem.page || 1) + Number(selVol.pageOffset || 0))) : 1;
+        const pageImg = selVol && itemId ? h('img', {
+          src: selVol.pagesBase + pageNo + '.jpg',
+          alt: (selItem ? selItem.title + ' · ' : '') + '教材第 ' + Math.max(1, pageNo - Number(selVol.pageOffset || 0)) + ' 页',
+          draggable: false,
+          onError: (e) => { try { e.currentTarget.style.opacity = '0.2'; } catch (e2) { /* 忽略 */ } },
+        }) : null;
+        const bookTop = selItem ? h('div', { className: 'wb-prep-booktop' },
+          h('b', null, selItem.title),
+          h('span', { className: 'wb-prep-tag', style: { padding: '2px 7px' } }, selVol.volume + ' · 人教版'),
+          h('span', { className: 'wb-prep-note' }, '教材第 ' + selItem.page + ' 页起'),
+          h('span', { style: { flex: '1 1 auto' } }),
+          h('button', { type: 'button', className: 'wb-prep-resbtn', disabled: pageNo <= 1, onClick: () => setBookPage(pageNo - 1) }, '‹ 上一页'),
+          h('span', { className: 'wb-prep-pageno' }, '第 ' + pageNo + ' / ' + selVol.pages + ' 页'),
+          h('button', { type: 'button', className: 'wb-prep-resbtn', disabled: pageNo >= selVol.pages, onClick: () => setBookPage(pageNo + 1) }, '下一页 ›'),
+        ) : null;
+
+        const briefEls = brief ? [
+          h('div', { key: 'st', className: 'wb-prep-brief' },
+            h('div', { style: { display: 'flex', gap: '8px', alignItems: 'flex-start', flexWrap: 'wrap' } },
+              h('div', { style: { flex: '1 1 220px' } }, h('h2', null, '📌 ' + selItem.title), h('div', { className: 'wb-prep-note' }, '官方教材第 ' + selItem.page + ' 页起 · 教研卡供备课参考')),
+              h('span', { className: 'wb-prep-tag', style: { background: '#E4F4F1', color: '#0E6A6B', borderColor: '#bfe1de' } }, (briefSource === 'builtin' || briefSource === 'seed') ? '精备教研卡' : (briefSource === 'basic' ? '学科基础导读' : (briefSource === 'ai-deep' ? 'AI 精写教研卡' : (briefFallback ? '基础导读 · 可重试' : 'AI 教研卡')))),
+            ),
+            briefFallback && briefReason ? h('div', { className: 'wb-prep-note', style: { background: '#fff5e6', border: '1px solid #f1dcb6', borderRadius: '9px', padding: '8px 10px', marginTop: '9px', color: '#8a550e' } }, briefReason) : null,
+            h('h3', null, '📘 新课标要求'), h('p', null, brief.standards || '—'),
+            h('h3', null, '⭐ 教学重点'), h('ul', null, (brief.keyPoints || []).map((x, i) => h('li', { key: i }, x))),
+            h('h3', null, '🧗 教学难点'), h('ul', null, (brief.difficulties || []).map((x, i) => h('li', { key: i }, x))),
+            h('h3', null, '🧩 经典例题'), (brief.examples && brief.examples.length) ? brief.examples.map((ex, i) => h('div', { key: i, className: 'wb-prep-ex' },
+              h('b', null, '例 ' + (i + 1) + ' · ' + (ex.title || '典型例题')), h('p', null, ex.problem || ''), h('div', { className: 'ans' }, '思路与解答：' + (ex.method || ''))) ) : h('p', { className: 'wb-prep-note' }, '这一节暂未生成例题，可看教材页上的例题；点下方「重试生成」可再试。'),
+            h('h3', null, '🔥 必考 / 高频考点'), h('div', { className: 'wb-prep-tags' }, (brief.examPoints || []).map((x, i) => h('span', { key: i, className: 'wb-prep-tag' }, x))),
+            brief.summary ? h('div', { className: 'wb-prep-note', style: { marginTop: '12px', background: '#f4faf9', borderLeft: '3px solid #76c2bc', borderRadius: '0 8px 8px 0', padding: '8px 10px' } }, '💡 ' + brief.summary) : null,
+            h('div', { style: { display: 'flex', gap: '8px', marginTop: '12px', flexWrap: 'wrap', alignItems: 'center' } },
+              h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: () => setBriefNonce((x) => x + 1) }, briefFallback ? '🔄 重试生成 AI 教研卡' : '🔄 重新生成'),
+              h('span', { className: 'wb-prep-note' }, '教研卡内容请结合学情选用；教材原文以官方页面为准。'),
+            ),
+          ),
+        ] : null;
+
+        const videoPanel = h('div', { className: 'wb-prep-video' },
+          h('div', { className: 'wb-prep-videohead' },
+            h('b', null, '🎬 教学视频'),
+            h('span', { style: { flex: '1 1 auto' } }),
+            h('button', { type: 'button', className: 'wb-prep-darkbtn', onClick: () => openUrl('https://cn.bing.com/videos/search?q=' + encodeURIComponent(vq || (selItem ? selItem.title : ''))) }, '全网搜视频'),
+          ),
+          h('div', { className: 'wb-prep-videosearch' },
+            h('input', { value: vq, placeholder: '输入课节关键词，找教学视频', onChange: (e) => setVq(e.target.value), onKeyDown: (e) => { if (e.key === 'Enter') searchVideos(); } }),
+            h('button', { type: 'button', onClick: searchVideos, disabled: videosLoad }, videosLoad ? '搜索中…' : '站内搜'),
+          ),
+          h('div', { className: 'wb-prep-videoframe', ref: videoRef },
+            video ? h('iframe', { src: video.embed, title: video.title, allowFullScreen: true, allow: 'autoplay; fullscreen; picture-in-picture', frameBorder: '0' })
+              : h('div', { style: { textAlign: 'center', padding: '18px 10px' } },
+                  h('div', { style: { fontSize: '34px', lineHeight: 1, color: '#2AB3A6', marginBottom: '7px' } }, '▶'),
+                  h('div', { style: { fontSize: '13px', fontWeight: 700, color: '#d8f0ed' } }, '点「站内搜」找到本节教学视频'),
+                  h('div', { style: { fontSize: '11px', color: '#8fb4b5', marginTop: '4px' } }, '小窗播放，可一键全屏')),
+          ),
+          video ? h('div', { className: 'wb-prep-videotitle' }, '▶ ' + video.title) : null,
+          h('div', { className: 'wb-prep-videobtns' },
+            video ? h('button', { type: 'button', className: 'wb-prep-darkbtn', onClick: toggleFullscreen }, '⛶ 一键全屏') : null,
+            video ? h('button', { type: 'button', className: 'wb-prep-darkbtn', onClick: () => openUrl(video.url) }, '在 B 站打开') : null,
+            h('button', { type: 'button', className: 'wb-prep-darkbtn', onClick: () => openUrl('https://search.bilibili.com/all?keyword=' + encodeURIComponent(vq || (selItem ? selItem.title : ''))) }, 'B 站搜视频'),
+            h('button', { type: 'button', className: 'wb-prep-darkbtn', onClick: () => openUrl('https://search.zxxk.com/doc/?kw=' + encodeURIComponent([profTag, selVol.volume, selItem ? selItem.title : '', '优质课 视频'].filter(Boolean).join(' '))) }, '学科网找优质课'),
+          ),
+          videosErr ? h('div', { className: 'wb-prep-note', style: { color: '#ffd28a', padding: '0 13px 8px' } }, videosErr) : null,
+          videos.length ? h('div', { className: 'wb-prep-videolist' }, videos.slice(0, 6).map((v) => h('button', { key: v.bvid, type: 'button', className: 'wb-prep-vitembtn', onClick: () => { setVideo(v); } }, '▶ ' + v.title + (v.author ? ' — ' + v.author : '')))) : (videosLoad ? h('div', { className: 'wb-prep-note', style: { padding: '0 13px 10px' } }, '正在搜索全网教学视频…') : null),
+          h('div', { className: 'wb-prep-note', style: { padding: '0 13px 12px', color: '#91b7b5' } }, '视频来自 B 站公开搜索，仅作备课参考；版权归原作者。可点「全网搜视频」在浏览器继续找优质课比赛视频。'),
+        );
+
+        const sideTabs = h('div', { className: 'wb-prep-sidetabs' },
+          h('button', { type: 'button', className: 'wb-prep-sidetab' + (sideTab === 'brief' ? ' on' : ''), onClick: () => setSideTab('brief') }, '📌 教研卡'),
+          h('button', { type: 'button', className: 'wb-prep-sidetab' + (sideTab === 'video' ? ' on' : ''), onClick: () => setSideTab('video') }, '🎬 教学视频'),
+        );
+        const fullPending = selItem && selItem.kind === 'full';
+        const sideContent = sideTab === 'brief' ? (fullPending ? h('div', { className: 'wb-prep-brief' },
+            h('h2', null, '📌 ' + (selVol ? selVol.title : '整本教材')),
+            h('div', { className: 'wb-prep-note', style: { marginTop: '4px' } }, '该教材已按个人资料匹配到国家平台官方电子教材，但目前章节目录还没有完成核验收录，所以先提供「整本教材（逐页阅读）」。'),
+            h('div', { className: 'wb-prep-note', style: { marginTop: '8px' } }, '核验完成后，这里会按每一课节显示：新课标要求、教学重点、教学难点、经典例题、必考/高频考点。'),
+            h('div', { className: 'wb-prep-tags', style: { marginTop: '10px' } }, h('span', { className: 'wb-prep-tag' }, '已匹配：' + (catData.edition || selVol.edition || '官方版本')), h('span', { className: 'wb-prep-tag' }, '年级：' + (catData.grade || '')), h('span', { className: 'wb-prep-tag' }, '学科：' + (catData.subject || ''))),
+            h('div', { className: 'wb-prep-note', style: { marginTop: '10px' } }, '请点左侧「📚 电子教材目录」确认册次；直接用工具栏翻页或键盘 ← / → 查看教材内容。'),
+          ) : h('div', null,
+            briefLoad && !brief ? h('div', { className: 'wb-prep-brief' }, h('div', { className: 'wb-prep-note', style: { fontSize: '13px' } }, '⏳ 正在生成这一节的「重点·难点·新课标·经典例题·高频考点」教研卡…'), h('div', { className: 'wb-prep-note', style: { marginTop: '6px' } }, '第一次点击该课节会等几秒；生成后会缓存，下次秒开。')) : null,
+            briefErr ? h('div', { className: 'wb-prep-brief' }, h('div', { className: 'wb-prep-note', style: { color: '#b4232c' } }, '教研卡读取失败：' + briefErr), h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: () => setBriefNonce((x) => x + 1) }, '重试')) : null,
+            briefEls,
+          )) : videoPanel;
+
+        const readerBar = h('div', { className: 'wb-prep-readerbar' },
+          h('button', { type: 'button', className: 'wb-prep-resbtn primary', onClick: () => setShowDir(true) }, '📚 电子教材目录'),
+          h('span', { style: { flex: '1 1 auto' } }),
+          h('button', { type: 'button', className: 'wb-prep-resbtn', disabled: pageNo <= 1, onClick: () => setBookPage(pageNo - 1), title: '上一页（键盘 ←）' }, '‹ 上一页'),
+          h('span', { className: 'wb-prep-pageno' }, '第 ' + pageNo + ' / ' + selVol.pages + ' 页'),
+          h('button', { type: 'button', className: 'wb-prep-resbtn', disabled: pageNo >= selVol.pages, onClick: () => setBookPage(pageNo + 1), title: '下一页（键盘 →）' }, '下一页 ›'),
+          h('span', { className: 'wb-prep-vsep' }),
+          h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: () => setBookPage(itemStartPage), title: '回到本节开始的教材页' }, '本节起始 p.' + itemStartPage),
+          h('span', { className: 'wb-prep-vsep' }),
+          h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: () => setZoomPct((z) => Math.max(60, z - 10)), title: '缩小页面' }, 'A−'),
+          h('span', { className: 'wb-prep-zoomval' }, zoomPct + '%'),
+          h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: () => setZoomPct((z) => Math.min(220, z + 10)), title: '放大页面，可左右滚动' }, 'A+'),
+          h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: () => setZoomPct(100), title: '页图占满阅读区宽度' }, '适合宽度'),
+          h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: fullReader, title: '全屏阅读教材页' }, '⛶ 全屏阅读'),
+          h('span', { className: 'wb-prep-vsep' }),
+          h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: () => setSideOpen((v) => !v) }, sideOpen ? '宽屏阅读' : '展开教研卡'),
+        );
+
+        const dirModal = showDir ? h('div', { className: 'wb-prep-dirbackdrop', onClick: (e) => { if (e.target === e.currentTarget) setShowDir(false); } },
+          h('div', { className: 'wb-prep-dirmodal' },
+            h('div', { className: 'wb-prep-dirhead' },
+              h('div', { style: { flex: '1 1 300px' } }, h('div', { style: { fontSize: '18px', fontWeight: 800, color: '#173d44' } }, '📚 选择电子教材课题'), h('div', { className: 'wb-prep-note' }, '选择册次 → 章节 → 课节；点课节会立即翻开课本并转到该页。')),
+              h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: () => setShowDir(false) }, '✕ 关闭'),
+            ),
+            h('div', { className: 'wb-prep-dirhead', style: { marginTop: '8px' } }, h('div', { style: { flex: '1 1 auto' } }, h('span', { className: 'wb-prep-note' }, '册次：')), h('div', { className: 'wb-prep-vols', style: { marginBottom: 0, flex: '0 0 auto' } }, vlist)),
+            chapterTabs,
+            lessonTiles,
+            h('div', { className: 'wb-prep-note', style: { marginTop: '9px' } }, tocPending ? '💡 该教材的官方章节目录尚未核验完成，目前可先「整本教材（逐页阅读）」。' : '💡 目录按国家中小学智慧教育平台官方电子教材目录页核对，页码为教材印刷页。'),
+          ),
+        ) : null;
+
+        body = h('div', null,
+          h('div', { className: 'wb-prep-bookhead' },
+            h('div', { style: { flex: '1 1 360px' } },
+              h('div', { style: { fontSize: '16px', fontWeight: 800, color: '#173d44', display: 'flex', gap: '7px', alignItems: 'center', flexWrap: 'wrap' } }, '📗 电子课本', h('span', { className: 'wb-prep-tag', style: { padding: '2px 8px', background: '#E6F4F3', color: '#0F6F78', borderColor: '#bfe1de' } }, '人教 · 九年级 · ' + selVol.volume)),
+              h('div', { className: 'wb-prep-source' }, tocPending ? ('国家平台官方电子教材已匹配 · 章节目录待核验 · 可先「整本教材（逐页阅读）」 · 键盘 ← / → 翻页') : ((catData.source && catData.source.name || '国家中小学智慧教育平台') + ' · 官方元数据已核对 ' + String(catData.checkedAt || '').slice(0, 10) + ' · 键盘 ← / → 也可翻页')),
+            ),
+            h('button', { type: 'button', className: 'wb-prep-resbtn', disabled: verifying, onClick: refreshCatalog }, verifying ? '核对中…' : '🔄 与官方平台核对/刷新'),
+          ),
+          verifyMsg ? h('div', { className: 'wb-prep-note', style: { marginBottom: '8px', color: '#0c6e72', background: '#ecf8f7', border: '1px solid #c9e7e4', borderRadius: '8px', padding: '6px 10px' } }, verifyMsg) : null,
+
+          h('div', { className: 'wb-prep-study-grid' + (sideOpen ? '' : ' wide') },
+            h('div', { className: 'wb-prep-reader', id: 'wb-prep-book-anchor', ref: readerCardRef },
+              readerBar,
+              h('div', { className: 'wb-prep-readerscroll', ref: readerScrollRef },
+                pageImg ? h('div', { className: 'wb-prep-pagesheet', style: { width: zoomPct + '%' } }, pageImg)
+                  : h('div', { className: 'wb-prep-note', style: { padding: '30px' } }, '请点上方「电子教材目录」选择课节'),
+              ),
+              h('div', { className: 'wb-prep-readerfoot' },
+                h('button', { type: 'button', className: 'wb-prep-pagebtn', disabled: pageNo <= 1, onClick: () => setBookPage(pageNo - 1) }, '‹ 上一页'),
+                h('span', { className: 'wb-prep-pageno' }, '第 ' + pageNo + ' 页 · 教材第 ' + Math.max(1, pageNo - Number(selVol.pageOffset || 0)) + ' 页'),
+                h('button', { type: 'button', className: 'wb-prep-pagebtn', disabled: pageNo >= selVol.pages, onClick: () => setBookPage(pageNo + 1) }, '下一页 ›'),
+                h('span', { style: { flex: '1 1 auto' } }),
+                h('span', { className: 'wb-prep-note' }, '点目录换课题 · 旁边可收起/展开教研卡'),
+              ),
+            ),
+            sideOpen ? h('div', { className: 'wb-prep-side' }, sideTabs, sideContent) : null,
+          ),
+          h('div', { className: 'wb-prep-note', style: { marginTop: '7px', padding: '0 4px' } }, '教材页图来自国家中小学智慧教育平台官方公开页面；仅供个人备课时查看，请勿复制、传播或用于商业用途。'),
+          dirModal,
+        );
+      }
+      return h('div', null, topbar, body);
+    }
+
     /* ================= 中考说题 ================= */
     /* ================= 中考说题（v2：文件驱动 + Blob 下载） ================= */
     /* ================= 中考说题（只用既有接口：/upload + /data + /file） ================= */
@@ -7845,6 +8517,7 @@ window.__ModuleLoader__.load({
         if (v.name === 'analysis') return h(ScoreAnalysisView, { data, actions, classId: v.classId, onBack: () => setView({ name: 'home' }) });
         if (v.name === 'class') return h(ClassLearnView, { data, actions, classId: v.classId, analysisId: v.analysisId, onBack: v.fromReport ? returnReport : () => setView({ name: 'home' }) });
         if (v.name === 'student') return h(StudentInfoView, { data, actions, classId: v.classId, studentName: v.studentName });
+        if (v.name === 'prep') return h(PrepView, { data, actions, onBack: () => setView({ name: 'home' }) });
         if (v.name === 'shuoti') return h(ShuotiView, { data, actions, onBack: () => setView({ name: 'home' }) });
         if (v.name === 'lesson') return h(LessonView, { data, actions, onBack: () => setView({ name: 'home' }) });
         if (v.name === 'compare') return h(CompareView, { data, actions, onBack: () => setView({ name: 'home' }) });
@@ -7877,12 +8550,12 @@ window.__ModuleLoader__.load({
         rtNow.state === 'error' && rtNow.error ? h('div', { style: { fontSize: '11.5px', color: '#8a5a00', marginTop: '4px', lineHeight: 1.6, wordBreak: 'break-all' } }, String(rtNow.error).slice(0, 360)) : null,
       ) : null;
 
-      const navDefs = [['home', '工作台', '🏠'], ['course', '课程表', '📅'], ['analysis', '班级成绩分析', '📊'], ['class', '班级学情', '🏫'], ['student', '学生信息', '🎓'], ['seat', '座位表', '🪑'], ['bank', '错题库', '📚'], ['compare', '多班对比', '⚖️'], ['lesson', '教案工坊', '📝'], ['shuoti', '中考说题', '🎤']];
+      const navDefs = [['home', '工作台', '🏠'], ['course', '课程表', '📅'], ['analysis', '班级成绩分析', '📊'], ['class', '班级学情', '🏫'], ['prep', '一键备课', '✨'], ['student', '学生信息', '🎓'], ['seat', '座位表', '🪑'], ['bank', '错题库', '📚'], ['compare', '多班对比', '⚖️'], ['lesson', '教案工坊', '📝'], ['shuoti', '中考说题', '🎤']];
       const NAV_COLORS = {
         search: ['#0F7A80', '#E7F4F3'], home: ['#0F7A80', '#E7F4F3'], course: ['#3F6FE0', '#EAF0FE'], class: ['#0E86AD', '#E7F4FA'],
         seat: ['#7C4DE0', '#F1EBFE'], bank: ['#D2632C', '#FBEEE6'], compare: ['#26874E', '#E8F6EE'],
         student: ['#0D7D74', '#E4F5F1'],
-        analysis: ['#C2410C', '#FDEDE4'], lesson: ['#8B5CF6', '#F4EFFE'], shuoti: ['#0F7A80', '#E7F4F3'], files: ['#5B6472', '#EEF1F5'],
+        analysis: ['#C2410C', '#FDEDE4'], lesson: ['#8B5CF6', '#F4EFFE'], shuoti: ['#0F7A80', '#E7F4F3'], prep: ['#0E8C86', '#DDF4F1'], files: ['#5B6472', '#EEF1F5'],
         remind: ['#B58900', '#FBF3DA'], profile: ['#5B6472', '#EEF1F5'], about: ['#8F959E', '#F2F4F7'], owner: ['#B45309', '#FEF3C7'],
       };
       const bankCountNow = data ? (data.errorBank || []).length : 0;

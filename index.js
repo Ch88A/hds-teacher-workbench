@@ -244,6 +244,218 @@ function wbCompareVersions(a, b) {
 }
 /** 读取在线更新状态的纯版本比较会导出给隔离测试使用。 */
 let textbookCache = { at: 0, payload: null };
+let wbPrepCatalogCache = null;
+const WB_PREP_SEEDS = {
+  '25-1': { standards: '依据《义务教育数学课程标准（2022年版）》，理解一元二次方程的概念，能把方程化为一般形式 ax²+bx+c=0（a≠0），发展模型观念。', keyPoints: ['理解一元二次方程的概念及一般形式，识别二次项、一次项系数和常数项', '会判断方程是否为一元二次方程，注意二次项系数 a≠0'], difficulties: ['从实际问题中抽象等量关系并列出方程', '含参数方程中二次项系数不为 0 的隐含条件'], examples: [{ title: '教材典型例题', problem: '把 3x(x−1)=5(x+2) 化成一元二次方程的一般形式，并写出二次项系数、一次项系数和常数项。', method: '去括号得 3x²−3x=5x+10，移项、合并同类项得 3x²−8x−10=0。二次项系数为 3，一次项系数为 −8，常数项为 −10。' }], examPoints: ['高频：判断一元二次方程、化一般式、指出各项系数', '常见易错：忽略二次项系数不为 0，或符号写错'], summary: '认识一元二次方程是本章的起点：先认清“一元”“二次”“整式方程”三个关键词。' },
+  '26-1': { standards: '依据《义务教育数学课程标准（2022年版）》，理解二次函数的概念，能结合具体情境分析变量之间的关系。', keyPoints: ['理解二次函数的定义：y=ax²+bx+c（a≠0）', '会判断函数是否为二次函数，能由实际问题列出二次函数关系式'], difficulties: ['从实际情境中确定自变量、因变量及变化关系', '由关系式判断二次函数并指出对应系数'], examples: [{ title: '典型例题', problem: '若 y=(m−2)x²+3x−1 是二次函数，求 m 的取值范围。', method: '二次项系数不为 0，所以 m−2≠0，即 m≠2。' }], examPoints: ['高频：判断二次函数、求参数范围', '常考：根据数量关系列二次函数解析式'], summary: '抓住二次函数的“次数为 2、二次项系数不为 0”两个条件。' },
+  '28-1': { standards: '依据《义务教育数学课程标准（2022年版）》，通过具体实例认识平面图形关于旋转中心的旋转，探索旋转的基本性质，发展几何直观与推理能力。', keyPoints: ['认识旋转的三要素：旋转中心、旋转角、对应点', '掌握旋转的性质：对应点到旋转中心的距离相等，对应点与旋转中心连线的夹角等于旋转角，旋转前后的图形全等'], difficulties: ['在复杂图形中准确识别旋转中心、旋转角与对应点', '运用旋转的性质进行推理证明和作图，体会旋转变换思想'], examples: [{ title: '典型例题', problem: '△ABC 绕点 O 旋转得到 △A′B′C′，若 ∠AOA′=60°，OA=3，求 OA′ 的长及旋转角。', method: '由旋转的性质，OA′=OA=3；对应点 A、A′ 与旋转中心 O 的连线夹角 ∠AOA′=60°，所以旋转角为 60°。旋转前后的图形全等，对应线段相等、对应角相等。' }], examPoints: ['高频：旋转的性质、旋转作图与对应关系', '常考：利用旋转构造全等、求角度或线段长'], summary: '转一转：先找旋转中心，再定旋转角，用全等关系解题。' }
+};
+function wbPrepNormTextbook(s) {
+  const t = String(s || '').replace(/\s+/g, '').replace(/版$/, '');
+  if (/人教|PEP/i.test(t)) return '人教'; return t;
+}
+let wbPrepBriefsCache = null;
+let wbPrepBookIndexCache = null;
+const wbPrepDetailCache = {};
+let wbPrepIndexRefreshAt = 0;
+function wbPrepIndexFromOfficialList(all, version) {
+  const stages = ['小学', '初中']; const grades = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级', '七年级', '八年级', '九年级'];
+  const subjSet = new Set(['语文', '数学', '英语', '物理', '化学', '生物学', '生物', '道德与法治', '历史', '地理', '科学', '信息技术', '体育与健康', '音乐', '美术', '劳动', '艺术', '心理健康']);
+  const map = new Map();
+  for (const x of (Array.isArray(all) ? all : [])) {
+    const tags = (x.tag_list || []).map((t) => String(t && t.tag_name || '')); if (!tags.includes('电子教材')) continue;
+    const stage = stages.find((t) => tags.includes(t)); if (!stage) continue; if (tags.some((t) => /盲校|聋校|特殊教育|培智/.test(t))) continue;
+    const subj = tags.find((t) => subjSet.has(t)) || ''; const grade = grades.find((g) => tags.includes(g)) || ''; const edition = tags.find((t) => /版$/.test(t)) || ''; const volume = tags.find((t) => t === '上册' || t === '下册' || t === '全一册') || '';
+    if (!subj || !grade || !volume) continue; const pv = Object.values((x.custom_properties || {}).preview || {}); if (!pv.length) continue;
+    const base = String(pv[0]).replace(/\/\d+\.jpg$/, '/');
+    map.set(x.id, { id: String(x.id), title: String(x.title || (x.global_title && x.global_title.zh) || x.global_title || '').slice(0, 120), subject: subj === '生物' ? '生物学' : subj, stage, grade, edition, volume, pages: 0, pagesBase: base, updateTime: String(x.update_time || ''), onlineTime: String(x.online_time || ''), size: Number((x.custom_properties || {}).size || 0) });
+  }
+  return { schema: 1, generatedAt: new Date().toISOString(), source: '国家中小学智慧教育平台', sourceVersion: String(version || ''), books: Array.from(map.values()) };
+}
+async function wbPrepRefreshBookIndex() {
+  try {
+    const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 20000);
+    let m = null; try { const r = await fetch('https://s-file-1.ykt.cbern.com.cn/zxx/ndrs/resources/tch_material/version/data_version.json', { headers: { 'user-agent': 'Mozilla/5.0' }, signal: ac.signal }); if (r.ok) m = await r.json(); } finally { clearTimeout(tm); }
+    if (!m || !m.urls) return { ok: false, reason: '官方目录版本接口暂不可用' };
+    wbPrepReadBookIndex(); if (wbPrepBookIndexCache && String(wbPrepBookIndexCache.sourceVersion || '') === String(m.module_version || '')) { wbPrepIndexRefreshAt = Date.now(); return { ok: true, changed: false, version: String(m.module_version || ''), count: (wbPrepBookIndexCache.books || []).length }; }
+    const urls = String(m.urls).split(',').filter(Boolean); const chunks = [];
+    for (const u of urls) {
+      const ac2 = new AbortController(); const tm2 = setTimeout(() => ac2.abort(), 90000);
+      try { const r = await fetch(u, { headers: { 'user-agent': 'Mozilla/5.0' }, signal: ac2.signal }); if (!r.ok) throw new Error('分片 HTTP ' + r.status); chunks.push(await r.json()); } finally { clearTimeout(tm2); }
+    }
+    const all = [].concat(...chunks.map((c) => Array.isArray(c) ? c : [])); const idx = wbPrepIndexFromOfficialList(all, m.module_version);
+    if (!idx.books.length) return { ok: false, reason: '官方目录返回空' };
+    wbPrepBookIndexCache = idx; wbPrepIndexRefreshAt = Date.now();
+    return { ok: true, changed: true, version: idx.sourceVersion, count: idx.books.length, at: idx.generatedAt };
+  } catch (e) { return { ok: false, reason: String((e && e.message) || e).slice(0, 140) }; }
+}
+function wbPrepReadBookIndex() {
+  if (!wbPrepBookIndexCache) {
+    try { wbPrepBookIndexCache = JSON.parse(readFileSync(join(WB_PLUGIN_DIR, 'prep-book-index.json'), 'utf8')); } catch { wbPrepBookIndexCache = { books: [] }; }
+  }
+  return wbPrepBookIndexCache;
+}
+function wbPrepNormSubjectAll(s) {
+  const t = String(s || '').replace(/\s+/g, '');
+  if (/道法|思想品德|思想政治|政治|思政/.test(t)) return '道德与法治';
+  if (t === '生物' || t === '生物学' || t === '生命科学') return '生物学';
+  if (t === '外语' || t === '英文') return '英语';
+  return t;
+}
+function wbPrepNormGradeAll(s) {
+  let t = String(s || '').replace(/\s+/g, '');
+  t = t.replace('初一', '七年级').replace('初二', '八年级').replace('初三', '九年级');
+  if (/^[一二三四五六七八九]年级/.test(t)) return t.slice(0, 3);
+  if (/^[一二三四五六七八九]年/.test(t)) return t.slice(0, 3) + '级';
+  return t;
+}
+function wbPrepStageOfGrade(g) {
+  const m = /^([一二三四五六七八九])年级/.exec(g || '');
+  if (!m) return '';
+  return '一二三四五六'.indexOf(m[1]) >= 0 ? '小学' : '初中';
+}
+function wbPrepAllEditionFor(subject, textbook) {
+  const idx = wbPrepReadBookIndex(); const em = new Map();
+  for (const b of (idx.books || [])) if (b.subject === subject) em.set(b.edition, (em.get(b.edition) || 0) + 1);
+  const editions = Array.from(em.keys()).filter(Boolean);
+  const raw = String(textbook || '').replace(/\s+/g, '').replace(/出版社$/, '');
+  if (!raw) return '';
+  if (/统编|部编/.test(raw)) return editions.includes('统编版') ? '统编版' : '';
+  let base = raw.replace(/版$/, ''); if (base === '人教') base = '人教';
+  let exact = editions.find((e) => e === base + '版');
+  if (exact) return exact;
+  if (['语文', '道德与法治', '历史'].includes(subject) && /^人教/.test(raw)) return editions.includes('统编版') ? '统编版' : '';
+  return editions.find((e) => e.indexOf(base) === 0) || editions.find((e) => e.indexOf(base) >= 0) || '';
+}
+async function wbPrepFetchDetail(id) {
+  if (wbPrepDetailCache[id] && Date.now() - wbPrepDetailCache[id].at < 6 * 3600 * 1000) return wbPrepDetailCache[id].j;
+  const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 12000);
+  try {
+    const r = await fetch('https://s-file-2.ykt.cbern.com.cn/zxx/ndrv2/resources/tch_material/details/' + encodeURIComponent(id) + '.json', { headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://basic.smartedu.cn/' }, signal: ac.signal });
+    if (!r.ok) return null;
+    const j = await r.json(); wbPrepDetailCache[id] = { at: Date.now(), j }; return j;
+  } catch { return null; } finally { clearTimeout(tm); }
+}
+let wbPrepTocsCache = null;
+const wbPrepDeepPending = new Set();
+function wbPrepDeepCachePath(rootDir) { return join(rootDir, 'teaching', 'my-workbench', 'prep-briefs-deep.json'); }
+function wbPrepReadDeep(rootDir) { try { return JSON.parse(readFileSync(wbPrepDeepCachePath(rootDir), 'utf8')); } catch { return {}; } }
+function wbPrepDeepPrompt(grade, subject, chapterTitle, itemTitle) {
+  return ['你是资深' + String(grade || '') + String(subject || '') + '教研员。请为「' + String(chapterTitle || '') + ' → ' + String(itemTitle || '') + '」写一份精写教研卡。', '只输出合法 JSON，字段：standards（新课标要求，≤100字）；keyPoints（2–3条重点）；difficulties（1–2条难点）；examples（1–2个经典例题，每个{title,problem,method}，method要写出思路或答案）；examPoints（2–3条必考/高频考点）；summary（≤60字教研提示）。', '使用《义务教育' + String(subject || '') + '课程标准（2022年版）》的学科术语；紧扣本节课标题，不要串到别的年级或课节。不要编造年份、地区、中考真题出处、原文字句。', '例题可选教材典型题或最经典的题型；问题要完整，解答要准确简洁。'].join('\n');
+}
+async function wbPrepScheduleDeep(rootDir, ctx, bookId, grade, subject, chapterTitle, itemTitle, itemId) {
+  try {
+    if (!itemId || wbPrepDeepPending.has(itemId)) return; const exist = wbPrepReadDeep(rootDir); if (exist[itemId]) return;
+    const route = wbVariantDirectRoute(ctx); if (!route) return;
+    wbPrepDeepPending.add(itemId);
+    const pr = await wbStreamVariantText(ctx, route, wbPrepDeepPrompt(grade, subject, chapterTitle, itemTitle), 45000, 1600);
+    if (pr && pr.ok) { try { const o = wbShuotiExtractJson(pr.text); const b = wbPrepBriefFromAI(o); if (b) { const cur = wbPrepReadDeep(rootDir); cur[itemId] = b; writeFileSync(wbPrepDeepCachePath(rootDir), JSON.stringify(cur), 'utf8'); } } catch { /* 忽略 */ } }
+    wbPrepDeepPending.delete(itemId);
+  } catch { wbPrepDeepPending.delete(itemId); }
+}
+function wbPrepReadTocs() {
+  if (!wbPrepTocsCache) { try { wbPrepTocsCache = JSON.parse(readFileSync(join(WB_PLUGIN_DIR, 'prep-toc.json'), 'utf8')); } catch { wbPrepTocsCache = { books: {} }; } }
+  return wbPrepTocsCache;
+}
+async function wbPrepBuildDynamicCatalog(data) {
+  const p = data.profile || (data.settings && data.settings.profile) || {};
+  const idx = wbPrepReadBookIndex();
+  const subj = wbPrepNormSubjectAll(p.subject); const grade = wbPrepNormGradeAll(p.grade); const stage = wbPrepStageOfGrade(grade);
+  if (!stage || !subj) return { ok: true, found: false, profile: { grade: p.grade || '', subject: p.subject || '', textbook: p.textbook || '' }, reason: '个人资料还没有填完整的任教年级和任教学科，请先到「个人资料」填写。' };
+  const allForSubj = (idx.books || []).filter((b) => b.subject === subj && b.stage === stage);
+  if (!allForSubj.length) return { ok: true, found: false, profile: { grade, subject: subj, textbook: p.textbook || '' }, reason: '国家中小学智慧教育平台当前未检索到「' + stage + ' · ' + subj + '」的电子教材。' };
+  const edition = wbPrepAllEditionFor(subj, p.textbook);
+  if (!edition) return { ok: true, found: false, profile: { grade, subject: subj, textbook: p.textbook || '' }, availableEditions: Array.from(new Set(allForSubj.map((b) => b.edition).filter(Boolean))), reason: '没有找到与「' + String(p.textbook || '未填') + '」对应的官方教材版本；可在个人资料里选择该学科常用版本（如 ' + Array.from(new Set(allForSubj.map((b) => b.edition).filter(Boolean))).slice(0, 4).join(' / ') + '），或到国家中小学智慧教育平台查看。' };
+  let booklist = allForSubj.filter((b) => b.edition === edition && b.grade === grade);
+  if (!booklist.length) {
+    const gl = Array.from(new Set(allForSubj.filter((b) => b.edition === edition).map((b) => b.grade).filter(Boolean)));
+    return { ok: true, found: false, profile: { grade, subject: subj, textbook: p.textbook || '' }, reason: '官方平台「' + edition + ' · ' + subj + '」暂未收录「' + grade + '」电子教材' + (gl.length ? '（当前有：' + gl.slice(0, 5).join('、') + '）' : '') + '。' };
+  }
+  const dedupe = new Map();
+  for (const b of booklist) { const k = b.edition + '|' + b.volume; const old0 = dedupe.get(k); if (!old0 || (Date.parse(b.updateTime || 0) || 0) > (Date.parse(old0.updateTime || 0) || 0)) dedupe.set(k, b); }
+  booklist = Array.from(dedupe.values()).sort((a, b) => ({ '上册': 0, '全一册': 1, '下册': 2 }[a.volume] ?? 9) - ({ '上册': 0, '全一册': 1, '下册': 2 }[b.volume] ?? 9));
+  const volumes = [];
+  for (const b of booklist) {
+    const j = await wbPrepFetchDetail(b.id);
+    let pages = Number(b.pages || 0); let base = b.pagesBase || ''; let upd = b.updateTime || '';
+    if (j) {
+      const im = (j.ti_items || []).find((x) => x.ti_file_flag === 'image'); const req = (im && im.custom_properties && im.custom_properties.requirements) || [];
+      pages = Number((req.find((x) => x.name === 'pagesize') || {}).value || pages);
+      const pv = Object.values(j.custom_properties && j.custom_properties.preview || {}); if (pv[0]) base = String(pv[0]).replace(/\/\d+\.jpg$/, '/');
+      upd = String(j.update_time || upd);
+    }
+    if (!pages) pages = 1;
+    const toc = wbPrepReadTocs().books[b.id];
+    const hasToc = !!(toc && Array.isArray(toc.chapters) && toc.chapters.length);
+    volumes.push({ id: b.id, volume: b.volume, title: b.title, edition: b.edition, year: '国家平台当前版本', pages, pageOffset: hasToc ? (Number(toc.pageOffset) || 0) : 0, pagesBase: base, updateTime: upd, updatedOnline: b.onlineTime || '', tocVerified: hasToc, tocUnverified: !hasToc, tocStatus: hasToc ? 'verified' : 'pending', chapters: hasToc ? toc.chapters : [{ id: 'toc-pending-' + b.id, title: b.title, items: [{ id: 'full-' + b.id, title: '整本教材（逐页阅读）', page: 1, kind: 'full' }] }] });
+  }
+  return { ok: true, found: true, profile: { name: p.name || '', grade, subject: subj, textbook: String(p.textbook || ''), effectiveEdition: edition, classes: p.classes || [] }, catalog: { schema: 2, subject: subj, grade, textbook: String(p.textbook || ''), edition, source: { name: '国家中小学智慧教育平台', site: 'https://basic.smartedu.cn/', note: '按个人资料自动匹配国家平台官方电子教材。' }, checkedAt: new Date().toISOString(), tocUnverified: volumes.every((v) => v.tocUnverified), tocStatus: volumes.every((v) => v.tocVerified) ? 'verified' : 'partial', volumes } };
+}
+
+function wbPrepReadBriefs() {
+  if (!wbPrepBriefsCache) {
+    try { wbPrepBriefsCache = JSON.parse(readFileSync(join(WB_PLUGIN_DIR, 'prep-briefs.json'), 'utf8')); } catch { wbPrepBriefsCache = {}; }
+  }
+  return wbPrepBriefsCache;
+}
+function wbPrepReadCatalog() {
+  if (!wbPrepCatalogCache) {
+    try { wbPrepCatalogCache = JSON.parse(readFileSync(join(WB_PLUGIN_DIR, 'prep-catalog.json'), 'utf8')); } catch { wbPrepCatalogCache = null; }
+  }
+  return wbPrepCatalogCache;
+}
+function wbPrepCatalogPayload(data) {
+  const p = data.profile || (data.settings && data.settings.profile) || {};
+  const cat = wbPrepReadCatalog();
+  const subj = String(p.subject || '').trim(); const grade = String(p.grade || '').trim(); const tb = wbPrepNormTextbook(p.textbook);
+  if (!cat) return { ok: false, reason: '电子备课目录数据文件缺失（prep-catalog.json）' };
+  const matched = /数学/.test(subj) && /九年级/.test(grade) && tb === '人教';
+  if (!matched) return { ok: true, found: false, profile: { name: p.name || '', grade, subject: subj, textbook: String(p.textbook || '') }, reason: '当前已接入「人教·数学·九年级」官方电子教材目录；你的个人资料是「' + (grade || '未填') + '·' + (subj || '未填') + '·' + (p.textbook || '未填') + '」，暂未收录该版本。可到国家中小学智慧教育平台查看，或把个人资料的教材版本改为「人教」。' };
+  return { ok: true, found: true, profile: { name: p.name || '', grade, subject: subj, textbook: String(p.textbook || ''), classes: p.classes || [] }, catalog: cat };
+}
+function wbPrepFindItem(cat, bookId, itemId) {
+  for (const vol of cat.volumes || []) { if (bookId && vol.id !== bookId) continue; for (const ch of vol.chapters || []) for (const item of ch.items || []) if (item.id === itemId) return { vol, ch, item }; }
+  return null;
+}
+function wbPrepFallbackBrief(vol, ch, item) {
+  const title = String(item.title || '').replace(/^\d+(?:\.\d+)*[.．、]?\s*/, '');
+  return { standards: '参照《义务教育数学课程标准（2022年版）》与教材「' + title + '」的相关要求，落实核心素养与学段目标。', keyPoints: ['理解「' + title + '」的核心概念和关键结论', '能在教材例题、习题中识别并应用，规范表达推理与运算过程'], difficulties: ['从题目条件中提取关键关系，选择恰当方法', '书写推理或运算过程时注意符号、单位与分类讨论'], examples: [], examPoints: ['本节是后续学习的基础，重点关注概念辨析与典型应用'], summary: 'AI 教研建议暂未生成，先给通用框架；可点「重试生成」获取本节详细建议。' };
+}
+function wbPrepBriefFromAI(o) {
+  if (!o || typeof o !== 'object') return null;
+  const str = (v) => String(v == null ? '' : v).trim();
+  const arr = (v, n) => Array.from(new Set((Array.isArray(v) ? v : []).map((x) => String(x == null ? '' : x).trim()).filter(Boolean))).slice(0, n);
+  const standards = str(o.standards || o.standard); if (!standards) return null;
+  const examples = (Array.isArray(o.examples) ? o.examples : []).slice(0, 2).map((e) => ({ title: str(e && e.title) || '典型例题', problem: str(e && e.problem), method: str(e && e.method) })).filter((e) => e.problem && e.method);
+  return { standards: standards.slice(0, 260), keyPoints: arr(o.keyPoints, 3), difficulties: arr(o.difficulties, 2), examples, examPoints: arr(o.examPoints, 3), summary: str(o.summary).slice(0, 160) };
+}
+function wbPrepLessonPrompt(vol, ch, item) {
+  return [
+    '你是资深初中数学教研员。请依据《义务教育数学课程标准（2022年版）》和下面这本国家中小学智慧教育平台官方教材，为「一节课」写备课教研卡。',
+    '教材：《' + String(vol.title || '') + '》（' + String(vol.year || '') + '，人教版九年级）。章节：' + String(ch.title || '') + '。课节：' + String(item.title || '') + '（教材第 ' + String(item.page || '') + ' 页起）。',
+    '请只输出合法 JSON，不要 Markdown 围栏、不要解释。字段固定为：',
+    '{"standards":"新课标要求，≤80字","keyPoints":["重点1","重点2"],"difficulties":["难点1","难点2"],"examples":[{"title":"典型例题","problem":"题目≤100字","method":"思路与答案≤120字"}],"examPoints":["必考/高频考点1","考点2"],"summary":"一句话教研提示≤60字"}',
+    '要求：keyPoints 2–3条；difficulties 1–2条；examples 1–2题（优先用教材中的典型题或本课最经典的题，可改数字，不要编造“某年真题”出处）；examPoints 2–3条。',
+    '严格贴合本课节内容，不要串到未学的章节；不编造年份、地区、分值或教材页码，教材内容以官方页面为准。',
+  ].join('\n');
+}
+async function wbPrepVerifyOfficial(cat) {
+  const out = { checkedAt: new Date().toISOString(), ok: true, volumes: [], changed: false };
+  for (const vol of cat.volumes || []) {
+    try {
+      const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 15000);
+      let j = null;
+      try { const r = await fetch('https://s-file-2.ykt.cbern.com.cn/zxx/ndrv2/resources/tch_material/details/' + encodeURIComponent(vol.id) + '.json', { headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://basic.smartedu.cn/' }, signal: ac.signal }); if (r.ok) j = await r.json(); } finally { clearTimeout(tm); }
+      if (!j) { out.volumes.push({ id: vol.id, volume: vol.volume, ok: false }); out.ok = false; continue; }
+      const ni = (j.ti_items || []).find((x) => x.ti_file_flag === 'image'); const req = (ni && ni.custom_properties && ni.custom_properties.requirements) || []; const pages = Number((req.find((x) => x.name === 'pagesize') || {}).value || 0);
+      const ut = String(j.update_time || ''); const changed = (ut && ut !== vol.updateTime) || (pages && pages !== vol.pages);
+      if (changed) out.changed = true;
+      out.volumes.push({ id: vol.id, volume: vol.volume, ok: true, updateTime: ut, pages: pages || vol.pages, changed: !!changed });
+    } catch (e) { out.ok = false; out.volumes.push({ id: vol.id, volume: vol.volume, ok: false, reason: String((e && e.message) || e).slice(0, 80) }); }
+  }
+  return out;
+}
+const wbPrepVideoCache = new Map();
 const text = (t) => [{ type: 'text', text: t }];
 
 const newId = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -1682,6 +1894,21 @@ function wbNormalizeImportDate(v) {
   const out = y + '-' + pad(mo) + '-' + pad(d);
   return validStudentBirthDate(out) ? out : '';
 }
+function wbCropExpectedNos(dir) {
+  /* 从 scores.json 的计分题号（含 16-20 等合并区间）得到本场考试应覆盖的题号全集；auto_crops 用它填补 OCR 漏识别/卷尾题号。 */
+  try {
+    const sc = JSON.parse(readFileSync(join(dir, 'scores.json'), 'utf8'));
+    const out = new Set();
+    for (const it of (sc.items || [])) {
+      const no = String(it && it.no != null ? it.no : '').trim();
+      let m = /^\d+$/.exec(no);
+      if (m) { out.add(Number(no)); continue; }
+      m = /^(\d+)\s*[-–—~至]\s*(\d+)$/.exec(no);
+      if (m) { const a = Number(m[1]), b = Number(m[2]); for (let n = a; n <= b && n - a < 60; n += 1) out.add(n); }
+    }
+    return Array.from(out).filter((n) => n >= 1 && n <= 120).sort((a, b) => a - b);
+  } catch { return []; }
+}
 function wbStudentImportScript() { return join(WB_PLUGIN_DIR, 'scripts', 'student_info.py'); }
 function wbStudentImportWorkDir(rootDir) { const d = join(rootDir, 'teaching', 'my-workbench', 'imports'); mkdirSync(d, { recursive: true }); return d; }
 function wbStudentResolveImportFile(body, rootDir) {
@@ -3053,7 +3280,8 @@ function ensureAnalysisCropsForRetry(rootDir, dir, rec, examName) {
           let mergeList = ckeys.filter((k) => k.indexOf('-') > 0);
           try { mergeList = mergeList.concat(((wbReadJson0(join(dir, 'scores.json'), {}).items) || []).map((x) => String(x.no)).filter((x) => x.indexOf('-') > 0)); } catch { /* 忽略 */ }
           mergeList = Array.from(new Set(mergeList));
-          const ac = runPy([join(WB_PLUGIN_DIR, 'auto_crops.py'), pagesDir, cropsPath, ...(mergeList.length ? ['--merge', mergeList.join(',')] : [])], dir);
+          const expNums0 = wbCropExpectedNos(dir);
+          const ac = runPy([join(WB_PLUGIN_DIR, 'auto_crops.py'), pagesDir, cropsPath, ...(mergeList.length ? ['--merge', mergeList.join(',')] : []), ...(expNums0.length ? ['--expect', expNums0.join(',')] : [])], dir);
           if (ac && ac.ok) { mkdirSync(dirname(ck1), { recursive: true }); copyFileSync(cropsPath, ck1); }
         }
       } catch { /* 自动校准失败仍可用文本层/OCR定位坐标裁题 */ }
@@ -7232,6 +7460,86 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       json(res, 200, { ok: true, ...payload });
     });
 
+    add('/my-workbench/api/prep/index/refresh', ['POST'], async (req, res) => { try { json(res, 200, await wbPrepRefreshBookIndex()); } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); } });
+    /* ================= 一键备课（电子教材目录 + 教研卡 + 视频搜索） ================= */
+    add('/my-workbench/api/prep/catalog', ['GET', 'POST'], async (req, res) => {
+      try {
+        let b = {}; if (String(req.method || 'GET').toUpperCase() === 'POST') b = await readJson(req).catch(() => ({}));
+        const refresh = b.refresh === true || b.refresh === 1 || b.refresh === '1' || b.refresh === 'true';
+        let payload = wbPrepCatalogPayload(readData(root()).data);
+        if (payload.ok && !payload.found) {
+          try { const dyn = await wbPrepBuildDynamicCatalog(readData(root()).data); if (dyn && dyn.ok) payload = dyn; } catch (e) { payload.reason = String((e && e.message) || e).slice(0, 160); }
+        }
+        if (refresh && payload.ok && payload.found) {
+          const ver = await wbPrepVerifyOfficial(payload.catalog);
+          payload.verify = ver;
+          if (ver.ok && !ver.changed) { payload.catalog.checkedAt = ver.checkedAt; wbPrepCatalogCache = payload.catalog; }
+          else if (ver.changed) payload.warning = '国家中小学智慧教育平台显示教材元数据已更新（时间/页数有变化）。当前目录为已核对版本，请以平台官方电子教材页为准；如章节有调整，请点「刷新」后按官方页更新。';
+          else payload.warning = '暂未连上国家中小学智慧教育平台，已保留本机已核对目录；可稍后重试刷新。';
+        }
+        json(res, 200, payload);
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 200) }); }
+    });
+
+    add('/my-workbench/api/prep/lesson', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req);
+        const cat = wbPrepReadCatalog(); let found = cat ? wbPrepFindItem(cat, String(b.bookId || ''), String(b.itemId || '')) : null;
+        if (!found) {
+          const tBook = wbPrepReadTocs().books[String(b.bookId || '')];
+          if (tBook) for (const tc of (tBook.chapters || [])) for (const ti of (tc.items || [])) if (ti.id === String(b.itemId || '')) found = { vol: { id: String(b.bookId || ''), volume: tBook.volume || '', title: tBook.label || '', pageOffset: tBook.pageOffset || 0, pages: tBook.pages || 0 }, ch: tc, item: ti };
+        }
+        if (!found) { json(res, 200, { ok: false, reason: '找不到这一课节，请刷新目录' }); return; }
+        if (!wbPrepFindItem(cat || { volumes: [] }, String(b.bookId || ''), String(b.itemId || ''))) {
+          const tBook2 = wbPrepReadTocs().books[String(b.bookId || '')]; const tItem = found.item;
+          const deepCache = wbPrepReadDeep(root()); const deep0 = deepCache[tItem.id];
+          const brief2 = deep0 || wbPrepReadBriefs()[tItem.id];
+          if (brief2) {
+            if (!deep0) { wbPrepScheduleDeep(root(), ctx, String(b.bookId || ''), tBook2.grade || '', tBook2.subject || '', found.ch.title, tItem.title, tItem.id).catch(() => {}); }
+            json(res, 200, { ok: true, cached: true, source: deep0 ? 'ai-deep' : 'basic', brief: brief2, item: Object.assign({}, tItem, { chapter: found.ch.title, chapterId: found.ch.id, volume: tBook2.volume || '', bookId: String(b.bookId || ''), imagePage: Number(tItem.page || 1) + Number(tBook2.pageOffset || 0), pages: tBook2.pages || 0 }) }); return;
+          }
+        }
+        const { vol, ch, item } = found; const key = vol.id + ':' + item.id;
+        const meta = Object.assign({}, item, { chapter: ch.title, chapterId: ch.id, volume: vol.volume, bookId: vol.id, imagePage: Number(item.page || 1) + Number(vol.pageOffset || 0), pages: vol.pages, pagesBase: vol.pagesBase });
+        const preBriefs = wbPrepReadBriefs();
+        if (preBriefs[item.id]) { json(res, 200, { ok: true, cached: true, source: 'builtin', brief: preBriefs[item.id], item: meta }); return; }
+        const rootDir = root(); const cp0 = join(rootDir, 'teaching', 'my-workbench', 'prep_cache.json');
+        let cache = {}; try { cache = JSON.parse(readFileSync(cp0, 'utf8')); } catch { cache = {}; }
+        if (cache[key]) { json(res, 200, { ok: true, cached: true, source: 'ai-cache', brief: cache[key], item: meta }); return; }
+        if (WB_PREP_SEEDS[item.id]) { json(res, 200, { ok: true, cached: true, source: 'seed', brief: WB_PREP_SEEDS[item.id], item: meta }); return; }
+        const prompt = wbPrepLessonPrompt(vol, ch, item); const route = wbVariantDirectRoute(ctx);
+        if (!route) { json(res, 200, { ok: true, cached: false, fallback: true, brief: wbPrepFallbackBrief(vol, ch, item), reason: '当前 DSH 没有可用的对话模型，先显示通用备课框架；在 DSH 选好模型后点「重试生成」。', item: meta }); return; }
+        let sr = null;
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          sr = await wbStreamVariantText(ctx, route, prompt, 30000, 1800);
+          if (sr && sr.ok) break;
+          if (attempt < 2) await new Promise((r) => setTimeout(r, 900));
+        }
+        let brief = null; let parseErr = '';
+        if (sr && sr.ok) { try { const o = wbShuotiExtractJson(sr.text); brief = wbPrepBriefFromAI(o); if (!brief) parseErr = '返回格式不符合要求'; } catch (e) { parseErr = '解析失败'; } }
+        if (brief) { cache[key] = brief; try { mkdirSync(dirname(cp0), { recursive: true }); writeFileSync(cp0, JSON.stringify(cache), 'utf8'); } catch { /* 忽略 */ } json(res, 200, { ok: true, cached: false, source: 'ai', brief, item: meta }); return; }
+        json(res, 200, { ok: true, cached: false, fallback: true, brief: wbPrepFallbackBrief(vol, ch, item), reason: '本次 AI 详细建议未返回完整内容，已先显示本节基础导读；点「重新生成」会再试一次。', item: meta });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 200) }); }
+    });
+
+    add('/my-workbench/api/prep/videos', ['GET'], async (req, res) => {
+      try {
+        const u = new URL(String(req.url || '/'), 'http://local'); const q = String(u.searchParams.get('q') || '').trim().slice(0, 80);
+        if (!q) { json(res, 200, { ok: true, items: [] }); return; }
+        const hit = wbPrepVideoCache.get(q); if (hit && Date.now() - hit.at < 10 * 60 * 1000) { json(res, 200, { ok: true, cached: true, items: hit.items }); return; }
+        const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 15000);
+        let j = null;
+        try {
+          const rr = await fetch('https://api.bilibili.com/x/web-interface/search/type?search_type=video&page=1&page_size=8&keyword=' + encodeURIComponent(q), { headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://search.bilibili.com/', origin: 'https://search.bilibili.com' }, signal: ac.signal }); if (rr.ok) j = await rr.json();
+        } finally { clearTimeout(tm); }
+        if (!j || j.code !== 0) { json(res, 200, { ok: false, reason: '视频搜索暂不可用（' + String((j && j.message) || '网络无响应') + '），可用上面的全网搜索按钮', items: [] }); return; }
+        const strip = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').slice(0, 120);
+        const items = (j.data && Array.isArray(j.data.result) ? j.data.result : []).filter((x) => x && x.bvid).slice(0, 8).map((x) => ({ bvid: String(x.bvid), title: strip(x.title), author: strip(x.author), duration: String(x.duration || ''), play: Number(x.play || 0), pic: String(x.pic || ''), url: 'https://www.bilibili.com/video/' + x.bvid, embed: 'https://player.bilibili.com/player.html?bvid=' + encodeURIComponent(x.bvid) + '&page=1&high_quality=1&danmaku=0' }));
+        wbPrepVideoCache.set(q, { at: Date.now(), items }); if (wbPrepVideoCache.size > 40) wbPrepVideoCache.delete(wbPrepVideoCache.keys().next().value);
+        json(res, 200, { ok: true, items });
+      } catch (e) { json(res, 200, { ok: false, reason: '视频搜索失败：' + String((e && e.message) || e).slice(0, 100), items: [] }); }
+    });
+
     /* 课程表（每周模板） */
     
 
@@ -8350,7 +8658,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
                 const fromCrops = Object.keys(JSON.parse(readFileSync(join(dir, 'crops.json'), 'utf8'))).filter((k) => k.indexOf('-') > 0);
                 return Array.from(new Set(fromScores.concat(fromCrops)));
               })();
-              const ac = runPy([join(WB_PLUGIN_DIR, 'auto_crops.py'), join(dir, 'pages'), join(dir, 'crops.json'), ...(mergeList.length ? ['--merge', mergeList.join(',')] : [])], dir);
+              const expNums0 = wbCropExpectedNos(dir);
+              const ac = runPy([join(WB_PLUGIN_DIR, 'auto_crops.py'), join(dir, 'pages'), join(dir, 'crops.json'), ...(mergeList.length ? ['--merge', mergeList.join(',')] : []), ...(expNums0.length ? ['--expect', expNums0.join(',')] : [])], dir);
               if (ac.ok) { cropsAutoRan = true; mkdirSync(cdir1, { recursive: true }); copyFileSync(join(dir, 'crops.json'), ck1); }
             }
           } catch { /* 忽略 */ }
@@ -10356,6 +10665,10 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   };
 
   try { registerRoutes(); } catch (e) { log('routes 失败：' + String((e && e.message) || e)); }
+  try {
+    setTimeout(() => { wbPrepRefreshBookIndex().catch(() => {}); }, 5000);
+    const _prepTimer = setInterval(() => { wbPrepRefreshBookIndex().catch(() => {}); }, 24 * 3600 * 1000); if (_prepTimer && _prepTimer.unref) _prepTimer.unref();
+  } catch (e) { /* 忽略 */ }
   try { registerTools(); } catch (e) { log('tools 失败：' + String((e && e.message) || e)); }
   try { registerPrompt(); } catch (e) { log('prompt 失败：' + String((e && e.message) || e)); }
   try { startReminderLoop(); } catch (e) { log('提醒引擎失败：' + String((e && e.message) || e)); }
