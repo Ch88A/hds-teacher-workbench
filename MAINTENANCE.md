@@ -866,3 +866,119 @@
 
 ### v2.12.25 本地预览（待批准发布）
 - 修复完整性清单在 pnpm 安装后误报：pnpm 会去掉 package.json 末尾换行；wbIntegrityCheck 对 package.json 统一 trimEnd 后哈希（其余文件原始字节）。重新生成 integrity.json（version 2.12.25）并全量安装核对。
+
+### v2.13.0 本地预览（待批准发布）
+- 加密备份恢复：新增 /api/backup/export|restore|scan|legacy-seal；口令 scrypt (N=16384) + AES-256-GCM；可跨电脑恢复；恢复前自动保存 pre-restore 密文；旧版明文 zip 扫描/加密清理。新增侧栏「设置→备份恢复」交互界面与 30 天备份提醒（localStorage）。
+- 无障碍：Modal 增加 role=dialog/aria-modal、Tab 焦点陷阱、滚动锁定、关闭焦点恢复；FeedbackWidget 同样焦点陷阱；全局 focus-visible 样式。
+- 我有话说隐私：默认匿名，不附任教信息与称呼；可选署名/是否附任教信息；机器码/版本保留。
+- 安全：DOCX 预览再经 DOMParser 白名单清洗后才 dangerouslySetInnerHTML；README 修正模板/版本说明并注明可在 Windows 开启 BitLocker。
+- 发布管线：package.json scripts.test/check；新增 test/run-regression.mjs、scripts/release-check.mjs、.github/workflows/regression.yml（静态 release-check）。
+- 一键备课：4 本部分 OCR 书标 coverage=partial + coverageNote，并在电子教材来源行提示。
+
+### v2.13.1 本地预览（待批准发布）
+- README 新增旧版/自定义修改版升级指引（手动覆盖官方 tgz 一次）；关于弹窗增加一句提示。
+- 尝试 Windows EFS 对测试目录启用文件加密：本机测试卷返回「不支持加密」，未启用 EFS；附件逐文件 AES-GCM 仍未完成。
+
+### v2.13.2 本地预览（待批准发布）
+- restart-helper 退出顺序改为先 SIGTERM 主进程，最多等 2.5s，仍存活才 SIGKILL；宿主同样先温和终止。配合更新前 confirm / 未保存课程表拦截。完整自动回滚仍未实现。
+
+### v2.13.3 本地预览（待批准发布）——后端模块拆分起步
+- 从 index.js 抽出 3 个独立 ESM 模块：backup-crypto.mjs（scrypt+AES-GCM 备份信封）、integrity.mjs（官方文件 SHA-256 校验）、feedback.mjs（GitHub Issue 按机器码查询与开发者回复）。index.js 通过 import 调用；路由行为不变。
+- package.json files 加入 3 个新模块；index.js 行数减少；client.js 尚未拆分（受 window.__ModuleLoader__ 单文件加载方式约束，需要构建/加载器方案）。
+
+### v2.13.4 本地预览（待批准发布）——大规模模块拆分：常量/脚本/学生字段
+- 用 acorn AST 精确搬出 40 个纯常量声明到 3 个模块：python-scripts.mjs（18 个内嵌 Python/PowerShell 脚本字符串）、student-columns.mjs（学生信息/总览列定义与字段集）、constants.mjs（学科别名、运行时包、调色板等）。
+- index.js 行数约 10746→10398（去掉 348 行）；导入引用不变；无逻辑改动。
+- 此前已拆：backup-crypto.mjs / integrity.mjs / feedback.mjs。client.js 仍未拆；涉及 window.__ModuleLoader__ 单入口，需构建步骤。
+
+### v2.13.5 本地预览（待批准发布）——client.js 首个 chunk 拆分
+- 从 client.js 拆出 FeedbackWidget → client.feedback.js、BackupPanel → client.backup.js；两者用 window.__ModuleLoader__.load({id,chunk,factory}) 注册，入口通过 require.async 动态加载；删除原内联函数。
+- 入口新增 wbLoadClientChunk 与 chunkComps 状态；点击「我有话说」「备份恢复」时加载，失败 toast 提示。
+- package.files 增加两个 chunk；release-check 扫描 client*.js 做语法检查。其余视图/CSS 仍待拆分。
+
+### v2.13.6 本地预览（待批准发布）——CSS + PrepView client chunks
+- 把约 242KB 的 CSS 常量抽到 client.styles.js chunk；ensureStyle 改为等待 chunk 后用 WB_STYLE_CSS/WB_STYLE_VER 注入；apply 时 wbLoadClientChunk('styles')。
+- 把 PrepView（约 34KB）抽到 client.prep.js chunk；view.name===prep 时懒加载，未加载显示 PencilSkeleton，失败 toast。
+- client.js 字符数约 706KB→474KB。
+
+### v2.13.7 本地预览（待批准发布）
+- 真实验收发现：FeedbackWidget/BackupPanel chunk 返回导出名为 FeedbackWidget/BackupPanel，但 openLazy 用 key（feedback/backup）取 m[comp] 得到 undefined，弹窗不出现。改为显式 exportName 参数映射。PrepView 用 m.PrepView 正常。
+- 已通过真机验证 PrepView chunk 可加载；修复后将重测两个弹窗 chunk。
+
+### v2.13.8 本地预览（待批准发布）
+- 我有话说改为本机主机收件箱：POST /api/feedback/send 加密写入 teaching/my-workbench/feedback.json（vault）；GET feedback/last 按机器码返回最近留言+主机回复；GET feedback/inbox、POST feedback/reply 仅 wbIsOwner 主机可用。FeedbackWidget 主按钮「📨 发送给主机」，不再 GitHub；主机收件箱在弹窗内可查看/回复（ownerMode）。
+- publicData 增 pluginVersion；反馈弹窗版本 chip 改用 pluginVersion（不再显示 hostVersion v1.9.23）。
+- CSS 新增 1250px 断点让 wb-home-2col 与 homegrid-2 单列、wb-col min-width:0，CSS_VER v61；针对 900px 窄窗布局溢出。
+
+### v2.13.9 本地预览（待批准发布）
+- 「我有话说」文案去主机化：主机收件箱→反馈收件箱；主机回复→开发者回复；发送给主机→发送给开发者；相关提示/失败信息/API 403 原因同步改名。
+
+### v2.13.10 本地预览（待批准发布）
+- 教学视频 iframe 加 sandbox（allow-scripts allow-same-origin allow-presentation，不含 top-navigation/popups）+ onLoad 检测内部跳转并还原视频地址；移除「在B站打开/全网搜视频/B站搜视频/学科网找优质课」外跳按钮，仅保留站内搜与全屏；提示倍速/清晰度在播放器内选择。
+- B 站嵌入 URL 增 isOutside=true&autoplay=1&high_quality=1&qn=80&as_wide=1&danmaku=0。
+
+### v2.13.11 本地预览（待批准发布）
+- 修复 v2.13.10 的 onLoad 跳转还原守卫导致点内嵌播放器倍速/清晰度菜单就触发 load 重置、暂停、菜单点不了的问题：移除 onLoad 重置和 iframe ref；保留 sandbox（allow-scripts allow-same-origin allow-presentation，无 top-navigation/无 popups）阻止跳出网页。
+- iframe allow 增加 encrypted-media；保持高清晰参数 isOutside/autoplay/high_quality/qn=80/as_wide/danmaku=0。
+
+### v2.13.12 本地预览（待批准发布）——提醒不及时/重复/方式改进
+- 课程提醒：由“lead 恰好等于 advance 的那一分钟”改为“上课前 0..advance 分钟窗口内一次”，错过的整分钟也能补到；key 改为 日期+课程id+开始时间，持久化到 settings.reminder.sent，跨重启/重复轮询有效。
+- 备忘提醒：由 mins===memoTime 改为“当天到点后仍可补发一次”，key=日期+memoTime；成功后写 sent.alerts 数组（仅最近20条）。
+- 提醒设置保存不再清空 sentToday/lastMorningBrief/lastMemoReminder（保留持久 sent），避免更改设置后重复提醒；早报增加持久 sent key。
+- 发送成功才标记已发；发送失败会允许下一 tick 重试（不再先 set 再忽略结果）。
+- 提醒方式：系统 Toast/Balloon 成功时补播放 SystemSounds Exclamation 声音；成功发送同时写 reminder.alerts，客户端同步数据后弹 15 秒页内 toast，避免只依赖 Windows 弹窗。
+
+### v2.13.13 本地预览（待批准发布）
+- 一键备课顶栏两个模式标签改为「① 电子备课」在前（默认打开）、「② 薄弱击破」在后；tab 状态初值 book。
+- 增强顶栏 tabs 显眼度：字号14、加粗800、padding 8x18；默认半透明白描边、选中白底深青字+阴影；窄屏 wb-prep-tabstop 占满一行均分。CSS_VER v62。
+
+### v2.13.14 本地预览（待批准发布）
+- 更新下载：开发主机快速路径 —— 点击更新前查 teaching/my-workbench/updates/local-release/hds-teacher-workbench-<latest>.tgz，size/SHA256 与 GitHub asset 一致时直接标记 downloaded（route=本地发布包），不下载。
+- 线上下载更短超时：gh-proxy 20s、GitHub 官方 60s（原 30s/9分钟），无响应也不会挂 9 分钟；总超时仍 10 分钟。
+
+### v2.13.15 本地预览（待批准发布）
+- 课程表内嵌提醒设置加「确认」「取消」：打开时快照 reminder；取消恢复 snapshot + ct.sctKey 并关闭，确认 await save() 成功后关闭；save() 改为返回 true/false。
+- 课程表提醒设置面板按整体青色主题重排（渐变底、边框、字体、按钮、focus 样式）；改说明文案（后端提醒、DSH 关闭不即时、重新打开当天补发）。
+- 删除 CourseTablePanel 旧的客户端 30 秒 Notification/course-push 提醒循环（与后端 startReminderLoop 重复来源）；移除 setFired 状态。
+
+### v2.13.16 本地预览（待批准发布）
+- 修复一键备课黑屏：v2.13.13 把默认 tab 改 book 后，catData 刚加载但 useEffect 尚未 setBookId 时 selVol=null，render 直接读 selVol.pages 抛 TypeError。加 `else if (!selVol)` 占位分支（正在打开电子教材…/暂无可用册次），由 effect 自动选首册后再显示阅读器。
+
+### v2.13.17 本地预览（待批准发布）
+- 新增 Windows 任务计划闹钟：wbSyncCourseAlarms 按周课表和提前分钟生成每周任务（前缀 HDSWorkbench-CourseAlarm-，去重按 weekday+HHMM 合并），移除旧任务后重建；course/save、reminder/save 和启动 3.5s 后自动同步。生成 alarm-toast.ps1（Windows Toast +提示音，失败退 MessageBox）与任务 payload 在 teaching/my-workbench/updates/alarms；不唤醒睡眠电脑。
+- 测试工作区跳过真实任务（HDS_TEST_ALARMS=1 可强制）。
+
+### v2.13.18 本地预览（待批准发布）
+- 一键备课顶栏重排：←返回 → [①电子备课][②薄弱击破] → ⚡ 一键备课 → 分隔线 → 教师资料；两个 tab 移到标题左边，默认电子备课。CSS_VER v63，加 tabstop-left 间距和 900 以下均分换行。
+
+### v2.13.19 本地预览（待批准发布）
+- 电子教材阅读高清优化：默认 zoom 120%（原100），A+ 上限300%（原220），新增「高清」标记和「🔍 高清大图」按钮（150% + 收起右侧栏），教材图片可双击在100%/160%间切换，img loading=eager/decoding=async；CSS加入 image-rendering high-quality/-webkit-optimize-contrast。公开官方页图实测1303×1842（较官方696×983配额大）。CSS_VER v64。
+
+### v2.13.20 本地预览（待批准发布）
+- 改善提醒声音：新增 wbAlarmWavBuffer 生成 1.8s 两音提示 WAV（880/1175Hz×3）；系统通知 sendReminder 的 Toast 加 `<audio src=ms-winsoundevent:Notification.Looping.Alarm loop=true>`+duration long，并在 toast 后 SoundPlayer.PlaySync 自定义 WAV，失败再 SystemSounds/Beep。
+- Task Scheduler alarm-toast.ps1 同样写入 alarm.wav 并用 SoundPlayer.PlaySync，Toast 加循环闹铃音频。
+- sendReminder 新增 forceSystem 参数；新增 POST /api/reminder/alarm-test；课程表「发送测试通知」从浏览器静音 Notification 改为调用该接口，走真实系统闹钟音+通知路径。
+
+### v2.13.21 本地预览（待批准发布）
+- 电子教材阅读工具栏重排为两行：第一行 目录 / 上一页 / 页码 / 下一页 / 全屏阅读；第二行 本节起始 / A− / 百分比 / 高清 / A+ / 适合宽度 / 高清大图 / 宽屏阅读。CSS v65 加 barline 组、内边距收窄、窄屏紧凑。
+
+### v2.13.22 本地预览（待批准发布）
+- 一键备课阅读工具栏精简（v2.13.21 实机截图仍换行成 4 行）：目录→📚 教材目录；页码→「9 / 186」；全屏→⛶ 全屏；本节起始→节首 p9；适合宽度→适宽；去掉独立高清 chip；高清大图/宽屏保留。首行目录+翻页+全屏；次行缩放+适宽+高清大图+宽屏。内边距4x7、字号11.5、gap5。CSS_VER v66。
+
+### v2.13.23 本地预览（待批准发布）
+- 实机 v2.13.22 看到默认120%教材右侧被横向裁切（正文显示不完整），默认 zoom 改回100%（适合宽度），仍保留高清源图、A+到300%、高清大图150%+收侧栏、双击160%。
+
+### v2.13.24 本地预览（待批准发布）
+- 提醒新增可爱童声播报：edge-tts zh-CN-XiaoyiNeural，rate +8%、pitch +12Hz；voice-say.ps1（python -m edge_tts -> MP3 -> WPF MediaPlayer），无结果回退系统中文 SAPI；语音内容中文时间化（上午八点十分…你有…课…/另外今天还有N件待办…）。
+- sendReminder 第4参 voiceText；系统渠道 toast+wav 后调用 voice-say.ps1；课程 tick 传入 wbVoiceCourse + wbVoiceMemo（开启备忘时合并）；备忘 tick 单独用亲切童声；/reminder/test、/alarm-test 也带语音文案。
+- wbSyncCourseAlarms 的 Task Scheduler payload 加 voiceText（课程+备忘），写 voice-say.ps1，alarm-toast.ps1 响铃后调用；memo 文本/语音也加入定时任务正文。work/ pylibs 已安装 edge-tts。
+
+### v2.13.25 本地预览（待批准发布）
+- 修复 v2.13.24 童声未生效：Windows PowerShell 从 Rust/Electron 子进程里用 & 调原生 python 不产出，改用 .NET ProcessStartInfo 启动 python；新增 voice-tts.py 用 edge_tts.Communicate 写 MP3，仍失败回退 SAPI 中文语音。
+- wbWriteVoiceSayScript 现在同时写 voice-say.ps1 + voice-tts.py。
+
+### v2.13.26 本地预览（待批准发布）
+- 童声音调提高：edge-tts zh-CN-XiaoyiNeural pitch 从 +12Hz 提高到 +30Hz（rate +8% 不变）。
+
+### v2.13.27 本地预览（待批准发布）
+- 童声音调再提高：pitch +30Hz → +50Hz（rate +8% 不变）。

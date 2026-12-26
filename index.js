@@ -10,14 +10,19 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, readdirSync, statSync, copyFileSync, rmSync, renameSync, realpathSync, cpSync } from 'node:fs';
 import { join, dirname, extname, basename, resolve, relative, isAbsolute } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
-import { createCipheriv, createDecipheriv, randomBytes, createHash } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, createHash, scryptSync } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { getLicenseStatus, saveStoredLicenseKey } from './license.mjs';
+import { sealBackup, openBackup } from './backup-crypto.mjs';
+import { checkOfficialIntegrity } from './integrity.mjs';
+import { AI_LESSON_FILL_PY, STUDENT_OVERVIEW_PY, OCR_PY, LESSON_AUTO_PY, FOURRATE_PY, WINOCR_PS1, GEN_PRACTICE_PY, LESSON_PY, PPTX_DRAFT_PY, ANA_CHECK_PY, FOURRATE_PDF_PY, PPTX_TEXT_PY, SHUOTI_TEXT_PY, EXPORT_PY, SHUOTI_IMG_PY, DPAPI_UNWRAP_PS, DPAPI_WRAP_PS, WINOCR_PREP_PY } from './python-scripts.mjs';
+import { STUDENT_INFO_COLUMNS, STUDENT_OVERVIEW_COLUMNS, STUDENT_PROFILE_LABELS, STUDENT_PROFILE_LIMITS, STUDENT_PROFILE_CORE_FIELDS, STUDENT_PHONE_FIELDS, STUDENT_SMALLTABLE_FIELDS, STUDENT_PROFILE_EXTRA_FIELDS } from './student-columns.mjs';
+import { WB_RUNTIME_PACKAGES, TEACHER_AVATAR_GROUPS, SHEETS_JOB, WB_SUBJECT_ALIASES, WB_COMMON_SUBJECTS, PALETTE, WB_CN_NUM, WB_LESSON_TEMPLATE_SHA256, WB_LOOPBACK_HOSTS, WB_INSTALL_COUNTER_KEY, WB_INSTALL_COUNTER_BASE, UPDATE_REPO, CUSTOM_AVATAR_RE, WB_PREP_SEEDS } from './constants.mjs';
 import { loginQitian, listQitianExams, fetchQitianScores, fetchPaperImages, fetchItemStats, qitianState, fetchQitianTeacherProfile } from './qitian.mjs';
 
 /** 班级名拆成 { 年级, 班号 }：支持小学/初中/高中，如「三（1）班」「3年级1班」「九年级6班」「高一(2)班」；兼容「九（6）」「6班」。 */
-const WB_CN_NUM = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+
 function wbNumToken(tok) {
   const t = String(tok || '').trim();
   if (/^\d+$/.test(t)) return String(Number(t));
@@ -189,8 +194,7 @@ function wbGuessUploadKind(name, requested) {
 }
 
 /* ================= 多学科支持 ================= */
-const WB_COMMON_SUBJECTS = ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理', '道德与法治', '科学', '信息技术', '体育', '音乐', '美术', '心理'];
-const WB_SUBJECT_ALIASES = { '道法': '道德与法治', '思想品德': '道德与法治', '思想政治': '政治', '思政': '政治', '外语': '英语', '英文': '英语', '生物与地理': '生物', '信息': '信息技术', '信息技术教育': '信息技术', '劳作': '劳动', '通用技术': '通用技术' };
+
 function wbNormSubject(v, fallback = '') {
   let s = String(v == null ? '' : v).normalize('NFKC').replace(/\s+/g, '').replace(/[（(].*?[)）]/g, '').trim();
   if (!s) return fallback;
@@ -223,41 +227,20 @@ function wbSubjectFileStem(subject) { return wbNormSubject(subject, '数学') + 
 const name = 'my-workbench';
 const inject = ['tools', 'systemPrompt'];
 
-const PALETTE = ['#4C7DF0', '#12A594', '#E0733B', '#8B5CF6', '#D64557', '#2E9E5B', '#B58900', '#0E8FB8'];
 /** 后台版本号：前台据此判断是否需要重启 DSH */
 const HOST_VERSION = '1.9.23';
 const BUILD_TAG = 'student-fields-2';
 const STUDENT_API_VERSION = 5;
-const UPDATE_REPO = 'Ch88A/hds-teacher-workbench';
+
 const UPDATE_TTL_MS = 6 * 60 * 60 * 1000;
 let PLUGIN_VERSION = '2.0.6';
 let PLUGIN_OFFICIAL_VERSION = PLUGIN_VERSION;
 try { const _pj0 = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')); PLUGIN_VERSION = String(_pj0.version || PLUGIN_VERSION); PLUGIN_OFFICIAL_VERSION = String(_pj0.hdsOfficialVersion || _pj0.version || PLUGIN_VERSION); } catch { /* 保留内置版本号 */ }
 let WB_INTEGRITY_CACHE = null;
 function wbIntegrityCheck() {
-  if (WB_INTEGRITY_CACHE) return WB_INTEGRITY_CACHE;
-  try {
-    const mf = JSON.parse(readFileSync(join(WB_PLUGIN_DIR, 'integrity.json'), 'utf8'));
-    const files = (mf && mf.files && typeof mf.files === 'object') ? mf.files : {};
-    const changed = []; const missing = [];
-    for (const rel of Object.keys(files)) {
-      try {
-        let buf = readFileSync(join(WB_PLUGIN_DIR, rel));
-        /* pnpm 安装时会去掉 package.json 末尾换行；官方清单按去掉末尾空白后的内容比对，其余文件按原始字节。 */
-        if (rel === 'package.json') buf = Buffer.from(buf.toString('utf8').replace(/\s+$/, ''), 'utf8');
-        const got = createHash('sha256').update(buf).digest('hex');
-        if (got !== String(files[rel]).toLowerCase()) changed.push(rel);
-      } catch { missing.push(rel); }
-    }
-    const verOk = String(mf && mf.version || '') === String(PLUGIN_VERSION || '');
-    const ok = changed.length === 0 && missing.length === 0 && verOk;
-    WB_INTEGRITY_CACHE = { ok, changed: changed.slice(0, 20), missing: missing.slice(0, 20), version: String(mf && mf.version || ''), checkedAt: new Date().toISOString(), reason: ok ? '' : '安装文件与官方发布包不一致，已暂停使用' };
-  } catch (e) {
-    WB_INTEGRITY_CACHE = { ok: false, changed: [], missing: ['integrity.json'], version: '', checkedAt: new Date().toISOString(), reason: '缺少或损坏官方校验清单 integrity.json' };
-  }
+  if (!WB_INTEGRITY_CACHE) WB_INTEGRITY_CACHE = checkOfficialIntegrity(WB_PLUGIN_DIR, PLUGIN_VERSION);
   return WB_INTEGRITY_CACHE;
 }
-
 
 function wbVersionParts(v) {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(String(v || '').trim());
@@ -272,11 +255,7 @@ function wbCompareVersions(a, b) {
 /** 读取在线更新状态的纯版本比较会导出给隔离测试使用。 */
 let textbookCache = { at: 0, payload: null };
 let wbPrepCatalogCache = null;
-const WB_PREP_SEEDS = {
-  '25-1': { standards: '依据《义务教育数学课程标准（2022年版）》，理解一元二次方程的概念，能把方程化为一般形式 ax²+bx+c=0（a≠0），发展模型观念。', keyPoints: ['理解一元二次方程的概念及一般形式，识别二次项、一次项系数和常数项', '会判断方程是否为一元二次方程，注意二次项系数 a≠0'], difficulties: ['从实际问题中抽象等量关系并列出方程', '含参数方程中二次项系数不为 0 的隐含条件'], examples: [{ title: '教材典型例题', problem: '把 3x(x−1)=5(x+2) 化成一元二次方程的一般形式，并写出二次项系数、一次项系数和常数项。', method: '去括号得 3x²−3x=5x+10，移项、合并同类项得 3x²−8x−10=0。二次项系数为 3，一次项系数为 −8，常数项为 −10。' }], examPoints: ['高频：判断一元二次方程、化一般式、指出各项系数', '常见易错：忽略二次项系数不为 0，或符号写错'], summary: '认识一元二次方程是本章的起点：先认清“一元”“二次”“整式方程”三个关键词。' },
-  '26-1': { standards: '依据《义务教育数学课程标准（2022年版）》，理解二次函数的概念，能结合具体情境分析变量之间的关系。', keyPoints: ['理解二次函数的定义：y=ax²+bx+c（a≠0）', '会判断函数是否为二次函数，能由实际问题列出二次函数关系式'], difficulties: ['从实际情境中确定自变量、因变量及变化关系', '由关系式判断二次函数并指出对应系数'], examples: [{ title: '典型例题', problem: '若 y=(m−2)x²+3x−1 是二次函数，求 m 的取值范围。', method: '二次项系数不为 0，所以 m−2≠0，即 m≠2。' }], examPoints: ['高频：判断二次函数、求参数范围', '常考：根据数量关系列二次函数解析式'], summary: '抓住二次函数的“次数为 2、二次项系数不为 0”两个条件。' },
-  '28-1': { standards: '依据《义务教育数学课程标准（2022年版）》，通过具体实例认识平面图形关于旋转中心的旋转，探索旋转的基本性质，发展几何直观与推理能力。', keyPoints: ['认识旋转的三要素：旋转中心、旋转角、对应点', '掌握旋转的性质：对应点到旋转中心的距离相等，对应点与旋转中心连线的夹角等于旋转角，旋转前后的图形全等'], difficulties: ['在复杂图形中准确识别旋转中心、旋转角与对应点', '运用旋转的性质进行推理证明和作图，体会旋转变换思想'], examples: [{ title: '典型例题', problem: '△ABC 绕点 O 旋转得到 △A′B′C′，若 ∠AOA′=60°，OA=3，求 OA′ 的长及旋转角。', method: '由旋转的性质，OA′=OA=3；对应点 A、A′ 与旋转中心 O 的连线夹角 ∠AOA′=60°，所以旋转角为 60°。旋转前后的图形全等，对应线段相等、对应角相等。' }], examPoints: ['高频：旋转的性质、旋转作图与对应关系', '常考：利用旋转构造全等、求角度或线段长'], summary: '转一转：先找旋转中心，再定旋转角，用全等关系解题。' }
-};
+
 function wbPrepNormTextbook(s) {
   const t = String(s || '').replace(/\s+/g, '').replace(/版$/, '');
   if (/人教|PEP/i.test(t)) return '人教'; return t;
@@ -414,7 +393,7 @@ async function wbPrepBuildDynamicCatalog(data) {
     if (!pages) pages = 1;
     const toc = wbPrepReadTocs().books[b.id];
     const hasToc = !!(toc && Array.isArray(toc.chapters) && toc.chapters.length);
-    volumes.push({ id: b.id, volume: b.volume, title: b.title, edition: b.edition, year: '国家平台当前版本', pages, pageOffset: hasToc ? (Number(toc.pageOffset) || 0) : 0, pagesBase: base, updateTime: upd, updatedOnline: b.onlineTime || '', tocVerified: hasToc, tocUnverified: !hasToc, tocStatus: hasToc ? 'verified' : 'pending', chapters: hasToc ? toc.chapters : [{ id: 'toc-pending-' + b.id, title: b.title, items: [{ id: 'full-' + b.id, title: '整本教材（逐页阅读）', page: 1, kind: 'full' }] }] });
+    volumes.push({ id: b.id, volume: b.volume, title: b.title, edition: b.edition, year: '国家平台当前版本', pages, pageOffset: hasToc ? (Number(toc.pageOffset) || 0) : 0, pagesBase: base, updateTime: upd, updatedOnline: b.onlineTime || '', tocVerified: hasToc, tocUnverified: !hasToc, tocStatus: hasToc ? 'verified' : 'pending', coverage: hasToc ? (toc.coverage || 'full') : 'pending', coverageNote: hasToc ? String(toc.coverageNote || '') : '', chapters: hasToc ? toc.chapters : [{ id: 'toc-pending-' + b.id, title: b.title, items: [{ id: 'full-' + b.id, title: '整本教材（逐页阅读）', page: 1, kind: 'full' }] }] });
   }
   return { ok: true, found: true, profile: { name: p.name || '', grade, subject: subj, textbook: String(p.textbook || ''), effectiveEdition: edition, classes: p.classes || [] }, catalog: { schema: 2, subject: subj, grade, textbook: String(p.textbook || ''), edition, source: { name: '国家中小学智慧教育平台', site: 'https://basic.smartedu.cn/', note: '按个人资料自动匹配国家平台官方电子教材。' }, checkedAt: new Date().toISOString(), tocUnverified: volumes.every((v) => v.tocUnverified), tocStatus: volumes.every((v) => v.tocVerified) ? 'verified' : 'partial', volumes } };
 }
@@ -672,7 +651,7 @@ function missingVariantUnits(dir) {
 const VAR_JOBS = new Map();      /* dir -> { createdAt, parts:[{file, startedAt, ok}], retries, lastAttemptAt, cwd } */
 const VAR_LAST_ERR = new Map();  /* dir -> 最近一次变式补齐失败原因（显示到页面，方便定位） */
 let ANALYSIS_JOB_ACTIVE = false;   /* 本进程内是否有分析任务在跑（服务重启后自动失效，避免陈旧标记卡住页面） */
-const SHEETS_JOB = { running: false, startedAt: 0, finishedAt: 0, examGuid: '', examName: '', classId: '', className: '', subject: '', total: 0, done: 0, files: [], failed: [], error: '' };   /* 答题卡下载任务（后台进行，前端轮询进度） */
+   /* 答题卡下载任务（后台进行，前端轮询进度） */
 
 function _readVarItems(fp) {
   try { const j = JSON.parse(readFileSync(fp, 'utf8')); const it = j && j.items; return (it && typeof it === 'object') ? it : {}; } catch { return {}; }
@@ -1435,8 +1414,7 @@ const VAULT_VERSION = 1;
 const VAULT_KEY_WRAP = 'dpapi-currentuser';
 const VAULT_KEY_FILE = '.vault-key.json';
 const VAULT_KEY_CACHE = new Map();
-const DPAPI_WRAP_PS = "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security;$in=[Console]::In.ReadToEnd().Trim();$b=[Convert]::FromBase64String($in);$e=[Security.Cryptography.ProtectedData]::Protect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser);[Console]::Out.Write([Convert]::ToBase64String($e))";
-const DPAPI_UNWRAP_PS = "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security;$in=[Console]::In.ReadToEnd().Trim();$b=[Convert]::FromBase64String($in);$e=[Security.Cryptography.ProtectedData]::Unprotect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser);[Console]::Out.Write([Convert]::ToBase64String($e))";
+
 function wbVaultKeyPath(root) { return join(root, 'teaching', 'my-workbench', VAULT_KEY_FILE); }
 function wbDpapi(buf, protect) {
   const ps = join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -1595,7 +1573,7 @@ const WB_AVATAR_DIR = join(WB_PLUGIN_DIR, 'assets', 'avatars');
 
 /* 教案模板按需下载：2.5MB 的 docx 占旧安装包 70%，不随每次更新下发；第一次用教案工坊时下载并缓存到工作区。 */
 const WB_LESSON_TEMPLATE_SIZE = 2632070;
-const WB_LESSON_TEMPLATE_SHA256 = 'b7a32456b35fd174acf1f84e4817a8cad8d785916d542d909730f406faee7393';
+
 const wbLessonTemplatePending = new Map();
 async function wbEnsureLessonTemplate(rootDir) {
   const cache = join(rootDir, 'teaching', 'my-workbench', 'lesson-template.docx');
@@ -1655,14 +1633,14 @@ function ensureBundledSkills(rootDir) {
     return changed > 0;
   } catch { return false; }
 }
-const TEACHER_AVATAR_GROUPS = [['chinese','语文'],['math','数学'],['english','英语'],['physics','物理'],['chemistry','化学'],['biology','生物'],['geography','地理'],['music','音乐'],['art','美术'],['pe','体育']];
+
 const TEACHER_AVATARS = TEACHER_AVATAR_GROUPS.flatMap(([code, subject]) => [
   { id: 'teacher-' + code + '-m', code, subject, gender: '男', label: subject + ' · 男老师', file: 'teacher-' + code + '-m.webp' },
   { id: 'teacher-' + code + '-f', code, subject, gender: '女', label: subject + ' · 女老师', file: 'teacher-' + code + '-f.webp' },
 ]);
 const TEACHER_AVATAR_BY_ID = Object.fromEntries(TEACHER_AVATARS.map((a) => [a.id, a]));
 const OLD_AVATAR_IDS = new Set(['cat', 'bear', 'fox', 'panda', 'rabbit', 'penguin']);
-const CUSTOM_AVATAR_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
 const CUSTOM_AVATAR_MAX = 900 * 1024;
 function defaultTeacherAvatar(subject) {
   const s = String(subject || '');
@@ -1691,24 +1669,9 @@ function normalizeAvatar(v, subject) {
 }
 
 /* ---------------- 学生个人信息：字段白名单、校验与生命周期 ---------------- */
-const STUDENT_PROFILE_CORE_FIELDS = ['gender', 'idCard', 'leftBehind', 'rollStatus', 'rollNo', 'boarding', 'smallTable', 'address', 'familySituation', 'father', 'fatherPhone', 'fatherIdCard', 'mother', 'motherPhone', 'motherIdCard', 'guardian', 'guardianPhone', 'cardHolder', 'bankCard', 'relation', 'migrant', 'economic', 'parentContact'];
-const STUDENT_SMALLTABLE_FIELDS = ['smallTableName', 'smallTableAddress', 'smallTableFloor'];
-const STUDENT_PROFILE_EXTRA_FIELDS = ['birthDate', 'note', 'age'];
+
 const STUDENT_PROFILE_FIELDS = STUDENT_PROFILE_CORE_FIELDS.concat(STUDENT_SMALLTABLE_FIELDS, STUDENT_PROFILE_EXTRA_FIELDS);
-const STUDENT_PHONE_FIELDS = ['guardianPhone', 'fatherPhone', 'motherPhone', 'parentContact'];
-const STUDENT_PROFILE_LIMITS = {
-  rollStatus: 40, rollNo: 40, idCard: 18, gender: 8, leftBehind: 8, boarding: 8, smallTable: 8, smallTableName: 60,
-  smallTableAddress: 200, smallTableFloor: 40, address: 200, guardian: 40, guardianPhone: 40,
-  father: 40, fatherPhone: 40, fatherIdCard: 18, mother: 40, motherPhone: 40, motherIdCard: 18, familySituation: 500, cardHolder: 50,
-  bankCard: 40, birthDate: 10, note: 500, relation: 40, migrant: 8, economic: 200, parentContact: 40, age: 3,
-};
-const STUDENT_PROFILE_LABELS = {
-  rollStatus: '学籍', rollNo: '学籍号', idCard: '身份证号码', gender: '性别', leftBehind: '留守儿童', boarding: '是否住宿', smallTable: '小饭桌',
-  smallTableName: '小饭桌名称', smallTableAddress: '小饭桌地址', smallTableFloor: '住宿楼层', address: '家庭地址',
-  guardian: '监护人', guardianPhone: '联系方式', father: '父亲姓名', fatherPhone: '父亲电话', fatherIdCard: '父亲身份证号码', mother: '母亲姓名',
-  motherPhone: '母亲电话', motherIdCard: '母亲身份证号码', familySituation: '家庭情况', cardHolder: '账户名', bankCard: '账号',
-  birthDate: '出生日期', note: '备注', relation: '与学生关系', migrant: '随迁子女', economic: '经济困难', parentContact: '家长联系电话', age: '年龄',
-};
+
 function cleanStudentText(v, max, multiline) {
   let s = (typeof v === 'string' || typeof v === 'number') ? String(v) : '';
   s = s.replace(/\r\n?/g, '\n');
@@ -1872,34 +1835,7 @@ function findStudentProfile(data, classId, name) {
   return (data.studentProfiles || []).find((p) => p.classId === classId && p.name === name) || null;
 }
 /* ================= 学生信息 26 列：导出 / 导入解析 / 模板 / 校验 ================= */
-const STUDENT_INFO_COLUMNS = [
-  { key: '_no', label: '序号', width: 6 },
-  { key: 'rollStatus', label: '学籍', width: 12, aliases: ['学籍状态', '学籍情况', '学籍类型', '学籍类别', '学生学籍', '学籍所在学校'] },
-  { key: 'name', label: '学生姓名', width: 12, aliases: ['姓名', '学生', '学生名字', '名字', '学生名称'] },
-  { key: 'gender', label: '性别', width: 7, aliases: ['学生性别'] },
-  { key: 'idCard', label: '身份证号码', width: 21, aliases: ['身份证号', '身份证', '公民身份号码', '公民身份证号码', '公民身份证号', '居民身份证号码', '居民身份证号', '身份证件号码', '身份证件号', '证件号码', '学生身份证号', '学生身份证号码'] },
-  { key: 'birthDate', label: '出生日期', width: 12, aliases: ['出生年月', '出生年月日', '生日', '出生时间'] },
-  { key: 'age', label: '年龄', width: 7, aliases: ['周岁', '学生年龄'] },
-  { key: 'boarding', label: '是否住宿', width: 10, aliases: ['住宿', '住宿情况', '是否住宿生', '是否住校', '住校', '住校情况', '是否寄宿', '寄宿', '寄宿情况', '住宿方式'] },
-  { key: 'smallTable', label: '小饭桌', width: 9, aliases: ['是否小饭桌', '是否住小饭桌', '住小饭桌', '小饭桌情况', '是否吃小饭桌', '是否在小饭桌', '是否入托'] },
-  { key: 'leftBehind', label: '留守儿童', width: 10, aliases: ['是否留守儿童', '是否留守', '留守', '留守情况', '留守学生', '是否留守学生'] },
-  { key: 'guardian', label: '监护人', width: 11, aliases: ['监护人姓名', '法定监护人', '监护人名字'] },
-  { key: 'relation', label: '与学生关系', width: 11, aliases: ['关系', '和学生关系', '与学生关系（称谓）', '监护人关系', '称谓', '与学生关系', '监护关系', '亲属关系', '关系称谓'] },
-  { key: 'guardianPhone', label: '联系方式', width: 15, aliases: ['联系电话', '监护人联系方式', '监护人手机号', '监护人手机', '监护人手机号码', '监护人电话', '监护人号码', '手机号', '电话', '手机', '联系方式（监护人）', '主要联系电话', '第一联系人电话'] },
-  { key: 'migrant', label: '随迁子女', width: 10, aliases: ['是否随迁子女', '是否随迁', '随迁', '随迁情况', '随迁子女情况', '是否随迁学生'] },
-  { key: 'economic', label: '经济困难', width: 14, aliases: ['家庭经济困难', '经济困难情况', '家庭经济困难情况', '是否经济困难', '家庭经济状况', '经济状况', '困难情况', '困难类型', '困难类别', '是否困难'] },
-  { key: 'familySituation', label: '家庭情况', width: 20, wide: true, aliases: ['家庭基本情况', '家庭状况', '家庭情况说明', '家庭成员情况', '家庭简介'] },
-  { key: 'address', label: '家庭地址', width: 22, wide: true, aliases: ['家庭住址', '住址', '地址', '现住址', '家庭详细地址', '详细地址', '户籍地址', '户籍所在地', '联系地址', '通讯地址', '家庭所在地'] },
-  { key: 'father', label: '父亲姓名', width: 11, aliases: ['父亲', '父', '爸爸', '父亲名字', '父亲姓名', '爸爸姓名'] },
-  { key: 'fatherPhone', label: '父亲电话', width: 14, aliases: ['父亲电话', '父亲手机', '父亲手机号', '父亲手机号码', '父亲联系电话', '父亲联系方式', '父亲号码', '爸爸电话', '爸爸手机', '爸爸手机号', '爸爸联系电话'] },
-  { key: 'fatherIdCard', label: '父亲身份证号码', width: 21, aliases: ['父亲身份证号', '父亲身份证', '父亲身份证件号码', '父亲身份证件号', '父亲证件号码'] },
-  { key: 'mother', label: '母亲姓名', width: 11, aliases: ['母亲', '母', '妈妈', '母亲名字', '目前亲姓名', '母亲姓名', '妈妈姓名'] },
-  { key: 'motherPhone', label: '母亲电话', width: 14, aliases: ['母亲电话', '母亲手机', '母亲手机号', '母亲手机号码', '母亲联系电话', '母亲联系方式', '母亲号码', '妈妈电话', '妈妈手机', '妈妈手机号', '妈妈联系电话'] },
-  { key: 'motherIdCard', label: '母亲身份证号码', width: 21, aliases: ['母亲身份证号', '母亲身份证', '母亲身份证件号码', '母亲身份证件号', '母亲证件号码', '家长身份证号码', '家长身份证号'] },
-  { key: 'parentContact', label: '家长联系电话', width: 15, aliases: ['家长联系电话', '家长电话', '家长手机', '家长手机号', '家长手机号码', '家长联系方式', '家长号码', '家长联系电话（备用）', '备用联系电话', '紧急联系电话'] },
-  { key: 'cardHolder', label: '账户名', width: 12, aliases: ['持卡人', '开户名', '户名', '银行卡户名', '账户名', '账户名称', '开户人', '开户人姓名', '户主姓名'] },
-  { key: 'bankCard', label: '账号', width: 21, aliases: ['银行卡账号', '银行卡号', '银行卡号码', '银行账号', '银行帐号', '银行账户', '储蓄卡号', '借记卡号', '卡号', '账号/卡号'] },
-];
+
 function studentInfoColumnsSpec() { return STUDENT_INFO_COLUMNS.map((c) => ({ key: c.key, label: c.label, width: c.width, wide: !!c.wide, aliases: c.aliases || [] })); }
 function studentInfoColumnLabel(key) { const c = STUDENT_INFO_COLUMNS.find((x) => x.key === key); return c ? c.label : (STUDENT_PROFILE_LABELS[key] || String(key || '')); }
 function wbStuNameKey(v) { return String(v == null ? '' : v).normalize('NFKC').replace(/\s+/g, '').trim(); }
@@ -2772,6 +2708,8 @@ function redactReminderForClient(r) {
   const em = Object.assign({}, x.email || {});
   em.hasPass = !!em.pass; em.pass = '';
   x.email = em;
+  delete x.sent;
+  if (!Array.isArray(x.alerts)) x.alerts = [];
   return x;
 }
 function redactSettingsForClient(s) {
@@ -2789,6 +2727,7 @@ function publicData(root, dOverride) {
     exists,
     hostVersion: HOST_VERSION,
     version: HOST_VERSION,
+    pluginVersion: PLUGIN_VERSION,
     studentApiVersion: STUDENT_API_VERSION,
     license: getLicenseStatus(),
     build: BUILD_TAG,
@@ -2847,7 +2786,6 @@ function json(res, status, payload) {
   } catch { /* 忽略 */ }
 }
 
-const WB_LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
 function localFence(req) {
   const h = (req && req.headers) || {};
   const rawHost = String(h.host || '').trim().toLowerCase();
@@ -2994,104 +2932,8 @@ function workbookToJson(filePath, workDir) {
 
 /* ---------------- 粘贴文本的课表解析 ---------------- */
 
-const OCR_PY = `# -*- coding: utf-8 -*-
-import sys, json, os
-import numpy as np
-from PIL import Image
-
-S = 2.0
-
-def groups(profile, thr):
-    idx = [i for i, v in enumerate(profile) if v > thr]
-    out, cur = [], []
-    for i in idx:
-        if cur and i - cur[-1] <= 3:
-            cur.append(i)
-        else:
-            if cur: out.append((cur[0], cur[-1]))
-            cur = [i]
-    if cur: out.append((cur[0], cur[-1]))
-    return out
-
-def try_rapidocr(src, workdir):
-    from rapidocr_onnxruntime import RapidOCR
-    img = Image.open(src).convert("RGB")
-    w, h = img.size
-    sc = 1.0   # 不放大：RapidOCR 在原始分辨率下对整行文字识别更完整
-    p0 = os.path.join(workdir, "ocr-in.png")
-    if sc != 1.0:
-        img = img.resize((int(w * sc), int(h * sc)), Image.LANCZOS)
-    img.save(p0)
-    engine = RapidOCR()
-    res, _ = engine(p0)
-    words = []
-    text = ""
-    for it in (res or []):
-        box = it[0]; t = str(it[1] or "").strip()
-        if not t: continue
-        xs = [float(q[0]) for q in box]; ys = [float(q[1]) for q in box]
-        x0, x1 = min(xs) / sc, max(xs) / sc
-        y0, y1 = min(ys) / sc, max(ys) / sc
-        words.append({"t": t, "x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0})
-        text += t + chr(10)
-    return words, text.strip()
-
-def try_winsdk(src, workdir):
-    import asyncio
-    from winsdk.windows.media.ocr import OcrEngine
-    from winsdk.windows.graphics.imaging import BitmapDecoder
-    from winsdk.windows.storage import StorageFile, FileAccessMode
-    img = Image.open(src).convert("L")
-    w, h = img.size
-    big = img.resize((int(w * S), int(h * S)), Image.LANCZOS).convert("RGB")
-    bpath = os.path.join(workdir, "ocr-big.png")
-    big.save(bpath)
-    async def go():
-        engine = OcrEngine.try_create_from_user_profile_languages()
-        words = []
-        text = ""
-        if engine is not None:
-            f = await StorageFile.get_file_from_path_async(bpath)
-            s = await f.open_async(FileAccessMode.READ)
-            dec = await BitmapDecoder.create_async(s)
-            bmp = await dec.get_software_bitmap_async()
-            r = await engine.recognize_async(bmp)
-            text = r.text
-            for ln in r.lines:
-                for wd in ln.words:
-                    b = wd.bounding_rect
-                    words.append({"t": wd.text, "x": b.x / S, "y": b.y / S, "w": b.width / S, "h": b.height / S})
-        return engine is not None, words, text
-    ok, words, text = asyncio.run(go())
-    return words, text
-
-def main():
-    src, out, workdir = sys.argv[1], sys.argv[2], sys.argv[3]
-    img = Image.open(src)
-    a0 = np.asarray(img.convert("L"))
-    cols = [int((x[0] + x[1]) // 2) for x in groups((a0 < 128).mean(axis=0), 0.5)]
-    notes = []
-    for name in ("rapidocr", "winsdk"):
-        try:
-            if name == "rapidocr":
-                words, text = try_rapidocr(src, workdir)
-            else:
-                words, text = try_winsdk(src, workdir)
-            if text:
-                json.dump({"ok": True, "engine": name, "cols": cols, "words": words, "text": text, "lines": text.splitlines()},
-                          open(out, "w", encoding="utf-8"), ensure_ascii=False)
-                return
-            notes.append(name + ": empty")
-        except Exception as e:
-            notes.append(name + ": " + str(e)[:160])
-    json.dump({"ok": False, "engine": "", "cols": cols, "words": [], "text": "", "reason": "; ".join(notes)},
-              open(out, "w", encoding="utf-8"), ensure_ascii=False)
-
-main()`;
-
 /* Windows 自带 OCR（WinRT）兜底：新用户没装 rapidocr_onnxruntime / winsdk 时，用系统中文 OCR；不上传图片。 */
-const WINOCR_PS1 = "param([Parameter(Mandatory=$true)][string]$Path,[Parameter(Mandatory=$true)][string]$Out)\n$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName System.Runtime.WindowsRuntime\n$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]\n$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]\n$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]\n$meth=[System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1\nfunction AwaitOp($op,$type){ $t=$meth.MakeGenericMethod($type).Invoke($null,@($op)); $t.Wait(-1) | Out-Null; return $t.Result }\n$file=AwaitOp ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])\n$stream=AwaitOp ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n$dec=AwaitOp ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n$bmp=AwaitOp ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\n$engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\nif($null -eq $engine){ throw 'Windows OCR engine not available for current user languages' }\n$res=AwaitOp ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])\n$outLines=@()\nforeach($ln in $res.Lines){ $ws=@(); foreach($wd in $ln.Words){ $b=$wd.BoundingRect; $ws+=@(@{t=$wd.Text;x=$b.X;y=$b.Y;w=$b.Width;h=$b.Height}) }; $outLines+=@{t=$ln.Text;words=$ws} }\n$obj=@{ok=$true;text=$res.Text;lines=$outLines;lang=$engine.RecognizerLanguage.LanguageTag;width=$dec.PixelWidth;height=$dec.PixelHeight}\n$json=$obj | ConvertTo-Json -Depth 8 -Compress\n[IO.File]::WriteAllText($Out,$json,(New-Object Text.UTF8Encoding($false)))";
-const WINOCR_PREP_PY = "from PIL import Image, ImageOps\nimport sys\nimg=Image.open(sys.argv[1]).convert('RGB')\ng=ImageOps.autocontrast(ImageOps.grayscale(img))\ng=ImageOps.expand(g,border=20,fill=255)\nw,h=g.size\nif max(w,h)<2600:\n    g=g.resize((int(w*1.5),int(h*1.5)),Image.LANCZOS)\ng.save(sys.argv[2])\n";
+
 function winOCRImage(filePath, workDir) {
   try {
     const ps1 = join(workDir, 'winocr.ps1'); writeFileSync(ps1, WINOCR_PS1, 'utf8');
@@ -3451,17 +3293,7 @@ async function wbRunPyAsync(args, cwd, timeout) {
  *  3) 探测并安装缺少的 Python 包到 <工作区>/pylibs（PyMuPDF/OCR 等），全程后台、无弹窗、无新会话。
  * 状态会写入 publicData.runtime，前端/排障可查看；失败不阻塞工作台，下次启动或下次分析会自动重试。
  */
-const WB_RUNTIME_PACKAGES = [
-  { module: 'docx', spec: 'python-docx' },
-  { module: 'openpyxl', spec: 'openpyxl' },
-  { module: 'pptx', spec: 'python-pptx' },
-  { module: 'lxml', spec: 'lxml' },
-  { module: 'PIL', spec: 'Pillow' },
-  { module: 'numpy', spec: 'numpy' },
-  { module: 'fitz', spec: 'PyMuPDF' },
-  { module: 'requests', spec: 'requests' },
-  { module: 'rapidocr_onnxruntime', spec: 'rapidocr_onnxruntime' },
-];
+
 /** 所有者私有面板：只认本机用户目录里的 owner 文件（不随安装包分发；普通用户没有该文件，接口与界面都不可见/不可读）。 */
 function wbOwnerFile() { return process.env.HDS_OWNER_FILE || join(homedir(), '.my-workbench-owner.json'); }
 function wbIsOwner() {
@@ -3482,8 +3314,7 @@ async function wbFetchJsonTimeout(url, ms) {
    - 不发送姓名、学校、学生、成绩、安装 ID 或任何载荷；服务器只看到一次普通 GET；
    - 仅所有者本机面板 /api/owner/stats 可读取，普通用户无界面、无接口权限；
    - 测试隔离区不发送；HDS_NO_INSTALL_STATS=1 可关闭。 */
-const WB_INSTALL_COUNTER_KEY = 'Ch88A/hds-teacher-workbench-users-v1';
-const WB_INSTALL_COUNTER_BASE = 'https://abacus.jasoncameron.dev';
+
 async function wbInstallHeartbeat(rootDir) {
   try {
     if (!rootDir || process.env.HDS_NO_INSTALL_STATS === '1') return { skipped: true };
@@ -3802,12 +3633,6 @@ function wbEnsureAnswerSheetsRepaired(rootDir, rec, cls, data) {
 
 const ANA_PROCS = new Map();   /* dir -> Set(pid)：用于「清除进度」中断 */
 
-const GEN_PRACTICE_PY = "import sys, json, os\nfrom docx import Document\ndiag_path, out_dir = sys.argv[1], sys.argv[2]\nos.makedirs(out_dir, exist_ok=True)\nd = json.load(open(diag_path, encoding=\"utf-8\"))\nstudents = d.get(\"students\") or []\nmanifest = {}\nfor s in students:\n    name = s.get(\"name\") or s.get(\"student\") or \"\"\n    if not name: continue\n    doc = Document()\n    doc.add_heading(name + \" · 数学薄弱点重做练习\", level=1)\n    total = s.get(\"total\")\n    rank = s.get(\"rank\") or s.get(\"class_rank\") or \"\"\n    doc.add_paragraph(\"本次总分：\" + str(total if total is not None else \"—\") + \"　班级排名：\" + str(rank))\n    weak = s.get(\"weak_topics\") or s.get(\"topics\") or []\n    if weak:\n        doc.add_heading(\"薄弱知识点\", level=2)\n        for w in weak[:5]:\n            if isinstance(w, dict):\n                t = w.get(\"topic\") or w.get(\"name\") or \"\"\n                r = w.get(\"rate\")\n                rate = (str(round(float(r) * 100, 1)) + \"%\") if isinstance(r, (int, float)) else \"—\"\n            else:\n                t, rate = str(w), \"—\"\n            doc.add_paragraph(\"· \" + str(t) + \"（得分率 \" + rate + \"）\")\n    lost = s.get(\"lost_items\") or s.get(\"lost\") or []\n    if lost:\n        doc.add_heading(\"主要失分题（先看答案第一步，再独立重做）\", level=2)\n        for it in lost[:8]:\n            no = it.get(\"no\") if isinstance(it, dict) else it\n            doc.add_paragraph(\"第 \" + str(no) + \" 题\")\n    path = os.path.join(out_dir, \"补弱练习-\" + name + \".docx\")\n    doc.save(path)\n    manifest[name] = path\njson.dump(manifest, open(os.path.join(out_dir, \"manifest.json\"), \"w\", encoding=\"utf-8\"), ensure_ascii=False)\nprint(len(manifest))";
-
-const PPTX_DRAFT_PY = "import sys, json, re\\nfrom pptx import Presentation\\nprs = Presentation(sys.argv[1])\\npages = []\\nfor i, s in enumerate(prs.slides, 1):\\n    t = []\\n    for sh in s.shapes:\\n        if sh.has_text_frame and sh.text_frame.text.strip():\\n            t.append(sh.text_frame.text.strip())\\n    pages.append((i, t))\\nfirst = pages[0][1][0] if pages and pages[0][1] else \"\"\\ntitle = first.split(\"\\n\")[0].strip()\\ntitle = re.sub(r\"\\s+\", \" \", title)[:40]\\nbody = \"\\n\".join(\"\\n\".join(t) for _, t in pages)\\ndef pick(kws, n=2):\\n    out = []\\n    for line in body.splitlines():\\n        s = line.strip()\\n        if 2 < len(s) < 60 and any(k in s for k in kws):\\n            out.append(s)\\n        if len(out) >= n:\\n            break\\n    return out\\nconcept = pick([\"概念\", \"定义\", \"叫作\", \"称为\", \"比例\"], 2)\\nthink = pick([\"思考\", \"判断\", \"是否相似\", \"相似吗\", \"区别\"], 2)\\nknow = title.split(\" \")[-1] if \" \" in title else title\\ngoals = [\\n    \"1．理解\" + know + \"的定义，能说出它与已学知识的区别与联系。\",\\n    \"2．会用符号或式子表示\" + know + \"，能进行基本计算与判断。\",\\n    \"3．能运用\" + know + \"解决简单实际问题。\",\\n]\\nkey = concept[0] if concept else (know + \"的概念与基本性质\")\\nhard = think[0] if think else (\"概念的条件辨析与符号表达的准确性\")\\nprint(json.dumps({\"title\": title, \"goals\": goals, \"key\": key, \"hard\": hard, \"slides\": len(pages)}, ensure_ascii=False))";
-
-const PPTX_TEXT_PY = "import sys, json\nfrom pptx import Presentation\nprs = Presentation(sys.argv[1])\nout = []\nfor i, slide in enumerate(prs.slides, 1):\n    texts = []\n    for shape in slide.shapes:\n        if shape.has_text_frame:\n            t = shape.text_frame.text.strip()\n            if t:\n                texts.append(t)\n        if shape.has_table:\n            for row in shape.table.rows:\n                cells = [c.text.strip() for c in row.cells]\n                if any(cells):\n                    texts.append(\" | \".join(cells))\n    if texts:\n        out.append(\"第%d页：\" % i)\n        out.extend(texts)\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\nprint(len(out))";
-
 /* ── 说题课件结构：四段骨架 + 12 个必答页 ─────────────────────────── */
 
 /** x^2 → x²、t^3 → t³：模型爱写 ^，PPT 里不好看 */
@@ -4040,21 +3865,6 @@ async function shuotiAiGenerate(rootDir, src, manualText, ctx, subjectChosen) {
   }
 }
 
-const SHUOTI_TEXT_PY = "import sys\nfrom pptx import Presentation\nfrom pptx.util import Cm, Pt\npptx, txtfile = sys.argv[1], sys.argv[2]\ntext = open(txtfile, encoding=\"utf-8\").read().strip()\nif not text:\n    print(\"empty\"); raise SystemExit(0)\nprs = Presentation(pptx)\ns = prs.slides.add_slide(prs.slide_layouts[6])\nbox = s.shapes.add_textbox(Cm(1.5), Cm(1.5), Cm(22), Cm(12))\ntf = box.text_frame; tf.word_wrap = True\nfirst = True\nfor line in text.splitlines():\n    line = line.strip()\n    if not line:\n        continue\n    p = tf.paragraphs[0] if first else tf.add_paragraph()\n    first = False\n    r = p.add_run(); r.text = line; r.font.size = Pt(12); r.font.name = \"微软雅黑\"\nprs.save(pptx)\nprint(\"ok\")";
-
-const SHUOTI_IMG_PY = "import sys\nfrom pptx import Presentation\nfrom pptx.util import Cm\npptx, img = sys.argv[1], sys.argv[2]\nprs = Presentation(pptx)\nblank = prs.slide_layouts[6]\ns = prs.slides.add_slide(blank)\ntry:\n    pic = s.shapes.add_picture(img, Cm(2), Cm(2), width=Cm(21))\nexcept Exception:\n    pass\nprs.save(pptx)\nprint(\"ok\")";
-
-const LESSON_AUTO_PY = "import sys, json, re, subprocess, os\\nfrom docx import Document\\ntpl, content_path, out_docx, spec_path = sys.argv[1:5]\\nskill = sys.argv[5] if len(sys.argv) > 5 else \"\"\\nraw = open(content_path, encoding=\"utf-8\").read()\\nKEYS = [\"课题\",\"课型\",\"课时\",\"教学目标\",\"教学重点\",\"教学难点\",\"学情分析\",\"教学方法\",\"教具准备\",\"教学过程\",\"板书设计\",\"作业布置\",\"教学反思\",\"设计意图\",\"内容调整\"]\\nsections = {}\\ncur = None\\nfor line in raw.splitlines():\\n    s = line.strip()\\n    m = re.match(r\"^#*\\s*([\\u4e00-\\u9fa5]{2,8})\\s*[:：]\\s*(.*)$\", s)\\n    if m and m.group(1) in KEYS:\\n        cur = m.group(1); sections[cur] = m.group(2).strip()\\n    elif cur and s:\\n        sections[cur] = (sections.get(cur, \"\") + \"\\n\" + s).strip()\\ndoc = Document(tpl)\\nfills = []\\nfor ti, tbl in enumerate(doc.tables):\\n    for ri, row in enumerate(tbl.rows):\\n        prev_tc = None\\n        for ci, cell in enumerate(row.cells):\\n            tc = cell._tc\\n            if prev_tc is not None and tc is prev_tc:\\n                continue\\n            prev_tc = tc\\n            text = cell.text.strip()\\n            if text:\\n                continue\\n            label = \"\"\\n            for k in range(ci - 1, -1, -1):\\n                t2 = row.cells[k].text.strip()\\n                if t2:\\n                    label = t2; break\\n            if not label and ri > 0:\\n                t3 = tbl.rows[ri - 1].cells[ci].text.strip()\\n                label = t3\\n            hit = None\\n            for k, v in sections.items():\\n                if k and k in label:\\n                    hit = (k, v); break\\n            if hit and hit[1].strip():\\n                fills.append({\"table\": ti, \"row\": ri, \"col\": ci, \"lines\": [x for x in hit[1].splitlines() if x.strip()]})\\nspec = {\"template\": tpl, \"out\": out_docx, \"font\": \"宋体\", \"size\": 9.0, \"fills\": fills}\\njson.dump(spec, open(spec_path, \"w\", encoding=\"utf-8\"), ensure_ascii=False, indent=1)\\nres = {\"out\": out_docx, \"fills\": len(fills), \"filled_labels\": [f[\"lines\"][0][:12] for f in fills]}\\nif skill and os.path.exists(os.path.join(skill, \"fill_docx_table.py\")):\\n    r = subprocess.run([sys.executable, os.path.join(skill, \"fill_docx_table.py\"), spec_path], capture_output=True, text=True)\\n    res[\"fill_rc\"] = r.returncode\\n    res[\"fill_out\"] = (r.stdout or \"\")[-300:] + (r.stderr or \"\")[-300:]\\n    v = subprocess.run([sys.executable, os.path.join(skill, \"verify_docx_layout.py\"), tpl, out_docx], capture_output=True, text=True)\\n    res[\"verify_rc\"] = v.returncode\\n    res[\"verify\"] = (v.stdout or \"\")[-400:]\\nprint(json.dumps(res, ensure_ascii=False))";
-
-const AI_LESSON_FILL_PY = "# -*- coding: utf-8 -*-\nimport sys, json, copy\nfrom docx import Document\nfrom docx.text.paragraph import Paragraph\n\n\ndef cell_paras(cell):\n    return cell.paragraphs\n\n\ndef body_donor(tb):\n    for r in tb.rows:\n        for c in r.cells[1:]:\n            for p in c.paragraphs:\n                if p.runs and p.runs[0].text.strip():\n                    return p\n    return None\n\n\ndef pick_donor(tb, row_idx, col_idx):\n    \"\"\"优先同列其他行（跳过标签列），再同行右侧，保证字体/行距与模板一致\"\"\"\n    best = None\n    for r in tb.rows:\n        try:\n            c = r.cells[col_idx]\n        except Exception:\n            continue\n        if c._tc is tb.rows[row_idx].cells[col_idx]._tc:\n            continue\n        for p in c.paragraphs:\n            if p.runs and p.runs[0].text.strip():\n                best = p\n                break\n        if best:\n            return best\n    for c in tb.rows[row_idx].cells:\n        if c.paragraphs and c.paragraphs[0].runs and c.paragraphs[0].runs[0].text.strip():\n            return c.paragraphs[0]\n    return body_donor(tb)\n\n\ndef fill_cell(cell, text, donor):\n    \"\"\"整段克隆 donor 的段落 XML，只换文字：字体/字号/行距/缩进全部照旧\"\"\"\n    lines = [x for x in str(text).split('\\n')]\n    if not lines:\n        return\n    # 单元格本身已有文字格式时，以它为准（保住加粗、缩进、行距）\n    if cell.paragraphs and cell.paragraphs[0].runs:\n        donor = cell.paragraphs[0]\n    # 清空除首段外的段落\n    for p in cell.paragraphs[1:]:\n        p._p.getparent().remove(p._p)\n    p0 = cell.paragraphs[0]\n    if donor is not None:\n        newp = copy.deepcopy(donor._p)\n        p0._p.addnext(newp)\n        p0._p.getparent().remove(p0._p)\n        p0 = Paragraph(newp, cell)\n    else:\n        if not p0.runs:\n            p0.add_run('')\n        for r in p0.runs[1:]:\n            r._r.getparent().remove(r._r)\n    # 首行\n    runs = p0.runs\n    if runs:\n        runs[0].text = lines[0]\n        for r in runs[1:]:\n            r._r.getparent().remove(r._r)\n    else:\n        p0.add_run(lines[0])\n    # 余下行：复制同一段 XML\n    cur = p0\n    for ln in lines[1:]:\n        np = copy.deepcopy(p0._p)\n        cur._p.addnext(np)\n        par = Paragraph(np, cell)\n        for r in par.runs[1:]:\n            r._r.getparent().remove(r._r)\n        if par.runs:\n            par.runs[0].text = ln\n        else:\n            par.add_run(ln)\n        cur = par\n\n\ndef steps_text(steps):\n    cn = ['一', '二', '三', '四', '五', '六', '七', '八', '九']\n    out = []\n    for i, s in enumerate(steps):\n        out.append('%s、%s' % (cn[i] if i < len(cn) else str(i + 1), s.get('name', '')))\n        if s.get('teacher'):\n            out.append('　　' + str(s['teacher']))\n        if s.get('intent'):\n            out.append('　　【设计意图】' + str(s['intent']))\n        if s.get('adjust') and str(s['adjust']) != '无需调整':\n            out.append('　　【内容调整及原因】' + str(s['adjust']))\n        out.append('')\n    return '\\n'.join(out).strip()\n\n\ndef main():\n    tpl, data_path, out = sys.argv[1], sys.argv[2], sys.argv[3]\n    d = json.load(open(data_path, encoding='utf-8'))\n    doc = Document(tpl)\n    tb = doc.tables[0]\n    goals = d.get('goals') or []\n    goal_text = '\\n'.join('%d．%s' % (i + 1, g) for i, g in enumerate(goals)) if goals else ''\n    steps = {str(s.get('name', '')).strip(): s for s in (d.get('steps') or [])}\n    filled = []\n\n    for ri, r in enumerate(tb.rows):\n        cells = r.cells\n        label = cells[0].text.strip()\n        if not label:\n            continue\n        if label == '课题组' or label == '课题':\n            fill_cell(cells[1], d.get('course') or '', pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '教学目标':\n            fill_cell(cells[1], goal_text, pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '教学重点':\n            fill_cell(cells[1], d.get('key') or '', pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '教学难点':\n            fill_cell(cells[1], d.get('hard') or '', pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '授课类型':\n            if d.get('type'):\n                fill_cell(cells[1], d.get('type'), pick_donor(tb, ri, 1))\n            if len(cells) > 3 and d.get('hours'):\n                fill_cell(cells[3], str(d.get('hours')), pick_donor(tb, ri, 3))\n        elif label == '教学过程':\n            fill_cell(cells[1], steps_text(list(steps.values())), pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '板书设计':\n            fill_cell(cells[1], d.get('board') or '', pick_donor(tb, ri, 1)); filled.append(label)\n        elif label == '作业布置':\n            fill_cell(cells[1], d.get('homework') or '', pick_donor(tb, ri, 1)); filled.append(label)\n        elif len(cells) >= 4 and label in steps:\n            s = steps[label]\n            merged = cells[1]._tc is cells[2]._tc\n            if merged:\n                parts = []\n                if s.get('teacher'):\n                    parts.append(str(s['teacher']))\n                if s.get('intent'):\n                    parts.append('设计意图：' + str(s['intent']))\n                if s.get('adjust') and str(s['adjust']) != '无需调整':\n                    parts.append('内容调整及原因：' + str(s['adjust']))\n                if parts:\n                    fill_cell(cells[1], '\\n'.join(parts), pick_donor(tb, ri, 1))\n            else:\n                fill_cell(cells[1], s.get('teacher') or '', pick_donor(tb, ri, 1))\n                fill_cell(cells[2], s.get('intent') or '', pick_donor(tb, ri, 2))\n                if str(s.get('adjust') or '') != '无需调整':\n                    fill_cell(cells[3], s.get('adjust') or '', pick_donor(tb, ri, 3))\n            filled.append(label)\n    doc.save(out)\n\n    chk = Document(out)\n    t2 = chk.tables[0]\n    empty = []\n    for r in t2.rows:\n        label = r.cells[0].text.strip()\n        if label == '教学反思':\n            continue\n        val = r.cells[1].text.strip()\n        if not val or '待补充' in val:\n            empty.append(label)\n    print(json.dumps({'ok': True, 'filled': filled, 'empty': empty}, ensure_ascii=False))\n\n\nmain()\n";
-
-const ANA_CHECK_PY = "import sys, json, os\nimport openpyxl\nfrom docx import Document\nd = json.load(open(sys.argv[1], encoding='utf-8'))\nout = {'errors': [], 'warns': []}\nxlsx, docx, pdir = d.get('xlsx',''), d.get('docx',''), d.get('practice','')\nstudents = d.get('students', 0)\nif not os.path.exists(docx) or os.path.getsize(docx) < 20000:\n    out['errors'].append('Word 报告缺失或过小')\nif not os.path.exists(xlsx):\n    out['errors'].append('Excel 缺失')\nelse:\n    wb = openpyxl.load_workbook(xlsx, read_only=True)\n    if len(wb.sheetnames) < 6:\n        out['errors'].append('Excel 工作表不足：%s' % wb.sheetnames)\n    ws = wb.worksheets[0]\n    vals = []\n    for i, row in enumerate(ws.iter_rows(min_row=2, max_row=200, values_only=True)):\n        if row and len(row) > 2 and isinstance(row[2], (int, float)):\n            vals.append(row[2])\n        if i > 60: break\n    if len(vals) < max(1, students * 0.6):\n        out['errors'].append('诊断总表总分列有效数据过少：%d' % len(vals))\n    wb.close()\nif pdir and os.path.isdir(pdir):\n    n = len([f for f in os.listdir(pdir) if f.endswith('.docx')])\n    if students and n < students * 0.8:\n        out['warns'].append('练习份数 %d < 学生数 %d' % (n, students))\nelse:\n    out['warns'].append('未生成每人练习')\nopen(sys.argv[3], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False))\n";
-
-const LESSON_PY = "import sys, json, re\\nfrom docx import Document\\nfrom docx.shared import Pt\\ntext, out = sys.argv[1], sys.argv[2]\\nraw = open(text, encoding=\"utf-8\").read()\\nkeys = [\"课题\",\"课型\",\"课时\",\"教学目标\",\"教学重点\",\"教学难点\",\"学情分析\",\"教学方法\",\"教具准备\",\"教学过程\",\"板书设计\",\"作业布置\",\"教学反思\"]\\nfields = {}\\nlines = [l.strip() for l in raw.splitlines() if l.strip()]\\ncur = None\\nfor l in lines:\\n    m = re.match(r\"^#*\\s*([\\u4e00-\\u9fa5]{2,6})\\s*[:：]\\s*(.*)$\", l)\\n    if m and m.group(1) in keys:\\n        cur = m.group(1)\\n        fields[cur] = m.group(2).strip()\\n    elif cur:\\n        fields[cur] = (fields.get(cur, \"\") + \"\\n\" + l).strip()\\nfor k in keys:\\n    fields.setdefault(k, \"\")\\nmissing = [k for k in keys if not fields.get(k)]\\ndoc = Document()\\ndoc.add_heading(fields.get(\"课题\") or \"教学设计\", level=1)\\nrows = [(\"课题\", fields[\"课题\"]), (\"课型\", fields[\"课型\"]), (\"课时\", fields[\"课时\"]),\\n        (\"教学目标\", fields[\"教学目标\"]), (\"教学重点\", fields[\"教学重点\"]), (\"教学难点\", fields[\"教学难点\"]),\\n        (\"学情分析\", fields[\"学情分析\"]), (\"教学方法\", fields[\"教学方法\"]), (\"教具准备\", fields[\"教具准备\"]),\\n        (\"教学过程\", fields[\"教学过程\"]), (\"板书设计\", fields[\"板书设计\"]), (\"作业布置\", fields[\"作业布置\"]),\\n        (\"教学反思\", fields[\"教学反思\"])]\\nt = doc.add_table(rows=0, cols=2)\\nt.style = \"Table Grid\"\\nfor k, v in rows:\\n    cells = t.add_row().cells\\n    cells[0].text = k\\n    cells[1].text = (v if v else \"（待补充）\")\\ndoc.save(out)\\njson.dump({\"missing\": missing, \"filled\": [k for k in keys if fields.get(k)]}, open(out + \".json\", \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(missing))";
-
-const FOURRATE_PDF_PY = "import sys, json, re\\nimport pdfplumber\\nout = []\\nseen = set()\\ncls_re = re.compile(r\"((?:[一二三四五六七八九]|\\d{1,2})年级|初[一二三]|高[一二三])(\\d+)班\")\\nname_re = re.compile(r\"^[\\u4e00-\\u9fa5]{2,4}$\")\\nwith pdfplumber.open(sys.argv[1]) as pdf:\\n    for page in pdf.pages:\\n        txt = page.extract_text() or \"\"\\n        for line in txt.split(\"\\n\"):\\n            s = line.strip()\\n            m = cls_re.search(s)\\n            if not m:\\n                continue\\n            cname = m.group(0)\\n            if cname in seen:\\n                continue\\n            tail = s[m.end():].strip()\\n            parts = re.split(r\"[\\s]+\", tail)\\n            teacher = \"\"\\n            for p in parts[:3]:\\n                if name_re.match(p):\\n                    teacher = p\\n                    break\\n            if teacher:\\n                seen.add(cname)\\n                out.append({\"className\": cname, \"teacher\": teacher})\\njson.dump(out, open(sys.argv[2], \"w\", encoding=\"utf-8\"), ensure_ascii=False)\\nprint(len(out))";
-
-const FOURRATE_PY = "import sys, json, re, os\nimport openpyxl\nSUBJECTS = ['道德与法治','语文','数学','英语','物理','化学','生物','政治','历史','地理','科学','信息技术','体育','音乐','美术']\ndef norm(s):\n    return re.sub(r'\\s+', '', str(s or ''))\ndef subject_of(*texts):\n    for t in texts:\n        tt = norm(t)\n        if not tt:\n            continue\n        if tt in ('总分','总分表','全科','总成绩'):\n            return '总分'\n        if '道法' in tt or '道德与法治' in tt:\n            return '政治'\n        for s in SUBJECTS:\n            if s in tt:\n                return s\n    return ''\nwb = openpyxl.load_workbook(sys.argv[1], data_only=True)\nout = []\nfor ws in wb.worksheets:\n    rows = [[('' if c is None else str(c).strip()) for c in row] for row in ws.iter_rows(values_only=True)]\n    sheet_subj = subject_of(ws.title)\n    block_subj = sheet_subj\n    i = 0\n    while i < len(rows):\n        vals = rows[i]\n        ne = [v for v in vals if v]\n        if len(ne) == 1 and len(ne[0]) <= 16 and not any(k in ne[0] for k in ('班级', '姓名', '教师')):\n            ss = subject_of(ne[0])\n            if ss:\n                block_subj = ss\n            i += 1\n            continue\n        ci = ti = si = -1\n        for j, v in enumerate(vals):\n            if ci < 0 and v == '班级':\n                ci = j\n            if ti < 0 and '任课教师' in v:\n                ti = j\n            if si < 0 and (v == '科目' or v == '学科'):\n                si = j\n        if ci >= 0 and ti >= 0:\n            r = i + 1\n            while r < len(rows):\n                vv = rows[r]\n                if not any(vv):\n                    break\n                if any(x == '班级' for x in vv) and any('任课教师' in x for x in vv):\n                    break\n                ne2 = [x for x in vv if x]\n                if len(ne2) == 1 and len(ne2[0]) <= 16 and subject_of(ne2[0]):\n                    break\n                cname = vv[ci] if ci < len(vv) else ''\n                teacher = vv[ti] if ti < len(vv) else ''\n                subj = subject_of(vv[si]) if si >= 0 and si < len(vv) else ''\n                if not subj:\n                    subj = block_subj\n                if cname and '全校' not in cname and '合计' not in cname and teacher not in ('', '-', '—'):\n                    out.append({'className': cname, 'teacher': teacher, 'subject': subj, 'sheet': ws.title, 'row': r + 1})\n                r += 1\n            i = r\n            continue\n        i += 1\njson.dump(out, open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False)\nprint(len(out))";
 const FOURRATE_PY_FIXED = String(FOURRATE_PY).replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
 const FOURRATE_PDF_PY_FIXED = String(FOURRATE_PDF_PY).replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
 
@@ -4257,180 +4067,9 @@ function wbPackageSubjectData(pkgDir, subject) {
   return out;
 }
 
-const EXPORT_PY = "import sys, json\\nfrom openpyxl import Workbook\\nfrom openpyxl.styles import Font, Alignment, PatternFill\\ndata = json.load(open(sys.argv[1], encoding=\"utf-8\"))\\nwb = Workbook(); ws = wb.active; ws.title = data.get(\"title\", \"scores\")[:31]\\nws.append(data[\"heads\"])\\nfor c in ws[1]:\\n    c.font = Font(bold=True); c.fill = PatternFill(\"solid\", fgColor=\"E6F4F1\"); c.alignment = Alignment(horizontal=\"center\")\\nfor r in data[\"rows\"]: ws.append(r)\\nfor i in range(1, len(data[\"heads\"]) + 1):\\n    ws.column_dimensions[chr(64 + i)].width = 14\\nwb.save(sys.argv[2])\\nprint(len(data[\"rows\"]))";
-
 /* 学生信息总览：导出列定义（顺序 = Excel 总表列顺序，页面总表的字段集合与之一一对应） */
-const STUDENT_OVERVIEW_COLUMNS = [
-  {
-    "key": "_no",
-    "label": "序号",
-    "group": "学生",
-    "width": 6
-  },
-  {
-    "key": "name",
-    "label": "姓名",
-    "group": "学生",
-    "width": 12
-  },
-  {
-    "key": "gender",
-    "label": "性别",
-    "group": "基本信息",
-    "width": 8
-  },
-  {
-    "key": "birthDate",
-    "label": "出生日期",
-    "group": "基本信息",
-    "width": 13
-  },
-  {
-    "key": "idCard",
-    "label": "身份证号",
-    "group": "基本信息",
-    "width": 23
-  },
-  {
-    "key": "leftBehind",
-    "label": "是否留守儿童",
-    "group": "基本信息",
-    "width": 15
-  },
-  {
-    "key": "rollStatus",
-    "label": "学籍",
-    "group": "学籍信息",
-    "width": 10
-  },
-  {
-    "key": "rollNo",
-    "label": "学籍号",
-    "group": "学籍信息",
-    "width": 22
-  },
-  {
-    "key": "boarding",
-    "label": "是否住宿",
-    "group": "住宿情况",
-    "width": 12
-  },
-  {
-    "key": "smallTable",
-    "label": "是否住小饭桌",
-    "group": "住宿情况",
-    "width": 15
-  },
-  {
-    "key": "smallTableName",
-    "label": "小饭桌名称",
-    "group": "住宿情况",
-    "width": 16
-  },
-  {
-    "key": "smallTableAddress",
-    "label": "小饭桌地址",
-    "group": "住宿情况",
-    "width": 26,
-    "wide": true
-  },
-  {
-    "key": "smallTableFloor",
-    "label": "住宿楼层",
-    "group": "住宿情况",
-    "width": 12
-  },
-  {
-    "key": "address",
-    "label": "家庭地址",
-    "group": "家庭与监护",
-    "width": 26,
-    "wide": true
-  },
-  {
-    "key": "familySituation",
-    "label": "家庭情况",
-    "group": "家庭与监护",
-    "width": 24,
-    "wide": true
-  },
-  {
-    "key": "father",
-    "label": "父亲",
-    "group": "家庭与监护",
-    "width": 10
-  },
-  {
-    "key": "fatherPhone",
-    "label": "父亲电话",
-    "group": "家庭与监护",
-    "width": 16
-  },
-  {
-    "key": "fatherIdCard",
-    "label": "父亲身份证号",
-    "group": "家庭与监护",
-    "width": 23
-  },
-  {
-    "key": "mother",
-    "label": "母亲",
-    "group": "家庭与监护",
-    "width": 10
-  },
-  {
-    "key": "motherPhone",
-    "label": "母亲电话",
-    "group": "家庭与监护",
-    "width": 16
-  },
-  {
-    "key": "motherIdCard",
-    "label": "母亲身份证号",
-    "group": "家庭与监护",
-    "width": 23
-  },
-  {
-    "key": "guardian",
-    "label": "监护人",
-    "group": "家庭与监护",
-    "width": 11
-  },
-  {
-    "key": "guardianPhone",
-    "label": "监护人手机号",
-    "group": "家庭与监护",
-    "width": 18
-  },
-  {
-    "key": "cardHolder",
-    "label": "持卡人",
-    "group": "银行卡",
-    "width": 11
-  },
-  {
-    "key": "bankCard",
-    "label": "银行卡账号",
-    "group": "银行卡",
-    "width": 23
-  },
-  {
-    "key": "note",
-    "label": "备注",
-    "group": "其他",
-    "width": 24,
-    "wide": true
-  },
-  {
-    "key": "_progress",
-    "label": "建档进度",
-    "group": "填写情况",
-    "width": 12
-  }
-];
 
 /* 学生信息总览 Excel 生成器：openpyxl，标题/分组表头/筛选/冻结窗格/下拉选项，输出后可用 WPS 直接编辑 */
-const STUDENT_OVERVIEW_PY = "import sys, json, math\nfrom openpyxl import Workbook\nfrom openpyxl.styles import Font, Alignment, PatternFill, Border, Side\nfrom openpyxl.utils import get_column_letter\nfrom openpyxl.worksheet.datavalidation import DataValidation\n\nspec = json.load(open(sys.argv[1], encoding='utf-8'))\nout = sys.argv[2]\ncols = spec['columns']\nrows = spec['rows']\nncol = len(cols)\nlast = 4 + len(rows)\nwb = Workbook()\nws = wb.active\nws.title = spec.get('sheet', '学生信息总览')[:31]\nFONT_CN = '微软雅黑'\nthin = Side(style='thin', color='D6E4E6')\nborder = Border(left=thin, right=thin, top=thin, bottom=thin)\n\ndef disp_len(s):\n    return sum(2 if ord(ch) > 127 else 1 for ch in str(s or ''))\n\n# 标题\nws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncol)\nc = ws.cell(row=1, column=1, value=spec['title'])\nc.font = Font(name=FONT_CN, size=18, bold=True, color='FFFFFF')\nc.fill = PatternFill('solid', fgColor='0E6E76')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[1].height = 36\nws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=ncol)\nc = ws.cell(row=2, column=1, value=spec['subtitle'])\nc.font = Font(name=FONT_CN, size=10, color='44666B')\nc.fill = PatternFill('solid', fgColor='EDF7F6')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[2].height = 22\n\n# 分组表头\ncolors = {'学生':'D8ECEA','基本信息':'D3EFE8','学籍信息':'DBE9F8','住宿情况':'FBEFD9','家庭与监护':'E0F2E8','银行卡':'EEE7FA','其他':'EEF1F4','填写情况':'FDE8E1'}\ng0 = 1\nwhile g0 <= ncol:\n    g1 = g0\n    while g1 + 1 <= ncol and cols[g1]['group'] == cols[g0 - 1]['group']:\n        g1 += 1\n    ws.merge_cells(start_row=3, start_column=g0, end_row=3, end_column=g1)\n    c = ws.cell(row=3, column=g0, value=cols[g0 - 1]['group'])\n    c.font = Font(name=FONT_CN, size=10, bold=True, color='234D53')\n    c.fill = PatternFill('solid', fgColor=colors.get(cols[g0 - 1]['group'], 'E7F4F3'))\n    c.alignment = Alignment(horizontal='center', vertical='center')\n    for cc in range(g0, g1 + 1):\n        ws.cell(row=3, column=cc).border = border\n    g0 = g1 + 1\nws.row_dimensions[3].height = 22\n\n# 列标题\nfor j, col in enumerate(cols, 1):\n    c = ws.cell(row=4, column=j, value=col['label'])\n    c.font = Font(name=FONT_CN, size=10, bold=True, color='1B4B50')\n    c.fill = PatternFill('solid', fgColor='F4FAF9')\n    c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)\n    c.border = border\n    ws.column_dimensions[get_column_letter(j)].width = col.get('width', 12)\nws.row_dimensions[4].height = 28\n\nfor i, row in enumerate(rows):\n    r = 5 + i\n    fill = PatternFill('solid', fgColor=('F8FBFB' if i % 2 == 0 else 'FFFFFF'))\n    lines_needed = 1\n    for j, val in enumerate(row, 1):\n        c = ws.cell(row=r, column=j, value=val)\n        c.font = Font(name=FONT_CN, size=10, color='22353A')\n        c.fill = fill\n        c.border = border\n        c.number_format = '@'\n        wide = bool(cols[j - 1].get('wide'))\n        c.alignment = Alignment(horizontal=('left' if wide else 'center'), vertical='center', wrap_text=wide)\n        if wide and val:\n            w = max(4, cols[j - 1].get('width', 12))\n            n = sum(max(1, math.ceil(disp_len(part) / w)) for part in str(val).splitlines() or [''])\n            lines_needed = max(lines_needed, n)\n    ws.row_dimensions[r].height = max(22, lines_needed * 14 + 8)\n    if str(row[-1]) == '资料齐全':\n        ws.cell(row=r, column=ncol).font = Font(name=FONT_CN, size=10, color='0B725D', bold=True)\n    elif str(row[-1]) == '待填写':\n        ws.cell(row=r, column=ncol).font = Font(name=FONT_CN, size=10, color='A66A2C')\n\n# 筛选 & 冻结（序号、姓名两列及前四行表头始终可见）\nws.auto_filter.ref = f'A4:{get_column_letter(ncol)}{last}'\nws.freeze_panes = 'C5'\n\n# 下拉选项（在 Excel / WPS 里可直接选择）\nkey_to_letter = {col['key']: get_column_letter(j) for j, col in enumerate(cols, 1)}\nfor key, formula in [('gender', '\"男,女\"'), ('leftBehind', '\"是,否\"'), ('boarding', '\"是,否\"'), ('smallTable', '\"是,否\"')]:\n    if key in key_to_letter and rows:\n        dv = DataValidation(type='list', formula1=formula, allow_blank=True)\n        dv.error = '请选择下拉选项'\n        dv.errorTitle = '输入有误'\n        ws.add_data_validation(dv)\n        dv.add(f'{key_to_letter[key]}5:{key_to_letter[key]}{last}')\n\n# 页脚说明\nfooter = last + 2\nws.merge_cells(start_row=footer, start_column=1, end_row=footer, end_column=ncol)\nc = ws.cell(row=footer, column=1, value='说明：本表由 HDS 教师工作台导出，可直接在 WPS 表格中编辑；修改本表只保存在此文件，不会自动回写工作台。')\nc.font = Font(name=FONT_CN, size=9, color='7A8C91')\nc.alignment = Alignment(horizontal='left', vertical='center', indent=1)\nws.row_dimensions[footer].height = 20\nws.sheet_view.showGridLines = False\nws.page_setup.orientation = 'landscape'\nws.sheet_properties.pageSetUpPr.fitToPage = True\nws.page_setup.fitToWidth = 1\nws.page_setup.fitToHeight = 0\nws.print_title_rows = '1:4'\nwb.save(out)\nprint(len(rows))\n";
 
 /** 读诊断 xlsx 的「诊断总表」前 80 行 */
 function readDiagnosisTable(xlsxPath, workDir) {
@@ -4741,6 +4380,13 @@ export function apply(ctx) {
     }
     return true;
   }
+  function wbAutoLocalRelease(version) {
+    try {
+      const dir = join(root(), 'teaching', 'my-workbench', 'updates', 'local-release');
+      const f = join(dir, 'hds-teacher-workbench-' + String(version) + '.tgz');
+      return existsSync(f) ? f : '';
+    } catch { return ''; }
+  }
   async function wbAutoUpdateRun() {
     try {
       const check = await wbCheckUpdate(true);
@@ -4752,6 +4398,18 @@ export function apply(ctx) {
       const asset = wbAutoPickAsset(check);
       if (!asset) throw new Error('发布中没有找到可下载的安装包（hds-teacher-workbench-' + pub.latestVersion + '.tgz）');
       const wantSha = String(asset.digest || '').replace(/^sha256:/i, '').toLowerCase();
+      /* 开发主机：打包时把同名 tgz 放到 updates/local-release，点击更新直接复用，不下载任何字节。 */
+      try {
+        const localFile = wbAutoLocalRelease(pub.latestVersion);
+        if (localFile) {
+          const lst = statSync(localFile); const lsha = wbAutoFileSha(localFile);
+          if (lst.size >= 50000 && (!Number(asset.size) || lst.size === Number(asset.size)) && (!wantSha || lsha === wantSha)) {
+            let lbName = ''; try { const ob = await wbAutoOwnedBundle(); lbName = ob ? String(ob.name || '') : ''; } catch { /* 忽略 */ }
+            wbAutoWrite({ state: 'downloaded', phase: 'downloaded', latestVersion: pub.latestVersion, currentVersion: pub.currentVersion, downloaded: lst.size, total: lst.size, percent: 100, filePath: localFile, fileName: basename(localFile), sha256: lsha, route: '本地发布包', bundleName: lbName, message: '下载已完成（本地发布包）', downloadedAt: nowIso(), error: '' });
+            return;
+          }
+        }
+      } catch { /* 本地包不可用就走线上 */ }
       const dir = join(root(), 'teaching', 'my-workbench', 'updates'); mkdirSync(dir, { recursive: true });
       const safeName = basename(asset.name).replace(/[^\w.\-]+/g, '_');
       const file = join(dir, safeName);
@@ -4775,7 +4433,7 @@ export function apply(ctx) {
       let chunksOut = null; let gotN = 0; let gotSha = '';
       for (let si = 0; si < sources.length; si += 1) {
         const src = sources[si];
-        const limit = si < sources.length - 1 ? 30000 : 9 * 60 * 1000;
+        const limit = si < sources.length - 1 ? 20000 : 60000;
         try {
           let sig = ac.signal;
           try { if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') sig = AbortSignal.any([ac.signal, AbortSignal.timeout(limit)]); } catch { /* 用外层信号 */ }
@@ -4954,6 +4612,7 @@ export function apply(ctx) {
         wbWriteVaultJson(CT_FILE(), d, root(), 'course');
         const back = ctRead();
         if (!back || !Array.isArray(back.periods)) { json(res, 200, { ok: false, reason: '回读校验失败' }); return; }
+        try { wbSyncCourseAlarms(root()); } catch { /* 闹钟同步失败不阻断保存 */ }
         json(res, 200, { ok: true, savedAt: nowIso() });
       } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); }
     });
@@ -7228,13 +6887,13 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         asked: true,
         memoEnabled: !!b.memoEnabled,
         memoTime,
-        lastMemoReminder: '',
+        lastMemoReminder: prevRem.lastMemoReminder || '',
+        sent: (prevRem.sent && typeof prevRem.sent === 'object') ? prevRem.sent : {},
+        alerts: Array.isArray(prevRem.alerts) ? prevRem.alerts : [],
       };
-      /* 每次保存都以最新设置为准：清掉旧的发送记录与今早报标记，之前的提醒安排作废 */
-      data.settings.lastMorningBrief = '';
+      /* 保存设置不再清空已发记录，避免同一天重复提醒；相同课程/同一备忘时间/同一早报用持久化 key 去重。 */
       data.settings.reminderPlanAt = planAt;
       save(data);
-      try { sentToday.clear(); } catch { /* 忽略 */ }
       /* 双向对接：工作台提醒设置即课程表提醒设置 */
       try {
         const ctF = join(root(), 'teaching', 'course-table', 'data.json');
@@ -7253,6 +6912,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           wbWriteVaultJson(ctF, ct, root(), 'course');
         }
       } catch { /* 忽略 */ }
+      try { wbSyncCourseAlarms(root()); } catch { /* 闹钟同步失败不阻断保存 */ }
       json(res, 200, { ok: true, reminder: redactReminderForClient(data.settings.reminder) });
     });
 
@@ -7282,7 +6942,15 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         } else {
           lines.push('这是一条提醒通道测试。当前没有开启课前提醒或教学备忘提醒。');
         }
-        const sent = await sendReminder(lines.join(String.fromCharCode(10)), '提醒测试');
+        const sayTest = (r.enabled && nextCourse) ? ('测试预览：' + wbVoiceCourse(nextCourse, lead) + (r.memoEnabled ? ' ' + wbVoiceMemo(data) : '')) : (r.memoEnabled ? ('测试预览：叮咚！' + wbVoiceMemo(data).replace(/^另外，/, '')) : '这是一条提醒测试，祝你工作顺利！');
+        const sent = await sendReminder(lines.join(String.fromCharCode(10)), '提醒测试', undefined, sayTest);
+        json(res, 200, sent);
+      } catch (e) { json(res, 200, { ok: false, err: String((e && e.message) || e).slice(0, 180) }); }
+    });
+
+    add('/my-workbench/api/reminder/alarm-test', ['POST'], async (req, res) => {
+      try {
+        const sent = await sendReminder(['【系统闹钟测试】', '这是电脑提醒测试：系统提示音 + 桌面通知。'].join(String.fromCharCode(10)), '提醒测试', true, '叮咚！这是一条系统闹钟测试。以后上课前，我会用可爱童声提醒你哦。');
         json(res, 200, sent);
       } catch (e) { json(res, 200, { ok: false, err: String((e && e.message) || e).slice(0, 180) }); }
     });
@@ -7495,31 +7163,78 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     });
 
     add('/my-workbench/api/prep/index/refresh', ['POST'], async (req, res) => { try { json(res, 200, await wbPrepRefreshBookIndex()); } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); } });
+    /* ================= 加密备份与恢复（口令派生密钥，可跨电脑） ================= */
+    const wbLegacyBackupZips = () => { try { return readdirSync(root()).filter((n) => /\.zip$/i.test(n) && /备份|backup|archive/i.test(n)).map((n) => ({ name: n, size: statSync(join(root(), n)).size })); } catch { return []; } };
+    add('/my-workbench/api/backup/export', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req); const password = String(b.password || '');
+        if (password.length < 8) { json(res, 400, { ok: false, reason: '备份口令至少 8 位' }); return; }
+        const rootDir = root(); const data0 = wbReadVaultJson(dataFile(rootDir), rootDir, 'data'); const course0 = wbReadVaultJson(join(rootDir, 'teaching', 'course-table', 'data.json'), rootDir, 'course');
+        const payload = { product: 'my-workbench', schema: 1, version: PLUGIN_VERSION, exportedAt: nowIso(), data: data0, course: course0 };
+        const text = sealBackup(payload, password, { appVersion: PLUGIN_VERSION }); const stamp = nowIso().replace(/[:.]/g, '-').slice(0, 19);
+        json(res, 200, { ok: true, filename: 'hds-workbench-backup-' + stamp + '.wbbackup', text, bytes: Buffer.byteLength(text) });
+      } catch (e) { json(res, 500, { ok: false, reason: '导出备份失败：' + String((e && e.message) || e).slice(0, 120) }); }
+    });
+    add('/my-workbench/api/backup/restore', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req); const password = String(b.password || ''); const payload = openBackup(b.text, password);
+        if (!payload || payload.product !== 'my-workbench' || payload.schema !== 1 || !payload.data || typeof payload.data !== 'object') throw new Error('备份内容不完整');
+        const rootDir = root(); const stamp = nowIso().replace(/[:.]/g, '-');
+        const bd = join(rootDir, 'teaching', 'my-workbench', 'backups', 'vault'); mkdirSync(bd, { recursive: true });
+        for (const [file, tag] of [[dataFile(rootDir), 'data'], [join(rootDir, 'teaching', 'course-table', 'data.json'), 'course']]) { try { if (existsSync(file)) copyFileSync(file, join(bd, 'pre-restore-' + tag + '-' + stamp + '.json')); } catch { /* 忽略 */ } }
+        wbWriteVaultJson(dataFile(rootDir), payload.data, rootDir, 'data');
+        if (payload.course && typeof payload.course === 'object') wbWriteVaultJson(join(rootDir, 'teaching', 'course-table', 'data.json'), payload.course, rootDir, 'course');
+        try { DATA_CACHE.clear(); } catch { /* 忽略 */ }
+        json(res, 200, { ok: true, restored: true, backupAt: String(payload.exportedAt || ''), classes: Array.isArray(payload.data.classes) ? payload.data.classes.length : 0, exams: Array.isArray(payload.data.exams) ? payload.data.exams.length : 0, message: '备份已恢复；恢复前的数据自动备份在 backups/vault/pre-restore-*' });
+      } catch (e) { json(res, 400, { ok: false, reason: String((e && e.message) || e).slice(0, 160) }); }
+    });
+    add('/my-workbench/api/backup/scan', ['GET'], (req, res) => { try { json(res, 200, { ok: true, items: wbLegacyBackupZips() }); } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 100) }); } });
+    add('/my-workbench/api/backup/legacy-seal', ['POST'], async (req, res) => {
+      try {
+        const rootDir = root(); let done = 0; const errors = [];
+        for (const it of wbLegacyBackupZips()) { try { const fp = join(rootDir, it.name); const buf = readFileSync(fp); const env = wbVaultEncrypt({ kind: 'legacy-backup-zip', name: it.name, size: buf.length, data: buf.toString('base64') }, rootDir, 'legacy-backup'); writeFileSync(fp + '.wbvault', env, { encoding: 'utf8', flag: 'wx' }); rmSync(fp, { force: true }); done += 1; } catch (e) { errors.push(it.name + '：' + String((e && e.message) || e).slice(0, 80)); } }
+        json(res, 200, { ok: true, sealed: done, errors, remaining: wbLegacyBackupZips().length });
+      } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 120) }); }
+    });
+
     /* ================= 我有话说：GitHub Issue 留言 → 开发者回复 ================= */
-    add('/my-workbench/api/feedback/last', ['GET'], async (req, res) => {
+    /* ================= 我有话说：本机主机反馈收件箱（加密存储，无 GitHub） ================= */
+    const wbFeedbackPath = () => join(root(), 'teaching', 'my-workbench', 'feedback.json');
+    const wbFeedbackRead = () => { try { const o = wbReadVaultJson(wbFeedbackPath(), root(), 'feedback'); return (o && Array.isArray(o.threads)) ? o : { version: 1, threads: [] }; } catch { return { version: 1, threads: [] }; } };
+    const wbFeedbackWrite = (o) => wbWriteVaultJson(wbFeedbackPath(), o, root(), 'feedback');
+    const wbFeedbackView = (t) => ({ id: t.id, createdAt: t.createdAt, updatedAt: t.updatedAt || t.createdAt, machineCode: t.machineCode || '', senderName: t.senderName || '', anonymous: t.anonymous !== false, grade: t.grade || '', subject: t.subject || '', textbook: t.textbook || '', pluginVersion: t.pluginVersion || '', message: t.message || '', replies: Array.isArray(t.replies) ? t.replies : [] });
+    add('/my-workbench/api/feedback/send', ['POST'], async (req, res) => {
+      try {
+        const b = await readJson(req); const message = String(b.message || '').trim().slice(0, 2000);
+        if (!message) { json(res, 400, { ok: false, reason: '请先写点想说的话' }); return; }
+        const lic = getLicenseStatus(); const prof = (readData(root()).data.settings.profile || {});
+        const now = nowIso(); const thread = { id: 'fb-' + Date.now().toString(36) + '-' + randomBytes(3).toString('hex'), createdAt: now, updatedAt: now, machineCode: String(lic.machineCode || ''), senderName: b.signed ? String(prof.name || '').slice(0, 40) : '', anonymous: b.anonymous !== false, grade: b.anonymous === false ? String(prof.grade || '') : '', subject: b.anonymous === false ? String(prof.subject || '') : '', textbook: b.anonymous === false ? String(prof.textbook || '') : '', pluginVersion: PLUGIN_VERSION, message, replies: [] };
+        const db = wbFeedbackRead(); db.threads.push(thread); if (db.threads.length > 500) db.threads = db.threads.slice(-500); wbFeedbackWrite(db);
+        json(res, 200, { ok: true, thread: wbFeedbackView(thread) });
+      } catch (e) { json(res, 500, { ok: false, reason: '发送失败：' + String((e && e.message) || e).slice(0, 120) }); }
+    });
+    add('/my-workbench/api/feedback/last', ['GET'], (req, res) => {
       try {
         const u = new URL(String(req.url || '/'), 'http://local'); const mc = String(u.searchParams.get('machine') || '').trim().slice(0, 100);
         if (!mc) { json(res, 200, { ok: true, found: false, reason: '还没读取到机器码' }); return; }
-        const hdr = { 'User-Agent': 'hds-teacher-workbench-feedback', Accept: 'application/vnd.github+json' };
-        let issue = null;
-        try {
-          const sr = await fetch('https://api.github.com/search/issues?q=' + encodeURIComponent('repo:Ch88A/hds-teacher-workbench "' + mc + '"') + '&sort=created&order=desc&per_page=5', { headers: hdr, signal: AbortSignal.timeout(15000) });
-          if (sr.ok) { const sj = await sr.json(); const arr = Array.isArray(sj.items) ? sj.items : []; issue = arr.find((x) => !x.pull_request && /\[我有话说\]/.test(String(x.title || ''))) || arr.find((x) => !x.pull_request) || null; }
-        } catch { /* 搜索失败再走列表 */ }
-        if (!issue) {
-          try {
-            const lr = await fetch('https://api.github.com/repos/Ch88A/hds-teacher-workbench/issues?state=all&sort=created&direction=desc&per_page=100', { headers: hdr, signal: AbortSignal.timeout(15000) });
-            if (lr.ok) { const arr = await lr.json(); issue = (Array.isArray(arr) ? arr : []).find((x) => !x.pull_request && (String(x.title || '').includes(mc) || String(x.body || '').includes(mc))) || null; }
-          } catch { /* 忽略 */ }
-        }
-        if (!issue) { json(res, 200, { ok: true, found: false }); return; }
-        let comments = [];
-        try {
-          const cr = await fetch('https://api.github.com/repos/Ch88A/hds-teacher-workbench/issues/' + issue.number + '/comments?per_page=50', { headers: hdr, signal: AbortSignal.timeout(15000) });
-          if (cr.ok) { const arr = await cr.json(); comments = (Array.isArray(arr) ? arr : []).slice(-12).map((c) => ({ author: String((c.user && c.user.login) || ''), body: String(c.body || '').slice(0, 2000), createdAt: String(c.created_at || ''), isDeveloper: String((c.user && c.user.login) || '').toLowerCase() === 'ch88a' })); }
-        } catch { /* 忽略 */ }
-        json(res, 200, { ok: true, found: true, issue: { number: issue.number, title: String(issue.title || ''), url: String(issue.html_url || ''), state: String(issue.state || ''), createdAt: String(issue.created_at || '') }, comments });
-      } catch (e) { json(res, 200, { ok: false, reason: '读取开发者回复失败：' + String((e && e.message) || e).slice(0, 80) }); }
+        const db = wbFeedbackRead(); const mine = db.threads.filter((t) => String(t.machineCode || '') === mc).sort((x, y) => String(y.createdAt || '').localeCompare(String(x.createdAt || '')));
+        if (!mine.length) { json(res, 200, { ok: true, found: false }); return; }
+        json(res, 200, { ok: true, found: true, thread: wbFeedbackView(mine[0]) });
+      } catch (e) { json(res, 200, { ok: false, reason: '读取主机回复失败：' + String((e && e.message) || e).slice(0, 80) }); }
+    });
+    add('/my-workbench/api/feedback/inbox', ['GET'], (req, res) => {
+      try { if (!wbIsOwner()) { json(res, 403, { ok: false, reason: '仅管理员可查看反馈' }); return; } const db = wbFeedbackRead(); const items = db.threads.slice().sort((x, y) => String(y.createdAt || '').localeCompare(String(x.createdAt || ''))).map(wbFeedbackView); json(res, 200, { ok: true, items }); }
+      catch (e) { json(res, 500, { ok: false, reason: String((e && e.message) || e).slice(0, 120) }); }
+    });
+    add('/my-workbench/api/feedback/reply', ['POST'], async (req, res) => {
+      try {
+        if (!wbIsOwner()) { json(res, 403, { ok: false, reason: '仅管理员可回复反馈' }); return; }
+        const b = await readJson(req); const id = String(b.id || ''); const text = String(b.text || '').trim().slice(0, 2000);
+        if (!id || !text) { json(res, 400, { ok: false, reason: '缺少反馈编号或回复内容' }); return; }
+        const db = wbFeedbackRead(); const th = db.threads.find((t) => String(t.id || '') === id); if (!th) { json(res, 404, { ok: false, reason: '找不到这条反馈' }); return; }
+        th.replies = Array.isArray(th.replies) ? th.replies : []; th.replies.push({ at: nowIso(), by: 'host', text }); th.updatedAt = nowIso(); wbFeedbackWrite(db);
+        json(res, 200, { ok: true, thread: wbFeedbackView(th) });
+      } catch (e) { json(res, 500, { ok: false, reason: String((e && e.message) || e).slice(0, 120) }); }
     });
 
     /* ================= 一键备课（电子教材目录 + 教研卡 + 视频搜索） ================= */
@@ -7595,7 +7310,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         } finally { clearTimeout(tm); }
         if (!j || j.code !== 0) { json(res, 200, { ok: false, reason: '视频搜索暂不可用（' + String((j && j.message) || '网络无响应') + '），可用上面的全网搜索按钮', items: [] }); return; }
         const strip = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').slice(0, 120);
-        const items = (j.data && Array.isArray(j.data.result) ? j.data.result : []).filter((x) => x && x.bvid).slice(0, 8).map((x) => ({ bvid: String(x.bvid), title: strip(x.title), author: strip(x.author), duration: String(x.duration || ''), play: Number(x.play || 0), pic: String(x.pic || ''), url: 'https://www.bilibili.com/video/' + x.bvid, embed: 'https://player.bilibili.com/player.html?bvid=' + encodeURIComponent(x.bvid) + '&page=1&high_quality=1&danmaku=0' }));
+        const items = (j.data && Array.isArray(j.data.result) ? j.data.result : []).filter((x) => x && x.bvid).slice(0, 8).map((x) => ({ bvid: String(x.bvid), title: strip(x.title), author: strip(x.author), duration: String(x.duration || ''), play: Number(x.play || 0), pic: String(x.pic || ''), url: 'https://www.bilibili.com/video/' + x.bvid, embed: 'https://player.bilibili.com/player.html?bvid=' + encodeURIComponent(x.bvid) + '&page=1&isOutside=true&autoplay=1&high_quality=1&qn=80&as_wide=1&danmaku=0' }));
         wbPrepVideoCache.set(q, { at: Date.now(), items }); if (wbPrepVideoCache.size > 40) wbPrepVideoCache.delete(wbPrepVideoCache.keys().next().value);
         json(res, 200, { ok: true, items });
       } catch (e) { json(res, 200, { ok: false, reason: '视频搜索失败：' + String((e && e.message) || e).slice(0, 100), items: [] }); }
@@ -8986,7 +8701,6 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         try { sheetCount = existsSync(sheetsDir) ? readdirSync(sheetsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).length : 0; } catch { sheetCount = 0; }
         const hasAnswerDir = sheetCount > 0;
 
-
         const rArgs = [join(sk, 'build_report.py'), '--diag', join(dir, 'diagnosis.json'), '--out-docx', docx, '--out-xlsx', xlsx];
         for (const n of (existsSync(join(dir, 'raw')) ? readdirSync(join(dir, 'raw')) : [])) {
           if (/综合成绩表.*\.xlsx$/i.test(n)) { rArgs.push('--school-rank', join(dir, 'raw', n)); break; }
@@ -9831,11 +9545,138 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   /* ---------- 课前提醒 ---------- */
   const sentToday = new Map();   /* key: date|courseId */
   
-  async function sendReminder(text, title0) {
+  function wbAlarmWavBuffer() {
+    const sr = 44100; const secs = 1.8; const n = Math.round(sr * secs);
+    const buf = Buffer.alloc(44 + n * 2);
+    buf.write('RIFF', 0, 'ascii'); buf.writeUInt32LE(36 + n * 2, 4); buf.write('WAVE', 8, 'ascii'); buf.write('fmt ', 12, 'ascii');
+    buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22); buf.writeUInt32LE(sr, 24); buf.writeUInt32LE(sr * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34);
+    buf.write('data', 36, 'ascii'); buf.writeUInt32LE(n * 2, 40);
+    for (let i = 0; i < n; i += 1) {
+      const t = i / sr; let v = 0;
+      for (let c = 0; c < 3; c += 1) {
+        const t0 = c * 0.6;
+        for (const [off, dur, fr] of [[0, 0.22, 880], [0.3, 0.22, 1175]]) {
+          const a = t0 + off; if (t >= a && t < a + dur) { const env = Math.min(1, (t - a) / 0.006, (a + dur - t) / 0.006); v += Math.sin(2 * Math.PI * fr * t) * 0.58 * Math.max(0, env); }
+        }
+      }
+      buf.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(v * 32767))), 44 + i * 2);
+    }
+    return buf;
+  }
+  function wbVoiceSayScriptText() {
+    return [
+      'param([Parameter(Mandatory=$true)][string]$VoiceFile)',
+      "$ErrorActionPreference='SilentlyContinue'",
+      '$v = Get-Content -Raw -Encoding UTF8 -LiteralPath $VoiceFile | ConvertFrom-Json',
+      '$text = [string]$v.voiceText; if (-not $text) { $text = [string]$v.text }',
+      'if (-not $text) { exit 0 }',
+      "$mp3 = Join-Path $env:TEMP ('hds-voice-' + [guid]::NewGuid().ToString('N') + '.mp3')",
+      '$ok = $false',
+      'try {',
+      '  $psi = New-Object System.Diagnostics.ProcessStartInfo',
+      '  $psi.FileName = [string]$v.python',
+      "  $psi.Arguments = '\"{0}\" \"{1}\" \"{2}\"' -f (Join-Path $PSScriptRoot 'voice-tts.py'), $VoiceFile, $mp3",
+      '  $psi.UseShellExecute = $false',
+      '  $psi.CreateNoWindow = $true',
+      '  $psi.EnvironmentVariables["PYTHONPATH"] = [string]$v.pythonPath',
+      '  $p = [System.Diagnostics.Process]::Start($psi)',
+      '  $p.WaitForExit(35000) | Out-Null',
+      '  if ((Test-Path $mp3) -and ((Get-Item $mp3).Length -gt 2000)) { $ok = $true }',
+      '} catch {}',
+      'if ($ok) {',
+      '  try {',
+      '    Add-Type -AssemblyName PresentationCore',
+      '    $mp = New-Object System.Windows.Media.MediaPlayer',
+      '    $mp.Open([Uri]$mp3)',
+      '    $mp.Play()',
+      '    $secs = [Math]::Max(4, [Math]::Min(28, [int]($text.Length * 0.23 + 2)))',
+      '    Start-Sleep -Seconds $secs',
+      '    $mp.Stop(); $mp.Close()',
+      '  } catch {}',
+      '}',
+      'if (-not $ok) {',
+      '  try {',
+      '    Add-Type -AssemblyName System.Speech',
+      '    $s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+      '    $zh = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like "zh-CN*" } | Select-Object -First 1',
+      '    if ($zh) { $s.SelectVoice($zh.VoiceInfo.Name) }',
+      '    $s.Rate = 2; $s.Speak($text)',
+      '  } catch {}',
+      '}',
+      'try { Remove-Item -LiteralPath $mp3 -Force } catch {}',
+    ].join('\r\n');
+  }
+  function wbVoiceTtsPy() {
+    return [
+      'import sys, json, asyncio',
+      'from pathlib import Path',
+      'import edge_tts',
+      'async def main():',
+      '    v = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))',
+      '    text = v.get("voiceText") or v.get("text") or ""',
+      '    if not text: return',
+      '    out = sys.argv[2]',
+      '    for attempt in range(2):',
+      '        try:',
+      '            c = edge_tts.Communicate(text, "zh-CN-XiaoyiNeural", rate="+8%", pitch="+50Hz")',
+      '            await c.save(out)',
+      '            return',
+      '        except Exception:',
+      '            if attempt == 1: raise',
+      '            await asyncio.sleep(0.8)',
+      'asyncio.run(main())',
+    ].join('\n');
+  }
+  function wbWriteVoiceSayScript(dir) {
+    try {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'voice-say.ps1'), '\uFEFF' + wbVoiceSayScriptText(), 'utf8');
+      writeFileSync(join(dir, 'voice-tts.py'), wbVoiceTtsPy(), 'utf8');
+      return join(dir, 'voice-say.ps1');
+    } catch { return ''; }
+  }
+  function wbVoicePayload(voiceText) {
+    let py = 'python';
+    try { py = pythonCandidates().find((b) => existsSync(b)) || 'python'; } catch { /* 默认 python */ }
+    const pys = [join(root(), 'pylibs'), process.env.PYTHONPATH].filter(Boolean).join(';');
+    return { voiceText: String(voiceText || '').slice(0, 600), python: py, pythonPath: pys };
+  }
+  function wbVoiceClock(hh, mm) {
+    const H = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
+    const num = Number(hh); const m = Number(mm); if (!Number.isFinite(num) || !Number.isFinite(m)) return String(hh) + '点' + String(mm) + '分';
+    const period = num < 6 ? '凌晨' : num < 8 ? '早上' : num < 12 ? '上午' : num === 12 ? '中午' : num < 18 ? '下午' : '晚上';
+    const h12 = num % 12 === 0 ? 12 : num % 12;
+    let minute = '';
+    if (m === 0) minute = '整';
+    else if (m < 10) minute = '零' + H[m] + '分';
+    else if (m < 20) minute = '十' + (m > 10 ? H[m - 10] : '') + '分';
+    else minute = H[Math.floor(m / 10)] + '十' + (m % 10 ? H[m % 10] : '') + '分';
+    return period + H[h12] + '点' + minute;
+  }
+  function wbVoiceCount(n) { const a = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十']; return n >= 0 && n <= 10 ? a[n] : String(n); }
+  function wbVoiceCourse(t, lead) {
+    try {
+      const m = /^(\d{1,2}):(\d{2})/.exec(String(t.start || '')); const startCn = m ? wbVoiceClock(m[1], m[2]) : String(t.start || '');
+      const cls = String(t.className || '').replace(/（/g, '').replace(/）/g, '') || '你们班';
+      const subj = String(t.subject || '').trim();
+      const what = startCn + '，你有' + cls + (subj ? '的' + subj + '课' : '的课');
+      if (Number(lead) === 0) return '叮咚！' + what + '，现在就要开始啦，快去上课吧！';
+      return '叮咚！' + what + '，还有' + wbVoiceCount(Number(lead)) + '分钟，记得准备哦！';
+    } catch { return ''; }
+  }
+  function wbVoiceMemo(data) {
+    try {
+      const items = pendingMemoTexts(data); if (!items.length) return '';
+      const list = items.slice(0, 3).join('；') + (items.length > 3 ? '等' : '');
+      return '另外，你今天还有' + wbVoiceCount(items.length) + '件待办事情没有做：' + list + '，记得完成哦！';
+    } catch { return ''; }
+  }
+  async function sendReminder(text, title0, forceSystem, voiceText) {
     const title = String(title0 || '上课提醒');
     const { data } = readData(workspaceRoot(ctx));
     const r = (data.settings && data.settings.reminder) || {};
-    if (r.channel === 'serverchan' && r.token) {
+    const channel = forceSystem ? 'system' : r.channel;
+    if (channel === 'serverchan' && r.token) {
       try {
         const res = await fetch('https://sctapi.ftqq.com/' + encodeURIComponent(r.token) + '.send', {
           method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -9848,7 +9689,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         return { ok: false, via: 'serverchan', err: '连不上 Server酱：' + String((e && e.message) || e) };
       }
     }
-    if (r.channel === 'pushplus' && r.token) {
+    if (channel === 'pushplus' && r.token) {
       try {
         const res = await fetch('https://www.pushplus.plus/send', {
           method: 'POST', headers: { 'content-type': 'application/json' },
@@ -9861,7 +9702,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         return { ok: false, via: 'pushplus', err: '连不上 PushPlus：' + String((e && e.message) || e) };
       }
     }
-    if (r.channel === 'email' && r.email && r.email.user && r.email.pass && r.email.to) {
+    if (channel === 'email' && r.email && r.email.user && r.email.pass && r.email.to) {
       try {
         const py = [
           'import smtplib, ssl, sys',
@@ -9888,7 +9729,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         return { ok: false, via: 'email', err: String((e && e.message) || e) };
       }
     }
-    if (r.channel === 'webhook' && r.webhook) {
+    if (channel === 'webhook' && r.webhook) {
       const url = String(r.webhook);
       try {
         const body = /qyapi\.weixin\.qq\.com/.test(url)
@@ -9909,14 +9750,17 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     try {
       const safe = String(text).replace(/[<>&]/g, ' ');
       const safeTitle = String(title).replace(/[<>&'\r\n]/g, ' ').slice(0, 40);
+        const sayText = String(voiceText || '').trim();
       const ps1 = [
         "$ErrorActionPreference='Stop'",
         'try {',
         '  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null',
         '  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument',
-        "  $xml.LoadXml('<toast><visual><generic binding=\"template\" template=\"ToastGeneric\"><text>" + safeTitle + "</text><text>" + safe + "</text></generic></visual></toast>')",
+        "  $xml.LoadXml('<toast duration=\"long\"><visual><generic binding=\"template\" template=\"ToastGeneric\"><text>" + safeTitle + "</text><text>" + safe + "</text></generic></visual><audio src=\"ms-winsoundevent:Notification.Looping.Alarm\" loop=\"true\"/></toast>')",
         '  $t = [Windows.UI.Notifications.ToastNotification]::new($xml)',
         "  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('HDS教师工作台').Show($t)",
+        "  try { (New-Object System.Media.SoundPlayer (Join-Path $PSScriptRoot 'alarm.wav')).PlaySync() } catch { try { [System.Media.SystemSounds]::Exclamation.Play(); [console]::Beep(880, 250) } catch {} }",
+        "  if (Test-Path (Join-Path $PSScriptRoot 'voice-say.ps1')) { & (Join-Path $PSScriptRoot 'voice-say.ps1') (Join-Path $PSScriptRoot 'voice.json') }",
         '  exit 0',
         '} catch {',
         '  Add-Type -AssemblyName System.Windows.Forms',
@@ -9925,6 +9769,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         '  $n.Icon = [System.Drawing.SystemIcons]::Information',
         '  $n.Visible = $true',
         "  $n.ShowBalloonTip(8000, '" + safeTitle + "', '" + safe.replace(/'/g, "''") + "', [System.Windows.Forms.ToolTipIcon]::Info)",
+        "  try { (New-Object System.Media.SoundPlayer (Join-Path $PSScriptRoot 'alarm.wav')).PlaySync() } catch { try { [System.Media.SystemSounds]::Exclamation.Play(); [console]::Beep(880, 250) } catch {} }",
+        "  if (Test-Path (Join-Path $PSScriptRoot 'voice-say.ps1')) { & (Join-Path $PSScriptRoot 'voice-say.ps1') (Join-Path $PSScriptRoot 'voice.json') }",
         '  Start-Sleep -Seconds 8',
         '  $n.Visible = $false',
         '  exit 0',
@@ -9932,9 +9778,11 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       ].join(String.fromCharCode(13, 10));
       const dir0 = join(workspaceRoot(ctx), 'teaching', 'my-workbench', 'tmp');
       mkdirSync(dir0, { recursive: true });
+      try { writeFileSync(join(dir0, 'alarm.wav'), wbAlarmWavBuffer()); } catch { /* 声音失败仍发通知 */ }
+      try { writeFileSync(join(dir0, 'voice.json'), JSON.stringify(wbVoicePayload(sayText)), 'utf8'); wbWriteVoiceSayScript(dir0); } catch { /* 语音失败仍发通知 */ }
       const f = join(dir0, 'toast.ps1');
       writeFileSync(f, String.fromCharCode(0xFEFF) + ps1, 'utf8');
-      execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', f], { stdio: 'ignore', timeout: 30000 });
+      execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', f], { stdio: 'ignore', timeout: 60000 });
       return { ok: true, via: 'system' };
     } catch (e) {
       return { ok: false, via: 'system', err: '系统通知被拦截（可改用邮件或 Server酱）' };
@@ -9943,7 +9791,105 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
 
   const mins0 = (d) => d.getHours() * 60 + d.getMinutes();
 
+  /* ---------- Windows 任务计划「电脑闹钟」：DSH 全关也能在课程提醒点弹系统通知/响铃 ---------- */
+  function wbSyncCourseAlarms(root0) {
+    if (/[\\/]test[\\/]_ws/i.test(String(root0)) && process.env.HDS_TEST_ALARMS !== '1') return { skipped: 'test', count: 0, tasks: [] };
+    const dir = join(root0, 'teaching', 'my-workbench', 'updates', 'alarms');
+    const stateFile = join(dir, 'tasks.json'); mkdirSync(dir, { recursive: true });
+    let prev = [];
+    try { prev = JSON.parse(readFileSync(stateFile, 'utf8')).tasks || []; } catch { /* none */ }
+    for (const name of prev) { try { execFileSync('schtasks.exe', ['/Delete', '/TN', String(name), '/F'], { stdio: 'ignore', timeout: 8000 }); } catch { /* already gone */ } }
+    let out = { at: nowIso(), tasks: [], errors: [], count: 0 };
+    try {
+      const data = readData(root0).data || {}; const r = (data.settings && data.settings.reminder) || {};
+      let ct = null; try { ct = wbReadVaultJson(join(root0, 'teaching', 'course-table', 'data.json'), root0, 'course'); } catch { ct = null; }
+      const cr = (ct && ct.reminder) || {};
+      const enabled = ct && Array.isArray(ct.courses) && ct.courses.length ? !!(cr.desktop || cr.wechat) : !!r.enabled;
+      if (!enabled || !ct) { writeFileSync(stateFile, JSON.stringify(out), 'utf8'); return out; }
+      const ps = Array.isArray(ct.periods) ? ct.periods : []; const ccAll = actualClassCourses(ct, data);
+      const groups = new Map();
+      const memoVoice = r.memoEnabled ? wbVoiceMemo(data) : '';
+      const memoLine = r.memoEnabled ? memoReminderLine(data) : '';
+      for (const cc of ccAll) {
+        if (cc.remind === false) continue;
+        const p0 = ps.find((q) => q.id === cc.periodStartId) || {}; const p1 = ps.find((q) => q.id === cc.periodEndId) || p0;
+        const sm = /^(\d{1,2}):(\d{2})$/.exec(String(p0.start || '')); if (!sm) continue;
+        const startMin = Number(sm[1]) * 60 + Number(sm[2]);
+        let lead = cc.remindMinutes != null ? Number(cc.remindMinutes) : Number(cr.defaultMinutes || r.advance || 10); if (!Number.isFinite(lead)) lead = 10;
+        const am = startMin - Math.max(0, lead); if (am < 0 || am >= 1440) continue;
+        const wd = Number(cc.weekday); if (!(wd >= 1 && wd <= 7)) continue;
+        const hhmm = String(Math.floor(am / 60)).padStart(2, '0') + ':' + String(am % 60).padStart(2, '0');
+        const key = wd + '|' + hhmm; if (!groups.has(key)) groups.set(key, { wd, hhmm, lines: [], voices: [] });
+        groups.get(key).lines.push(String(p0.start || '') + (p1.end ? '–' + String(p1.end) : '') + ' ' + String(cc.className || '') + ' ' + String(cc.subject || '') + '，' + (lead === 0 ? '现在上课' : ('还有 ' + lead + ' 分钟')));
+        const vline = wbVoiceCourse({ start: String(p0.start || ''), className: cc.className, subject: cc.subject }, lead); if (vline) groups.get(key).voices.push(vline);
+      }
+      if (!groups.size) { writeFileSync(stateFile, JSON.stringify(out), 'utf8'); return out; }
+      const scriptPath = join(dir, 'alarm-toast.ps1');
+      const psScript = [
+        'param([Parameter(Mandatory=$true)][string]$PayloadFile)',
+        "$ErrorActionPreference='SilentlyContinue'",
+        "$p = Get-Content -Raw -Encoding UTF8 -LiteralPath $PayloadFile | ConvertFrom-Json",
+        '$title = [string]$p.title; $text = [string]$p.text',
+        'try { [System.Media.SystemSounds]::Exclamation.Play() } catch {}',
+        'try {',
+        '  Add-Type -AssemblyName System.Windows.Forms',
+        '  Add-Type -AssemblyName System.Drawing',
+        "  try { (New-Object System.Media.SoundPlayer (Join-Path $PSScriptRoot 'alarm.wav')).PlaySync() } catch {}",
+'  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null',
+        '  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument',
+        '  $safe = [System.Security.SecurityElement]::Escape($text); $st = [System.Security.SecurityElement]::Escape($title)',
+        "  $xml.LoadXml('<toast duration=\"long\"><visual><generic binding=\"template\" template=\"ToastGeneric\"><text>' + $st + '</text><text>' + $safe + '</text></generic></visual><audio src=\"ms-winsoundevent:Notification.Looping.Alarm\" loop=\"true\"/></toast>')",
+        '  $t = [Windows.UI.Notifications.ToastNotification]::new($xml)',
+        "  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('HDS教师工作台').Show($t)",
+        "  try { (New-Object System.Media.SoundPlayer (Join-Path $PSScriptRoot 'alarm.wav')).PlaySync() } catch { try { [System.Media.SystemSounds]::Exclamation.Play(); [console]::Beep(880, 250) } catch {} }",
+        "  try { & (Join-Path $PSScriptRoot 'voice-say.ps1') $PayloadFile } catch {}",
+        '  exit 0',
+        '} catch {',
+        '  try {',
+        '    Add-Type -AssemblyName System.Windows.Forms',
+        '    [System.Windows.Forms.MessageBox]::Show($text, $title, [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information, [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly) | Out-Null',
+        '  } catch {}',
+        '}',
+      ].join('\r\n');
+      try { writeFileSync(join(dir, 'alarm.wav'), wbAlarmWavBuffer()); } catch { /* 声音失败不阻断 */ }
+      writeFileSync(scriptPath, '\uFEFF' + psScript, 'utf8');
+      try { wbWriteVoiceSayScript(dir); } catch { /* 语音脚本失败不阻断 */ }
+      let i = 0;
+      const DAY = ['', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+      for (const g of groups.values()) {
+        i += 1; const name = 'HDSWorkbench-CourseAlarm-' + i;
+        const payloadFile = join(dir, 'alarm-' + i + '.json');
+        const msgText = g.lines.concat(memoLine ? [memoLine] : []).join('\n');
+        const sayText = g.voices.concat(memoVoice ? [memoVoice] : []).join(' ');
+        writeFileSync(payloadFile, JSON.stringify(Object.assign({ title: '课程提醒', text: msgText }, wbVoicePayload(sayText))), 'utf8');
+        const tr = 'powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + scriptPath + '" "' + payloadFile + '"';
+        try { execFileSync('schtasks.exe', ['/Create', '/TN', name, '/TR', tr, '/SC', 'WEEKLY', '/D', DAY[g.wd], '/ST', g.hhmm, '/F'], { stdio: 'ignore', timeout: 15000 }); out.tasks.push(name); out.count += 1; }
+        catch (e) { out.errors.push(g.hhmm + ' ' + String((e && e.message) || e).slice(0, 100)); }
+      }
+    } catch (e) { out.errors.push(String((e && e.message) || e).slice(0, 120)); }
+    try { writeFileSync(stateFile, JSON.stringify(out), 'utf8'); } catch { /* ignore */ }
+    return out;
+  }
+
   function startReminderLoop() {
+    const reminderMarkSent = (root0, key) => {
+      sentToday.set(key, true);
+      try {
+        const d1 = readData(root0); d1.data.settings.reminder = d1.data.settings.reminder || {};
+        const sm = Object.assign({}, d1.data.settings.reminder.sent || {}); sm[key] = nowIso();
+        const ks = Object.keys(sm).sort((a, b) => String(sm[a]).localeCompare(String(sm[b])));
+        for (let i = 0; i < Math.max(0, ks.length - 300); i += 1) delete sm[ks[i]];
+        d1.data.settings.reminder.sent = sm; writeData(root0, d1.data);
+      } catch { /* 下一次 tick 仍用内存 sentToday 去重 */ }
+    };
+    const reminderPushAlert = (root0, title, text) => {
+      try {
+        const d1 = readData(root0); d1.data.settings.reminder = d1.data.settings.reminder || {};
+        const arr = Array.isArray(d1.data.settings.reminder.alerts) ? d1.data.settings.reminder.alerts.slice(-19) : [];
+        arr.push({ id: 'al-' + Date.now().toString(36) + '-' + randomBytes(2).toString('hex'), at: nowIso(), title: String(title || '提醒'), text: String(text || '').slice(0, 1200) });
+        d1.data.settings.reminder.alerts = arr; writeData(root0, d1.data);
+      } catch { /* 忽略 */ }
+    };
     const tick = async () => {
       try {
         const root0 = workspaceRoot(ctx);
@@ -9986,10 +9932,12 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         if (today > untilStr) return;
 
         /* 每天 07:00 一条早报：天气 + 上午第一节课（顺带列今天全部课） */
+        const sentStore = (r.sent && typeof r.sent === 'object') ? r.sent : {};
         if (courseEnabled && r.morningBrief !== false) {
           const lastBrief = (data.settings.lastMorningBrief || '');
           const nowMin = mins0(now);
-          if (lastBrief !== today && nowMin >= 7 * 60 && nowMin < 9 * 60) {
+          const briefKey = today + '|brief';
+          if (lastBrief !== today && !sentToday.has(briefKey) && !sentStore[briefKey] && nowMin >= 7 * 60 && nowMin < 9 * 60) {
             const todays = timetable.filter((t) => Number(t.weekday) === wd)
               .slice().sort((a, b) => String(a.start).localeCompare(String(b.start)));
             if (todays.length) {
@@ -10006,11 +9954,12 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
               }
               lines.push('上午第一节：' + todays[0].start + ' ' + (todays[0].className || '') + ' ' + (todays[0].subject || ''));
               lines.push('今天共 ' + todays.length + ' 节：' + todays.map((t) => t.start + ' ' + (t.className || '')).join('；'));
-              const sent = await sendReminder(lines.join(String.fromCharCode(10)));
+              const briefText = lines.join(String.fromCharCode(10));
+              const sent = await sendReminder(briefText);
               if (sent && sent.ok) {
-                const d1 = readData(root0);
-                d1.data.settings.lastMorningBrief = today;
-                writeData(root0, d1.data);
+                reminderMarkSent(root0, briefKey);
+                const d1 = readData(root0); d1.data.settings.lastMorningBrief = today; writeData(root0, d1.data);
+                reminderPushAlert(root0, '今日早报', briefText);
               }
             }
           }
@@ -10024,41 +9973,44 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           const startMin = Number(m[1]) * 60 + Number(m[2]);
           const lead = startMin - mins;
           if (t.remind === false) continue;
-          /* 只在用户设置的“上课前 advance 分钟”那一分钟提醒：不到点不发，过时不补（不再在整个提前窗口内补发） */
-          if (lead !== Number(advance ?? 10)) continue;
-          const key = today + '|' + String(r.planAt || '') + '|' + (t.id || (t.className + t.start));
-          if (sentToday.has(key)) continue;
-          sentToday.set(key, true);
+          /* 在“上课前 0..advance 分钟”窗口内只发一次：即使 tick 延迟或错过整分钟也会补到；过点上课后不补。 */
+          if (lead < 0 || lead > Number(advance ?? 10)) continue;
+          const key = today + '|' + (t.id || (t.className + t.start)) + '|' + String(t.start || '');
+          if (sentToday.has(key) || sentStore[key]) continue;
           /* 与“今日课程”“教学备忘”两张卡片同源：第1行是即将开始的课程，第2行（若开启备忘提醒且有未完成项）是实际备忘内容 */
           const msg = courseReminderText(t, lead, memoEnabled, data);
-          if (memoEnabled && memoReminderLine(data)) memoIncludedNow = true;
-          await sendReminder(msg);
+          const sayCourse = wbVoiceCourse(t, lead) + (memoEnabled ? (' ' + wbVoiceMemo(data)) : '');
+          const sentCourse = await sendReminder(msg, undefined, undefined, sayCourse);
+          if (sentCourse && sentCourse.ok) {
+            reminderMarkSent(root0, key);
+            if (memoEnabled && memoReminderLine(data)) memoIncludedNow = true;
+            reminderPushAlert(root0, '上课提醒', msg);
+          } else { try { log('课程提醒发送失败：' + String((sentCourse && sentCourse.err) || '').slice(0, 120)); } catch { /* 忽略 */ } }
         }
 
         /* 教学备忘提醒：只在每天设定时间的那一分钟触发，过时不补；把未完成备忘的真实内容拿出来 */
         if (memoEnabled) {
           const mt = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(r.memoTime || '20:00'));
           const memoMin = mt ? Number(mt[1]) * 60 + Number(mt[2]) : 20 * 60;
-          if (mins === memoMin && String(r.lastMemoReminder || '') !== today) {
+          const memoKey = today + '|memo|' + String(r.memoTime || '20:00');
+          /* 到点后（同日）仍未发过就补发；到点前不发。用持久化 key 防重启/重复轮询/重保存造成重复。 */
+          if (mins >= memoMin && !sentToday.has(memoKey) && !sentStore[memoKey]) {
             const memoLine = memoReminderLine(data);
             if (!memoLine) {
-              /* 到点时没有未完成项：今天不打扰，只记下今天已检查过 */
-              const dNil = readData(root0);
-              dNil.data.settings.reminder.lastMemoReminder = today;
-              writeData(root0, dNil.data);
+              reminderMarkSent(root0, memoKey);
+              const dNil = readData(root0); dNil.data.settings.reminder.lastMemoReminder = today; writeData(root0, dNil.data);
             } else if (memoIncludedNow) {
-              /* 这分钟恰好也在提醒上课，备忘已作为课程提醒的第2行发出，不再重复单发 */
-              const dDup = readData(root0);
-              dDup.data.settings.reminder.lastMemoReminder = today;
-              writeData(root0, dDup.data);
+              reminderMarkSent(root0, memoKey);
+              const dDup = readData(root0); dDup.data.settings.reminder.lastMemoReminder = today; writeData(root0, dDup.data);
             } else {
-              const nl = String.fromCharCode(10);
-              const sentMemo = await sendReminder(['【教学备忘提醒】', memoLine].join(nl), '教学备忘提醒');
+              const nl = String.fromCharCode(10); const memoText = ['【教学备忘提醒】', memoLine].join(nl);
+              const sayMemo = '叮咚！' + wbVoiceMemo(data).replace(/^另外，/, '');
+              const sentMemo = await sendReminder(memoText, '教学备忘提醒', undefined, sayMemo);
               if (sentMemo && sentMemo.ok) {
-                const d1 = readData(root0);
-                d1.data.settings.reminder.lastMemoReminder = today;
-                writeData(root0, d1.data);
-              }
+                reminderMarkSent(root0, memoKey);
+                const d1 = readData(root0); d1.data.settings.reminder.lastMemoReminder = today; writeData(root0, d1.data);
+                reminderPushAlert(root0, '教学备忘提醒', memoText);
+              } else { try { log('备忘提醒发送失败：' + String((sentMemo && sentMemo.err) || '').slice(0, 120)); } catch { /* 忽略 */ } }
             }
           }
         }
@@ -10733,6 +10685,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
   try { registerTools(); } catch (e) { log('tools 失败：' + String((e && e.message) || e)); }
   try { registerPrompt(); } catch (e) { log('prompt 失败：' + String((e && e.message) || e)); }
   try { startReminderLoop(); } catch (e) { log('提醒引擎失败：' + String((e && e.message) || e)); }
+  try { setTimeout(() => { try { wbSyncCourseAlarms(root()); } catch { /* 首次启动同步闹钟失败，保存课表时会重试 */ } }, 3500); } catch { /* 忽略 */ }
   /* 安装完成/启动即后台自动准备环境与资源；不阻塞 DSH 启动，不弹窗、不新开会话。 */
   try { setTimeout(() => { try { Promise.resolve(wbStartBootstrap(root())).catch((e) => log('环境自动准备失败：' + String((e && e.message) || e))); } catch (e) { log('环境自动准备启动失败：' + String((e && e.message) || e)); } }, 800); } catch { /* 忽略 */ }
   /* 匿名安装计数：每工作区首次启动 1 次；不携带任何数据、不阻塞、不弹窗；测试隔离区跳过。 */

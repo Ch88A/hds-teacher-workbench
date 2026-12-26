@@ -33,9 +33,13 @@ async function main() {
     log('simulation: skipping process stop');
   } else {
   await sleep(1400); /* 让 HTTP 响应与『正在重启』提示先回到界面 */
-  try { process.kill(job.mainPid, 'SIGKILL'); } catch (e) { log('kill main: ' + String(e && e.message || e)); }
+  try { process.kill(job.mainPid, 'SIGTERM'); } catch (e) { log('term main: ' + String(e && e.message || e)); }
+  await waitUntil(() => !alive(job.mainPid), 2500);
+  if (alive(job.mainPid)) { try { process.kill(job.mainPid, 'SIGKILL'); log('force kill main after graceful wait'); } catch (e) { log('kill main: ' + String(e && e.message || e)); } }
   await sleep(500);
-  try { if (alive(job.hostPid)) process.kill(job.hostPid, 'SIGKILL'); } catch (e) { log('kill host: ' + String(e && e.message || e)); }
+  try { if (alive(job.hostPid)) process.kill(job.hostPid, 'SIGTERM'); } catch (e) { log('term host: ' + String(e && e.message || e)); }
+  await waitUntil(() => !alive(job.hostPid), 1500);
+  if (alive(job.hostPid)) { try { process.kill(job.hostPid, 'SIGKILL'); } catch (e) { log('kill host: ' + String(e && e.message || e)); } }
   /* main 被杀后退出可能较慢。必须等 DSH 真正全都退出，避免 pnpm 正在改文件时旧进程还在读。 */
   let others = [];
   for (let i = 0; i < 80; i += 1) {

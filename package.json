@@ -1,6 +1,6 @@
 {
   "name": "hds-teacher-workbench",
-  "version": "2.12.25",
+  "version": "2.13.27",
   "private": false,
   "type": "module",
   "engines": {
@@ -50,7 +50,17 @@
     "prep-briefs.json",
     "prep-book-index.json",
     "prep-toc.json",
-    "integrity.json"
+    "integrity.json",
+    "backup-crypto.mjs",
+    "integrity.mjs",
+    "feedback.mjs",
+    "python-scripts.mjs",
+    "student-columns.mjs",
+    "constants.mjs",
+    "client.feedback.js",
+    "client.backup.js",
+    "client.styles.js",
+    "client.prep.js"
   ],
   "dsh": {
     "bundle": {
@@ -72,5 +82,9 @@
     "gradebook",
     "lesson-planning"
   ],
-  "hdsOfficialVersion": "2.12.25"
+  "hdsOfficialVersion": "2.13.27",
+  "scripts": {
+    "test": "node test/run-regression.mjs",
+    "check": "node scripts/release-check.mjs"
+  }
 }
