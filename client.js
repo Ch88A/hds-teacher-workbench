@@ -1927,10 +1927,53 @@ window.__ModuleLoader__.load({
       '.wb-prep-wbtn { padding: 6px 9px; font-size: 11.5px; }',
       '.wb-prep-wkw { margin-top: 9px; padding-top: 7px; }',
       '@media (max-width: 900px) { .wb-prep-weakheaddesc { white-space: normal; } }',
+      '@keyframes wbFbFloat { 0%,100% { transform: translateY(0); box-shadow: 0 10px 24px rgba(7,87,94,.28); } 50% { transform: translateY(-4px); box-shadow: 0 16px 30px rgba(7,87,94,.32); } }',
+      '@keyframes wbFbIn { from { opacity: 0; transform: translateY(14px) scale(.96); } to { opacity: 1; transform: translateY(0) scale(1); } }',
+      '@keyframes wbFbFade { from { opacity: 0; } to { opacity: 1; } }',
+      '.wb-fb-fab { position: fixed; right: 26px; bottom: 26px; z-index: 7000; display: inline-flex; align-items: center; gap: 8px; border: 0; border-radius: 999px; padding: 11px 17px 11px 14px; background: linear-gradient(115deg, #0A4C58, #0F6F78 60%, #22A79D); color: #fff; font-size: 13.5px; font-weight: 700; cursor: pointer; animation: wbFbFloat 3.6s ease-in-out infinite; transition: transform .16s ease, filter .16s ease; }',
+      '.wb-fb-fab:hover { filter: brightness(1.12); transform: translateY(-2px) scale(1.04); }',
+      '.wb-fb-fab:active { transform: scale(.96); }',
+      '.wb-fb-fab-ico { font-size: 18px; line-height: 1; display: inline-block; animation: wbFbWiggle 4s ease-in-out infinite; }',
+      '@keyframes wbFbWiggle { 0%,80%,100% { transform: rotate(0); } 85% { transform: rotate(-14deg); } 90% { transform: rotate(12deg); } 95% { transform: rotate(-6deg); } }',
+      '.wb-fb-overlay { position: fixed; inset: 0; z-index: 10001; background: rgba(6,30,36,.46); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; padding: 18px; animation: wbFbFade .18s ease both; }',
+      '.wb-fb-card { width: min(570px, 95vw); max-height: 88vh; overflow: auto; border-radius: 19px; background: #fff; box-shadow: 0 26px 70px rgba(0,0,0,.28); animation: wbFbIn .23s cubic-bezier(.2,.9,.3,1) both; padding: 0 0 8px; }',
+      '.wb-fb-head { display: flex; align-items: flex-start; gap: 10px; padding: 17px 18px 12px; background: linear-gradient(110deg, #0C5560 0%, #117E86 58%, #2CB2A7 100%); border-radius: 19px 19px 0 0; color: #fff; }',
+      '.wb-fb-title { font-size: 20px; font-weight: 800; letter-spacing: .2px; }',
+      '.wb-fb-sub { font-size: 12px; opacity: .84; margin-top: 4px; line-height: 1.6; }',
+      '.wb-fb-close { margin-left: auto; flex: 0 0 auto; width: 28px; height: 28px; border-radius: 9px; border: 1px solid rgba(255,255,255,.25); background: rgba(255,255,255,.12); color: #fff; font-size: 13px; cursor: pointer; }',
+      '.wb-fb-close:hover { background: rgba(255,255,255,.25); }',
+      '.wb-fb-meta { display: flex; flex-wrap: wrap; gap: 6px; padding: 11px 18px 0; }',
+      '.wb-fb-chip { font-size: 11px; background: #f0f8f8; color: #4d7b80; border: 1px solid #e0eded; border-radius: 999px; padding: 4px 8px; line-height: 1.3; }',
+      '.wb-fb-textarea { display: block; box-sizing: border-box; width: calc(100% - 36px); margin: 11px 18px 0; min-height: 128px; max-height: 260px; resize: vertical; border: 1px solid #d3e4e5; border-radius: 12px; padding: 11px 12px; font-size: 14px; line-height: 1.75; color: #23454b; background: #fbfefe; outline: none; font-family: inherit; transition: border-color .16s, box-shadow .16s; }',
+      '.wb-fb-textarea:focus { border-color: #12808A; box-shadow: 0 0 0 3px rgba(18,128,138,.12); background: #fff; }',
+      '.wb-fb-textarea::placeholder { color: #9aacaf; }',
+      '.wb-fb-countrow { display: flex; justify-content: space-between; padding: 5px 19px 0; font-size: 11px; color: #98a9ac; }',
+      '.wb-fb-btns { display: flex; gap: 7px; flex-wrap: wrap; padding: 9px 18px 0; align-items: center; }',
+      '.wb-fb-mini { border: 1px solid #d6e6e7; background: #fff; color: #48696f; border-radius: 9px; padding: 6px 10px; font-size: 12px; cursor: pointer; font-weight: 600; }',
+      '.wb-fb-mini:hover { background: #eef8f8; border-color: #7fc1c4; }',
+      '.wb-fb-send { margin-left: auto; border: 0; border-radius: 10px; padding: 8px 14px; background: linear-gradient(105deg, #0F6F78, #17A097); color: #fff; font-size: 12.5px; font-weight: 700; cursor: pointer; box-shadow: 0 5px 14px rgba(15,111,120,.22); transition: transform .14s, box-shadow .14s; }',
+      '.wb-fb-send:hover { transform: translateY(-1px); box-shadow: 0 8px 18px rgba(15,111,120,.3); }',
+      '.wb-fb-send:active { transform: scale(.97); }',
+      '.wb-fb-hint { margin: 8px 18px 0; padding: 8px 10px; border-radius: 9px; background: #f5f9f9; color: #738a8e; font-size: 11.5px; line-height: 1.65; }',
+      '.wb-fb-hint.ok { background: #effaf5; color: #1a725a; border: 1px solid #c9e9df; }',
+      '.wb-fb-replies { margin: 12px 18px 0; border-top: 1px dashed #dbe8e9; padding-top: 10px; }',
+      '.wb-fb-replieshead { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #214b52; }',
+      '.wb-fb-issue { font-size: 11px; color: #91a3a7; margin: 5px 0 7px; }',
+      '.wb-fb-reply { border: 1px solid #e2eded; border-radius: 10px; padding: 8px 10px; margin-top: 6px; background: #fbfefe; }',
+      '.wb-fb-reply.dev { background: #effaf8; border-color: #bfe4df; }',
+      '.wb-fb-replywho { font-size: 11px; color: #5f878b; margin-bottom: 3px; font-weight: 700; }',
+      '.wb-fb-replybody { font-size: 12.5px; line-height: 1.75; color: #36575d; white-space: pre-wrap; word-break: break-word; }',
+      '.wb-fb-err { color: #b4232c; font-size: 11.5px; margin-top: 6px; }',
+      '.wb-fb-link { display: inline-block; margin-top: 7px; font-size: 12px; color: #0f6f78; }',
+      '.wb-fb-foot { margin: 11px 18px 3px; font-size: 10.5px; line-height: 1.6; color: #a1b0b3; }',
+      '@media (max-width: 650px) { .wb-fb-fab { right: 14px; bottom: 14px; padding: 10px 13px; } .wb-fb-fab-txt { display: none; } .wb-fb-card { max-height: 92vh; } .wb-fb-send { margin-left: 0; flex: 1 1 100%; } }',
+      '.wb-integrity-block { max-width: 650px; margin: 8vh auto 0; background: #fff; border: 1px solid #dce9ea; border-radius: 22px; padding: 30px 28px; text-align: center; box-shadow: 0 18px 50px rgba(8,55,62,.12); }',
+      '.wb-integrity-detail { display: inline-block; max-width: 100%; text-align: left; font-size: 12px; color: #8a5a20; background: #fff7e8; border: 1px solid #f0dcb9; border-radius: 10px; padding: 8px 11px; margin: 2px 0 12px; line-height: 1.7; word-break: break-all; }',
+      '.wb-integrity-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }',
       '@media (max-width: 900px) { .wb-cmp-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }',
     ].join('\n');
 
-    const CSS_VER = '2026-12-25-prep-v57';
+    const CSS_VER = '2026-12-26-integrity-v59';
     function ensureStyle() {
       if (typeof document === 'undefined') return;
       const el = document.getElementById('wb-css');
@@ -8152,6 +8195,7 @@ window.__ModuleLoader__.load({
       const dataSigRef = useRef('');
       const lastSyncAtRef = useRef(0);
       const [profileOpen, setProfileOpen] = useState(false);
+      const [feedbackOpen, setFeedbackOpen] = useState(false);
       const [remindOpen, setRemindOpen] = useState(false);
       const [aboutOpen, setAboutOpen] = useState(false);
       const [ownerOpen, setOwnerOpen] = useState(false);
@@ -8501,6 +8545,26 @@ window.__ModuleLoader__.load({
         return h(LicenseGate, { data, actions });
       }
 
+      if (data && data.integrityBlocked) {
+        const ig = data.integrity || {};
+        const changed = Array.isArray(ig.changed) ? ig.changed : [];
+        const missing = Array.isArray(ig.missing) ? ig.missing : [];
+        return h('div', { className: 'wb' },
+          h('div', { className: 'wb-integrity-block' },
+            h('div', { style: { fontSize: '46px', lineHeight: 1.1, marginBottom: '10px' } }, '🛡️'),
+            h('h1', { style: { margin: '0 0 8px', fontSize: '24px', color: '#173d44' } }, '检测到非官方修改'),
+            h('p', { style: { margin: '0 0 8px', fontSize: '14px', lineHeight: 1.8, color: '#536d73' } }, '当前安装的 HDS 教师工作台文件与官方发布包不一致，为保护授权、数据与更新安全，工作台已暂停使用。只能使用官方发布的完整版本。'),
+            h('p', { style: { margin: '0 0 16px', fontSize: '12.5px', color: '#7d9297' } }, '当前版本 v' + String(data.version || '?') + ' · 官方校验版本 v' + String(ig.version || '?')),
+            (changed.length || missing.length) ? h('div', { className: 'wb-integrity-detail' }, (changed.length ? '被修改：' + changed.join('、') : '') + (missing.length ? (changed.length ? '；' : '') + '缺失：' + missing.join('、') : '')) : null,
+            h('div', { className: 'wb-integrity-actions' },
+              h('button', { type: 'button', className: 'wb-btn primary', onClick: () => { try { window.open('https://github.com/Ch88A/hds-teacher-workbench/releases/latest', '_blank', 'noopener,noreferrer'); } catch (e) { /* 忽略 */ } } }, '打开官方发布页 →'),
+              h('button', { type: 'button', className: 'wb-btn', onClick: () => { try { navigator.clipboard.writeText(JSON.stringify(ig)); actions.toast('已复制校验信息'); } catch (e) { /* 忽略 */ } } }, '复制校验信息'),
+            ),
+            h('p', { style: { margin: '16px 0 0', fontSize: '12px', color: '#8fa2a6', lineHeight: 1.7 } }, '请在官方 Release 下载最新 hds-teacher-workbench-*.tgz，覆盖安装后重新打开 DSH。你自己的数据都在本机，不会因为重装官方版而丢失。'),
+          ),
+        );
+      }
+
       const cachedProfile = readLocalProfile();
       const serverProf = (data && data.profile) || {};
       const prof = serverProf.done ? serverProf : (cachedProfile && cachedProfile.done ? cachedProfile : serverProf);
@@ -8586,6 +8650,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'nav-group-title' }, '设置'),
           navItem('remind', '提醒设置', '⏰', () => setRemindOpen(true)),
           navItem('profile', '个人资料', '⚙️', () => setProfileOpen(true)),
+          navItem('feedback', '我有话说', '💬', () => setFeedbackOpen(true)),
           data && data.ownerMode ? navItem('owner', '运营', '📈', () => setOwnerOpen(true)) : null,
           navItem('about', '关于', '💡', () => setAboutOpen(true))),
         h('div', { className: 'nav-foot' },
@@ -8627,10 +8692,89 @@ window.__ModuleLoader__.load({
         ) : null,
         data ? h(RunningBadge, { data, actions, onOpen: () => setView({ name: 'analysis' }) }) : null,
         toast ? h(Toast, { key: toast.id, text: toast.text, err: toast.err }) : null,
+        data ? h(FeedbackWidget, { data, actions, open: feedbackOpen, onClose: () => setFeedbackOpen(false) }) : null,
         morph ? h(SharedMorph, { m: morph }) : null,
         seatAnim ? h(SeatSweep) : null,
         burst ? h('div', { className: 'wb-burst', style: { left: burst.x + 'px', top: burst.y + 'px' }, 'aria-hidden': 'true' },
           burst.stars.map((s) => h('span', { key: s.id, className: 'wb-spark', style: { '--dx': s.dx + 'px', '--dy': s.dy + 'px', '--rot': s.rot + 'deg', '--delay': s.delay + 's', '--sc': s.sc } }, s.char))) : null,
+      );
+    }
+
+    /* ================= 我有话说（留言给开发者 + 机器码识别 + GitHub 回复查看） ================= */
+    function FeedbackWidget({ data, actions, open, onClose }) {
+      const [text, setText] = useState(() => { try { return localStorage.getItem('wb.feedback.draft') || ''; } catch (e) { return ''; } });
+      const [checking, setChecking] = useState(false);
+      const [thread, setThread] = useState(null);
+      const [err, setErr] = useState('');
+      const [submitted, setSubmitted] = useState(false);
+      const taRef = useRef(null);
+      const lic = (data && data.license) || {};
+      const mc = String(lic.machineCode || (data && data.machineCode) || '');
+      const prof = (data && data.profile) || {};
+      useEffect(() => { try { localStorage.setItem('wb.feedback.draft', text); } catch (e) { /* 忽略 */ } }, [text]);
+      async function loadReplies() {
+        if (!mc) { setThread({ ok: true, found: false }); return; }
+        setChecking(true); setErr('');
+        try { const r = await actions.getRaw('feedback/last?machine=' + encodeURIComponent(mc)); setThread(r || { ok: true, found: false }); if (r && r.ok === false) setErr(String(r.reason || '读取回复失败')); }
+        catch (e) { setErr(String((e && e.message) || e)); }
+        finally { setChecking(false); }
+      }
+      useEffect(() => {
+        if (!open) return undefined;
+        const t = setTimeout(() => { try { taRef.current && taRef.current.focus(); } catch (e) { /* 忽略 */ } }, 180);
+        try { loadReplies(); } catch (e) { /* 忽略 */ }
+        const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+        window.addEventListener('keydown', onKey);
+        return () => { clearTimeout(t); try { window.removeEventListener('keydown', onKey); } catch (e) { /* 忽略 */ } };
+      }, [open]);
+      function submitToGithub() {
+        const msg = String(text || '').trim();
+        if (!msg) { actions.toast('先写点想说的话吧', true); try { taRef.current && taRef.current.focus(); } catch (e) { /* 忽略 */ } return; }
+        const title = '[我有话说] ' + (mc || '未识别机器');
+        const body = ['## 来自 HDS 教师工作台用户', '- 机器码：' + (mc || '未读取'), '- 版本：v' + String((data && data.version) || '?') + '（后台 ' + String((data && data.hostVersion) || '?') + '）', '- 任教：' + [prof.grade, prof.subject, prof.textbook].filter(Boolean).join(' · '), '- 称呼：' + String(prof.name || '未填'), '- 时间：' + new Date().toLocaleString('zh-CN'), '', '## 我想说', msg].join('\n');
+        const url = 'https://github.com/Ch88A/hds-teacher-workbench/issues/new?title=' + encodeURIComponent(title) + '&body=' + encodeURIComponent(body);
+        try { window.open(url, '_blank', 'noopener,noreferrer'); setSubmitted(true); actions.toast('已打开 GitHub 留言页：登录后点 Create new issue 提交', false, 3800); }
+        catch (e) { actions.toast('打开 GitHub 失败，可以先复制留言发给开发者', true); }
+      }
+      function copyMessage() {
+        const msg = String(text || '').trim(); const full = msg + '\n\n（机器码：' + (mc || '未读取') + ' · v' + String((data && data.version) || '?') + '）';
+        try { navigator.clipboard.writeText(full).then(() => actions.toast('已复制留言，可以发给开发者'), () => actions.toast('复制失败', true)); } catch (e) { actions.toast('复制失败', true); }
+      }
+      if (!open) return null;
+      const comments = (thread && thread.found && Array.isArray(thread.comments)) ? thread.comments : [];
+      return h('div', { className: 'wb-fb-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '我有话说', onClick: (e) => { if (e.target === e.currentTarget) onClose(); } },
+        h('div', { className: 'wb-fb-card' },
+          h('div', { className: 'wb-fb-head' },
+            h('div', null, h('div', { className: 'wb-fb-title' }, '💬 我有话说'), h('div', { className: 'wb-fb-sub' }, '哪里不好用、还缺什么功能，都可以直接告诉开发者')),
+            h('button', { type: 'button', className: 'wb-fb-close', onClick: () => onClose(), title: '关闭（Esc）' }, '✕')),
+          h('div', { className: 'wb-fb-meta' },
+            h('span', { className: 'wb-fb-chip', title: mc }, '🔐 机器码 ' + (mc ? mc.slice(0, 12) + (mc.length > 12 ? '…' : '') : '未读取')),
+            h('span', { className: 'wb-fb-chip' }, 'v' + String((data && data.version) || '?')),
+            h('span', { className: 'wb-fb-chip' }, [prof.grade, prof.subject].filter(Boolean).join(' · ') || '未填学科'),
+          ),
+          h('textarea', { ref: taRef, className: 'wb-fb-textarea', value: text, maxLength: 2000, placeholder: '写下你的建议、遇到的不顺手，或想看到的新功能…\n（可编辑，草稿会自动保存在本机）', onChange: (e) => { setText(e.target.value); setSubmitted(false); } }),
+          h('div', { className: 'wb-fb-countrow' }, h('span', null, '✎ 可编辑 · 草稿自动保存'), h('span', null, text.length + ' / 2000')),
+          h('div', { className: 'wb-fb-btns' },
+            h('button', { type: 'button', className: 'wb-fb-mini', onClick: () => { setText(''); setSubmitted(false); } }, '清空'),
+            h('button', { type: 'button', className: 'wb-fb-mini', onClick: copyMessage }, '📋 复制留言'),
+            h('button', { type: 'button', className: 'wb-fb-send', onClick: submitToGithub }, '🐙 去 GitHub 发给开发者'),
+          ),
+          submitted ? h('div', { className: 'wb-fb-hint ok' }, '已打开 GitHub 新建 Issue 页。登录后点「Create new issue」提交，机器码会自动带上；开发者回复后，回到这里点「刷新开发者回复」就能看到。') : h('div', { className: 'wb-fb-hint' }, '点击「去 GitHub 发给开发者」会在浏览器打开预填好的留言页；需要 GitHub 账号。没有账号可以点「复制留言」发给开发者。'),
+          h('div', { className: 'wb-fb-replies' },
+            h('div', { className: 'wb-fb-replieshead' }, h('b', null, '💬 开发者回复'), h('span', { style: { flex: '1 1 auto' } }),
+              h('button', { type: 'button', className: 'wb-fb-mini', onClick: loadReplies, disabled: checking }, checking ? '读取中…' : '刷新开发者回复')),
+            err ? h('div', { className: 'wb-fb-err' }, err) : null,
+            checking && !thread ? h('div', { className: 'wb-fb-hint' }, '正在查看这台机器的留言记录…') : null,
+            thread && thread.found ? h('div', null,
+              h('div', { className: 'wb-fb-issue' }, '已找到留言 #' + thread.issue.number + ' · ' + (thread.issue.state === 'open' ? '等待/处理中' : '已关闭') + ' · ' + String(thread.issue.createdAt || '').slice(0, 10)),
+              comments.length ? comments.map((c, i) => h('div', { key: i, className: 'wb-fb-reply' + (c.isDeveloper ? ' dev' : '') },
+                h('div', { className: 'wb-fb-replywho' }, (c.isDeveloper ? '👨‍💻 开发者回复' : '👤 ' + (c.author || '用户')) + (c.createdAt ? ' · ' + String(c.createdAt).slice(0, 10) : '')),
+                h('div', { className: 'wb-fb-replybody' }, c.body))) : h('div', { className: 'wb-fb-hint' }, '还没有回复。开发者回复 GitHub Issue 后，这里会自动出现。'),
+              h('a', { href: thread.issue.url, target: '_blank', rel: 'noreferrer', className: 'wb-fb-link' }, '在 GitHub 查看这条留言 →'),
+            ) : (thread ? h('div', { className: 'wb-fb-hint' }, '还没有找到这台机器的留言记录。提交后如果看不到，点上面的「刷新开发者回复」。') : null),
+          ),
+          h('div', { className: 'wb-fb-foot' }, '留言会公开在你的 GitHub Issue 中（包含机器码、版本、任教信息与你填写的内容）；不会上传学生姓名、成绩或成绩文件。'),
+        ),
       );
     }
 

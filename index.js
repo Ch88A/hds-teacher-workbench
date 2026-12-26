@@ -233,6 +233,32 @@ const UPDATE_TTL_MS = 6 * 60 * 60 * 1000;
 let PLUGIN_VERSION = '2.0.6';
 let PLUGIN_OFFICIAL_VERSION = PLUGIN_VERSION;
 try { const _pj0 = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')); PLUGIN_VERSION = String(_pj0.version || PLUGIN_VERSION); PLUGIN_OFFICIAL_VERSION = String(_pj0.hdsOfficialVersion || _pj0.version || PLUGIN_VERSION); } catch { /* 保留内置版本号 */ }
+let WB_INTEGRITY_CACHE = null;
+function wbIntegrityCheck() {
+  if (WB_INTEGRITY_CACHE) return WB_INTEGRITY_CACHE;
+  try {
+    const mf = JSON.parse(readFileSync(join(WB_PLUGIN_DIR, 'integrity.json'), 'utf8'));
+    const files = (mf && mf.files && typeof mf.files === 'object') ? mf.files : {};
+    const changed = []; const missing = [];
+    for (const rel of Object.keys(files)) {
+      try {
+        let buf = readFileSync(join(WB_PLUGIN_DIR, rel));
+        /* pnpm 安装时会去掉 package.json 末尾换行；官方清单按去掉末尾空白后的内容比对，其余文件按原始字节。 */
+        if (rel === 'package.json') buf = Buffer.from(buf.toString('utf8').replace(/\s+$/, ''), 'utf8');
+        const got = createHash('sha256').update(buf).digest('hex');
+        if (got !== String(files[rel]).toLowerCase()) changed.push(rel);
+      } catch { missing.push(rel); }
+    }
+    const verOk = String(mf && mf.version || '') === String(PLUGIN_VERSION || '');
+    const ok = changed.length === 0 && missing.length === 0 && verOk;
+    WB_INTEGRITY_CACHE = { ok, changed: changed.slice(0, 20), missing: missing.slice(0, 20), version: String(mf && mf.version || ''), checkedAt: new Date().toISOString(), reason: ok ? '' : '安装文件与官方发布包不一致，已暂停使用' };
+  } catch (e) {
+    WB_INTEGRITY_CACHE = { ok: false, changed: [], missing: ['integrity.json'], version: '', checkedAt: new Date().toISOString(), reason: '缺少或损坏官方校验清单 integrity.json' };
+  }
+  return WB_INTEGRITY_CACHE;
+}
+
+
 function wbVersionParts(v) {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(String(v || '').trim());
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
@@ -4812,6 +4838,9 @@ export function apply(ctx) {
       auth: 'required',
       handler: (req, res) => {
         if (localFence(req)) { json(res, 403, { ok: false, reason: '只允许本机访问' }); return; }
+        const _ig0 = wbIntegrityCheck();
+        const _igAllow = path === '/my-workbench/api/data' || path.indexOf('/my-workbench/api/update/') === 0 || path.indexOf('/my-workbench/api/license/') === 0;
+        if (!_ig0.ok && !_igAllow) { json(res, 403, { ok: false, integrityFailed: true, reason: '检测到非官方修改，已暂停使用；请重新安装官方版。' }); return; }
         const m = String(req.method || 'GET').toUpperCase();
         if (!methods.includes(m)) { json(res, 405, { ok: false, reason: '方法不允许' }); return; }
         if (m === 'POST' && !/^application\/json\b/i.test(String((req.headers || {})['content-type'] || ''))) { json(res, 415, { ok: false, reason: '请求类型必须是 application/json' }); return; }
@@ -5823,6 +5852,8 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     add('/my-workbench/api/data', ['GET'], (req, res) => {
       const licData = getLicenseStatus();
       if (!licData.valid) { json(res, 200, { ok: true, licenseRequired: true, license: licData, hostVersion: HOST_VERSION, version: HOST_VERSION, build: BUILD_TAG }); return; }
+      const integrity0 = wbIntegrityCheck();
+      if (!integrity0.ok) { json(res, 200, { ok: true, integrityBlocked: true, integrity: integrity0, license: licData, hostVersion: HOST_VERSION, version: PLUGIN_VERSION, build: BUILD_TAG }); return; }
       /* 统一班级命名：历史数据「九年级7班 / 九（6）」一次性迁成「九（7）班 / 九（6）班」，并同步全部引用。幂等。 */
       try { wbNormalizeAllClassNames(root()); } catch { /* 忽略 */ }
       /* 多班对比自动同步：把已完成的成绩分析同步进 exams（同班同场考试去重）；老数据打开页面也会自动补齐，无需手动再录 */
@@ -7464,6 +7495,33 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
     });
 
     add('/my-workbench/api/prep/index/refresh', ['POST'], async (req, res) => { try { json(res, 200, await wbPrepRefreshBookIndex()); } catch (e) { json(res, 200, { ok: false, reason: String((e && e.message) || e).slice(0, 140) }); } });
+    /* ================= 我有话说：GitHub Issue 留言 → 开发者回复 ================= */
+    add('/my-workbench/api/feedback/last', ['GET'], async (req, res) => {
+      try {
+        const u = new URL(String(req.url || '/'), 'http://local'); const mc = String(u.searchParams.get('machine') || '').trim().slice(0, 100);
+        if (!mc) { json(res, 200, { ok: true, found: false, reason: '还没读取到机器码' }); return; }
+        const hdr = { 'User-Agent': 'hds-teacher-workbench-feedback', Accept: 'application/vnd.github+json' };
+        let issue = null;
+        try {
+          const sr = await fetch('https://api.github.com/search/issues?q=' + encodeURIComponent('repo:Ch88A/hds-teacher-workbench "' + mc + '"') + '&sort=created&order=desc&per_page=5', { headers: hdr, signal: AbortSignal.timeout(15000) });
+          if (sr.ok) { const sj = await sr.json(); const arr = Array.isArray(sj.items) ? sj.items : []; issue = arr.find((x) => !x.pull_request && /\[我有话说\]/.test(String(x.title || ''))) || arr.find((x) => !x.pull_request) || null; }
+        } catch { /* 搜索失败再走列表 */ }
+        if (!issue) {
+          try {
+            const lr = await fetch('https://api.github.com/repos/Ch88A/hds-teacher-workbench/issues?state=all&sort=created&direction=desc&per_page=100', { headers: hdr, signal: AbortSignal.timeout(15000) });
+            if (lr.ok) { const arr = await lr.json(); issue = (Array.isArray(arr) ? arr : []).find((x) => !x.pull_request && (String(x.title || '').includes(mc) || String(x.body || '').includes(mc))) || null; }
+          } catch { /* 忽略 */ }
+        }
+        if (!issue) { json(res, 200, { ok: true, found: false }); return; }
+        let comments = [];
+        try {
+          const cr = await fetch('https://api.github.com/repos/Ch88A/hds-teacher-workbench/issues/' + issue.number + '/comments?per_page=50', { headers: hdr, signal: AbortSignal.timeout(15000) });
+          if (cr.ok) { const arr = await cr.json(); comments = (Array.isArray(arr) ? arr : []).slice(-12).map((c) => ({ author: String((c.user && c.user.login) || ''), body: String(c.body || '').slice(0, 2000), createdAt: String(c.created_at || ''), isDeveloper: String((c.user && c.user.login) || '').toLowerCase() === 'ch88a' })); }
+        } catch { /* 忽略 */ }
+        json(res, 200, { ok: true, found: true, issue: { number: issue.number, title: String(issue.title || ''), url: String(issue.html_url || ''), state: String(issue.state || ''), createdAt: String(issue.created_at || '') }, comments });
+      } catch (e) { json(res, 200, { ok: false, reason: '读取开发者回复失败：' + String((e && e.message) || e).slice(0, 80) }); }
+    });
+
     /* ================= 一键备课（电子教材目录 + 教研卡 + 视频搜索） ================= */
     add('/my-workbench/api/prep/catalog', ['GET', 'POST'], async (req, res) => {
       try {
