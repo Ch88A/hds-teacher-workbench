@@ -846,3 +846,23 @@
 - 修复本地自定义版无法收到官方更新：新增 package.json.hdsOfficialVersion 官方基线；updatePublicState/auto-update 的 outdated 以 PLUGIN_OFFICIAL_VERSION 比较，不再以可被用户改高的 PLUGIN_VERSION 判断。若用户本地把版本号改得比官方 Latest 高，官方新出更新（> hdsOfficialVersion）仍会提示并允许下载。返回字段增加 officialBaseVersion/customBuild。
 - 重启安装前自动备份当前已安装插件目录到 teaching/my-workbench/updates/before-official-update/before-v<新版>-<时间>/，保存用户自定义修改副本；随后用官方 tgz 覆盖安装。
 - 说明：备份不会自动合并回新版核心文件；仅防丢失。若要长期自定义，应放独立 overlay/自定义文件，不修改官方核心。
+
+- v2.12.21 经用户明确同意发布 GitHub Latest：Release ID 497891495；附件 SHA-256 511c3c74b13bb0cadc0596d0b706081e7b00f631d7296ec88a506d9db92491f7；旧 v2.12.20 release 已删除，只剩 v2.12.21；本次修复官方基线版本判断与更新前备份。
+
+### v2.12.22 本地预览（待批准发布）
+- 新增全局「我有话说」悬浮按钮与弹窗：可编辑多行文本、2000 字上限、自动保存草稿到 localStorage、自动显示授权机器码/版本/任教学科；动画：浮动呼吸、弹跳入场、按钮 hover/press。
+- 留言渠道：点「去 GitHub 发给开发者」打开预填 title=[我有话说] <机器码> + body（机器码、版本、任教信息、时间、留言）的 GitHub Issues 新建页面（需 GitHub 账号）；或复制留言。issue 公开，含机器码与任教信息（不含学生数据）。
+- 新增 GET /api/feedback/last?machine=：按机器码搜索 GitHub Issues 并读取评论，弹窗显示「开发者回复」（Ch88A 评论高亮为开发者回复）；刷新按钮；提示公开留言。开发者回复 GitHub Issue 评论后用户刷新可见。
+- 已知限制：当前旧的自定义版（未装 v2.12.21/22）无法远程强制收到此版本；需一次性手动重装官方 tgz；装到 2.12.21+ 后官方基线更新检查才生效（官方基线=2.12.22）。
+
+### v2.12.23 本地预览（待批准发布）
+- 「我有话说」从右下角悬浮按钮移入左侧「设置」导航组（个人资料下方、关于上方），不再遮挡内容/占右下角空间。保留弹窗动画、草稿自动保存、机器码自动识别、GitHub issue 提交与开发者回复查看；FeedbackWidget 改为受控 open/onClose，由 PanelApp feedbackOpen 状态控制。
+
+### v2.12.24 本地预览（待批准发布）——官方完整性校验，禁止自定义修改
+- 新增 integrity.json：发布包里所有官方文件 SHA-256 清单（version 2.12.24）。
+- 服务端 wbIntegrityCheck() 启动时校验；任意清单文件被改动/缺失/版本不一致 → 所有业务 API 返回 403（仅允许 /api/data 返回阻断信息、/api/update/*、/api/license/*）；/api/data 返回 integrityBlocked + integrity details。
+- 客户端 PanelApp 增加「检测到非官方修改」阻断页（不改代码只能用官方版）：显示被修改/缺失文件、版本，只提供打开官方 Release 与复制校验信息；正常数据仍在本地，重装不丢失。
+- 说明：这是本地部署的 SHA-256 完整性闸（防普通改文件/改版本号）；管理员可改验证代码本身，无法做到密码学上的绝对防篡改；如需更强需要将核心/授权放服务端或签名清单+私钥托管。
+
+### v2.12.25 本地预览（待批准发布）
+- 修复完整性清单在 pnpm 安装后误报：pnpm 会去掉 package.json 末尾换行；wbIntegrityCheck 对 package.json 统一 trimEnd 后哈希（其余文件原始字节）。重新生成 integrity.json（version 2.12.25）并全量安装核对。
