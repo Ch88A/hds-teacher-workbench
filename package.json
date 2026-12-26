@@ -1,6 +1,6 @@
 {
   "name": "hds-teacher-workbench",
-  "version": "2.12.20",
+  "version": "2.12.21",
   "private": false,
   "type": "module",
   "engines": {
@@ -70,5 +70,6 @@
     "education",
     "gradebook",
     "lesson-planning"
-  ]
+  ],
+  "hdsOfficialVersion": "2.12.21"
 }

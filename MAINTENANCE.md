@@ -839,3 +839,10 @@
 - /api/prep/lesson 对 toc 条目先返回学科基础导读（即时，不阻塞）；后台自动用 DSH 当前模型按 grade/subject/chapter/title 生成精写教研卡（standards/keyPoints/difficulties/examples/examPoints/summary，45s/1600 tokens、自动重试由 wbStreamVariantText 控制），成功写 teaching/my-workbench/prep-briefs-deep.json；下次点击返回 source=ai-deep，UI 标「AI 精写教研卡」。失败/无模型时仍显示基础导读，不出现 TRANSPORT。
 - 所有 69 本 1540 个 toc item 已有基础导读；深度卡不是一次性预生成，而是随点击后台累积。尚未做全量批量精写。
 - 注意：这算「继续做深」的持续机制，不宣称 1540 条全已精写。
+
+- v2.12.20 经用户明确同意发布 GitHub Latest：Release ID 497883881；main commit eb001c4fbc；release workflow 51872972366 success；附件 3,893,143 字节 / SHA-256 1c214f3dc2c51dde73995c6e7a99e592e546a573902a003f22862d7d3a84a2b7；旧 v2.12.7 Release 已删除，只剩 v2.12.20。
+
+### v2.12.21 本地预览（待批准发布）
+- 修复本地自定义版无法收到官方更新：新增 package.json.hdsOfficialVersion 官方基线；updatePublicState/auto-update 的 outdated 以 PLUGIN_OFFICIAL_VERSION 比较，不再以可被用户改高的 PLUGIN_VERSION 判断。若用户本地把版本号改得比官方 Latest 高，官方新出更新（> hdsOfficialVersion）仍会提示并允许下载。返回字段增加 officialBaseVersion/customBuild。
+- 重启安装前自动备份当前已安装插件目录到 teaching/my-workbench/updates/before-official-update/before-v<新版>-<时间>/，保存用户自定义修改副本；随后用官方 tgz 覆盖安装。
+- 说明：备份不会自动合并回新版核心文件；仅防丢失。若要长期自定义，应放独立 overlay/自定义文件，不修改官方核心。
