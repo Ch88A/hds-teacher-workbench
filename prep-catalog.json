@@ -1,0 +1,541 @@
+{
+  "schema": 1,
+  "subject": "数学",
+  "grade": "九年级",
+  "textbook": "人教",
+  "edition": "人教版",
+  "source": {
+    "name": "国家中小学智慧教育平台",
+    "site": "https://basic.smartedu.cn/",
+    "note": "平台电子教材目录页与官方元数据核对；仅供个人学习与备课时查看，版权归原出版方。"
+  },
+  "checkedAt": "2026-12-25T14:54:35.326Z",
+  "volumes": [
+    {
+      "id": "937a48c1-de81-4cc6-91b2-617cd859de4b",
+      "volume": "上册",
+      "title": "（根据2022年版课程标准修订）义务教育教科书·数学九年级上册",
+      "edition": "人教版",
+      "year": "2024年版（依据2022年版课标修订）",
+      "pages": 186,
+      "pageOffset": 7,
+      "pagesBase": "https://r1-ndr.ykt.cbern.com.cn/edu_product/esp/assets/937a48c1-de81-4cc6-91b2-617cd859de4b.t/zh-CN/1787023108162/transcode/image/",
+      "updateTime": "2026-10-01T23:40:17.221+0800",
+      "onlineTime": "2026-10-01T23:40:34.084+0800",
+      "officialUrl": "https://basic.smartedu.cn/",
+      "chapters": [
+        {
+          "id": "ch25",
+          "title": "第二十五章 一元二次方程",
+          "page": 1,
+          "items": [
+            {
+              "id": "25-1",
+              "title": "25.1 一元二次方程的概念",
+              "page": 2,
+              "kind": "section"
+            },
+            {
+              "id": "25-2",
+              "title": "25.2 降次——解一元二次方程",
+              "page": 5,
+              "kind": "section"
+            },
+            {
+              "id": "25-2-r",
+              "title": "阅读与思考 一元二次方程与黄金分割数",
+              "page": 18,
+              "kind": "reading"
+            },
+            {
+              "id": "25-3",
+              "title": "25.3 实际问题与一元二次方程",
+              "page": 20,
+              "kind": "section"
+            },
+            {
+              "id": "25-a",
+              "title": "数学活动",
+              "page": 25,
+              "kind": "activity"
+            },
+            {
+              "id": "25-s",
+              "title": "小结",
+              "page": 26,
+              "kind": "summary"
+            }
+          ]
+        },
+        {
+          "id": "ch26",
+          "title": "第二十六章 二次函数",
+          "page": 29,
+          "items": [
+            {
+              "id": "26-1",
+              "title": "26.1 二次函数的概念",
+              "page": 30,
+              "kind": "section"
+            },
+            {
+              "id": "26-2",
+              "title": "26.2 二次函数的图象和性质",
+              "page": 33,
+              "kind": "section"
+            },
+            {
+              "id": "26-3",
+              "title": "26.3 二次函数与一元二次方程",
+              "page": 46,
+              "kind": "section"
+            },
+            {
+              "id": "26-4",
+              "title": "26.4 实际问题与二次函数",
+              "page": 51,
+              "kind": "section"
+            },
+            {
+              "id": "26-r",
+              "title": "阅读与思考 生活中的抛物线",
+              "page": 56,
+              "kind": "reading"
+            },
+            {
+              "id": "26-a",
+              "title": "数学活动",
+              "page": 58,
+              "kind": "activity"
+            },
+            {
+              "id": "26-s",
+              "title": "小结",
+              "page": 59,
+              "kind": "summary"
+            }
+          ]
+        },
+        {
+          "id": "ch27",
+          "title": "第二十七章 反比例函数",
+          "page": 63,
+          "items": [
+            {
+              "id": "27-1",
+              "title": "27.1 反比例函数的概念",
+              "page": 64,
+              "kind": "section"
+            },
+            {
+              "id": "27-2",
+              "title": "27.2 反比例函数的图象和性质",
+              "page": 67,
+              "kind": "section"
+            },
+            {
+              "id": "27-3",
+              "title": "27.3 实际问题与反比例函数",
+              "page": 74,
+              "kind": "section"
+            },
+            {
+              "id": "27-r",
+              "title": "阅读与思考 生活中的反比例函数",
+              "page": 82,
+              "kind": "reading"
+            },
+            {
+              "id": "27-a",
+              "title": "数学活动",
+              "page": 83,
+              "kind": "activity"
+            },
+            {
+              "id": "27-s",
+              "title": "小结",
+              "page": 84,
+              "kind": "summary"
+            },
+            {
+              "id": "27-p",
+              "title": "综合与实践 高铁列车运行中的数量关系",
+              "page": 87,
+              "kind": "project"
+            }
+          ]
+        },
+        {
+          "id": "ch28",
+          "title": "第二十八章 旋转",
+          "page": 91,
+          "items": [
+            {
+              "id": "28-1",
+              "title": "28.1 图形的旋转",
+              "page": 92,
+              "kind": "section"
+            },
+            {
+              "id": "28-r1",
+              "title": "阅读与思考 全等变换",
+              "page": 97,
+              "kind": "reading"
+            },
+            {
+              "id": "28-2",
+              "title": "28.2 中心对称",
+              "page": 99,
+              "kind": "section"
+            },
+            {
+              "id": "28-r2",
+              "title": "阅读与思考 旋转对称图形",
+              "page": 106,
+              "kind": "reading"
+            },
+            {
+              "id": "28-t",
+              "title": "信息技术应用",
+              "page": 107,
+              "kind": "reading"
+            },
+            {
+              "id": "28-a",
+              "title": "数学活动",
+              "page": 108,
+              "kind": "activity"
+            },
+            {
+              "id": "28-s",
+              "title": "小结",
+              "page": 109,
+              "kind": "summary"
+            }
+          ]
+        },
+        {
+          "id": "ch29",
+          "title": "第二十九章 圆",
+          "page": 113,
+          "items": [
+            {
+              "id": "29-1",
+              "title": "29.1 圆的有关概念",
+              "page": 114,
+              "kind": "section"
+            },
+            {
+              "id": "29-f",
+              "title": "探究与发现 等宽曲线",
+              "page": 121,
+              "kind": "reading"
+            },
+            {
+              "id": "29-2",
+              "title": "29.2 圆的有关性质",
+              "page": 123,
+              "kind": "section"
+            },
+            {
+              "id": "29-3",
+              "title": "29.3 弧长和扇形面积",
+              "page": 134,
+              "kind": "section"
+            },
+            {
+              "id": "29-a",
+              "title": "数学活动",
+              "page": 140,
+              "kind": "activity"
+            },
+            {
+              "id": "29-s",
+              "title": "小结",
+              "page": 142,
+              "kind": "summary"
+            }
+          ]
+        },
+        {
+          "id": "ch30",
+          "title": "第三十章 直线与圆的位置关系",
+          "page": 147,
+          "items": [
+            {
+              "id": "30-1",
+              "title": "30.1 直线与圆",
+              "page": 148,
+              "kind": "section"
+            },
+            {
+              "id": "30-f",
+              "title": "探究与发现 圆与圆的位置关系",
+              "page": 156,
+              "kind": "reading"
+            },
+            {
+              "id": "30-2",
+              "title": "30.2 三角形的内切圆",
+              "page": 158,
+              "kind": "section"
+            },
+            {
+              "id": "30-3",
+              "title": "30.3 正多边形与圆",
+              "page": 161,
+              "kind": "section"
+            },
+            {
+              "id": "30-h",
+              "title": "图说数学史 圆周率的计算",
+              "page": 166,
+              "kind": "reading"
+            },
+            {
+              "id": "30-a",
+              "title": "数学活动",
+              "page": 168,
+              "kind": "activity"
+            },
+            {
+              "id": "30-s",
+              "title": "小结",
+              "page": 169,
+              "kind": "summary"
+            },
+            {
+              "id": "30-p",
+              "title": "综合与实践 生活中的优化问题",
+              "page": 173,
+              "kind": "project"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ab188631-292c-455e-8082-e09a0ab4001c",
+      "volume": "下册",
+      "title": "义务教育教科书·数学九年级下册",
+      "edition": "人教版",
+      "year": "教育部审定2013（平台当前版本）",
+      "pages": 122,
+      "pageOffset": 7,
+      "pagesBase": "https://r1-ndr.ykt.cbern.com.cn/edu_product/esp/assets/ab188631-292c-455e-8082-e09a0ab4001c.t/zh-CN/1772437544560/transcode/image/",
+      "updateTime": "2026-03-02T17:16:23.073+0800",
+      "onlineTime": "2025-07-11T14:55:30.523+0800",
+      "officialUrl": "https://basic.smartedu.cn/",
+      "chapters": [
+        {
+          "id": "dch26",
+          "title": "第二十六章 反比例函数",
+          "page": 1,
+          "items": [
+            {
+              "id": "d26-1",
+              "title": "26.1 反比例函数",
+              "page": 2,
+              "kind": "section"
+            },
+            {
+              "id": "d26-t",
+              "title": "信息技术应用 探索反比例函数的性质",
+              "page": 10,
+              "kind": "reading"
+            },
+            {
+              "id": "d26-2",
+              "title": "26.2 实际问题与反比例函数",
+              "page": 12,
+              "kind": "section"
+            },
+            {
+              "id": "d26-r",
+              "title": "阅读与思考 生活中的反比例关系",
+              "page": 17,
+              "kind": "reading"
+            },
+            {
+              "id": "d26-a",
+              "title": "数学活动",
+              "page": 19,
+              "kind": "activity"
+            },
+            {
+              "id": "d26-s",
+              "title": "小结",
+              "page": 20,
+              "kind": "summary"
+            },
+            {
+              "id": "d26-p",
+              "title": "复习题26",
+              "page": 21,
+              "kind": "review"
+            }
+          ]
+        },
+        {
+          "id": "dch27",
+          "title": "第二十七章 相似",
+          "page": 24,
+          "items": [
+            {
+              "id": "d27-1",
+              "title": "27.1 图形的相似",
+              "page": 24,
+              "kind": "section"
+            },
+            {
+              "id": "d27-2",
+              "title": "27.2 相似三角形",
+              "page": 29,
+              "kind": "section"
+            },
+            {
+              "id": "d27-o",
+              "title": "观察与猜想 奇妙的分形图形",
+              "page": 45,
+              "kind": "reading"
+            },
+            {
+              "id": "d27-3",
+              "title": "27.3 位似",
+              "page": 47,
+              "kind": "section"
+            },
+            {
+              "id": "d27-t",
+              "title": "信息技术应用 探索位似的性质",
+              "page": 53,
+              "kind": "reading"
+            },
+            {
+              "id": "d27-a",
+              "title": "数学活动",
+              "page": 54,
+              "kind": "activity"
+            },
+            {
+              "id": "d27-s",
+              "title": "小结",
+              "page": 56,
+              "kind": "summary"
+            },
+            {
+              "id": "d27-p",
+              "title": "复习题27",
+              "page": 57,
+              "kind": "review"
+            }
+          ]
+        },
+        {
+          "id": "dch28",
+          "title": "第二十八章 锐角三角函数",
+          "page": 61,
+          "items": [
+            {
+              "id": "d28-1",
+              "title": "28.1 锐角三角函数",
+              "page": 61,
+              "kind": "section"
+            },
+            {
+              "id": "d28-r1",
+              "title": "阅读与思考 一张古老的“三角函数表”",
+              "page": 70,
+              "kind": "reading"
+            },
+            {
+              "id": "d28-2",
+              "title": "28.2 解直角三角形及其应用",
+              "page": 72,
+              "kind": "section"
+            },
+            {
+              "id": "d28-r2",
+              "title": "阅读与思考 山坡的高度",
+              "page": 80,
+              "kind": "reading"
+            },
+            {
+              "id": "d28-a",
+              "title": "数学活动",
+              "page": 81,
+              "kind": "activity"
+            },
+            {
+              "id": "d28-s",
+              "title": "小结",
+              "page": 83,
+              "kind": "summary"
+            },
+            {
+              "id": "d28-p",
+              "title": "复习题28",
+              "page": 84,
+              "kind": "review"
+            }
+          ]
+        },
+        {
+          "id": "dch29",
+          "title": "第二十九章 投影与视图",
+          "page": 87,
+          "items": [
+            {
+              "id": "d29-1",
+              "title": "29.1 投影",
+              "page": 87,
+              "kind": "section"
+            },
+            {
+              "id": "d29-2",
+              "title": "29.2 三视图",
+              "page": 94,
+              "kind": "section"
+            },
+            {
+              "id": "d29-r",
+              "title": "阅读与思考 视图的产生与应用",
+              "page": 104,
+              "kind": "reading"
+            },
+            {
+              "id": "d29-3",
+              "title": "29.3 课题学习 制作立体模型",
+              "page": 105,
+              "kind": "activity"
+            },
+            {
+              "id": "d29-a",
+              "title": "数学活动",
+              "page": 107,
+              "kind": "activity"
+            },
+            {
+              "id": "d29-s",
+              "title": "小结",
+              "page": 108,
+              "kind": "summary"
+            },
+            {
+              "id": "d29-p",
+              "title": "复习题29",
+              "page": 109,
+              "kind": "review"
+            },
+            {
+              "id": "d29-i",
+              "title": "部分中英文词汇索引",
+              "page": 112,
+              "kind": "reading"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
