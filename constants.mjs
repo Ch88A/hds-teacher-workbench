@@ -27,7 +27,7 @@ export const WB_LESSON_TEMPLATE_SHA256 = 'b7a32456b35fd174acf1f84e4817a8cad8d785
 
 export const WB_LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
 
-export const WB_INSTALL_COUNTER_KEY = 'H-LOVE-C/hds-teacher-workbench-users-v1';
+export const WB_INSTALL_COUNTER_KEY = 'Ch88A/hds-teacher-workbench-users-v1';
 
 export const WB_INSTALL_COUNTER_BASE = 'https://abacus.jasoncameron.dev';
 

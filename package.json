@@ -1,6 +1,6 @@
 {
   "name": "hds-teacher-workbench",
-  "version": "2.13.61",
+  "version": "2.13.62",
   "private": false,
   "type": "module",
   "engines": {
@@ -83,7 +83,7 @@
     "gradebook",
     "lesson-planning"
   ],
-  "hdsOfficialVersion": "2.13.61",
+  "hdsOfficialVersion": "2.13.62",
   "scripts": {
     "test": "node test/run-regression.mjs",
     "check": "node scripts/release-check.mjs"
