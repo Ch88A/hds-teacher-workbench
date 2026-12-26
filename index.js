@@ -382,8 +382,9 @@ async function wbPrepBuildDynamicCatalog(data) {
   booklist = Array.from(dedupe.values()).sort((a, b) => ({ '上册': 0, '全一册': 1, '下册': 2 }[a.volume] ?? 9) - ({ '上册': 0, '全一册': 1, '下册': 2 }[b.volume] ?? 9));
   const volumes = [];
   for (const b of booklist) {
+    const toc = wbPrepReadTocs().books[b.id];
     const j = await wbPrepFetchDetail(b.id);
-    let pages = Number(b.pages || 0); let base = b.pagesBase || ''; let upd = b.updateTime || '';
+    let pages = Number(b.pages || (toc && toc.pages) || 0); let base = b.pagesBase || ''; let upd = b.updateTime || '';
     if (j) {
       const im = (j.ti_items || []).find((x) => x.ti_file_flag === 'image'); const req = (im && im.custom_properties && im.custom_properties.requirements) || [];
       pages = Number((req.find((x) => x.name === 'pagesize') || {}).value || pages);
@@ -391,7 +392,6 @@ async function wbPrepBuildDynamicCatalog(data) {
       upd = String(j.update_time || upd);
     }
     if (!pages) pages = 1;
-    const toc = wbPrepReadTocs().books[b.id];
     const hasToc = !!(toc && Array.isArray(toc.chapters) && toc.chapters.length);
     volumes.push({ id: b.id, volume: b.volume, title: b.title, edition: b.edition, year: '国家平台当前版本', pages, pageOffset: hasToc ? (Number(toc.pageOffset) || 0) : 0, pagesBase: base, updateTime: upd, updatedOnline: b.onlineTime || '', tocVerified: hasToc, tocUnverified: !hasToc, tocStatus: hasToc ? 'verified' : 'pending', coverage: hasToc ? (toc.coverage || 'full') : 'pending', coverageNote: hasToc ? String(toc.coverageNote || '') : '', chapters: hasToc ? toc.chapters : [{ id: 'toc-pending-' + b.id, title: b.title, items: [{ id: 'full-' + b.id, title: '整本教材（逐页阅读）', page: 1, kind: 'full' }] }] });
   }
@@ -908,6 +908,33 @@ async function ensureVariants(ctx, dir, examName, className, markFn) {
 }
 
 /* ================= 非数学学科「同类型变式题组」：不依赖原卷裁图，直接调后台 LLM 生成；不新开会话 ================= */
+/* 学科错题库准入：只把“可独立成题、裁剪后题干完整”的题型放进错题库；
+   阅读/完形/实验/计算/材料/写作等需要完整情境的板块不按单个选项入错题库，改到学科专项训练里整套练。数学不使用本表。 */
+const WB_SUBJECT_BANK_KEYS = {
+  '英语': ['single', 'vocab'],
+  '语文': ['accumulate'],
+  '物理': ['basic', 'choice'],
+  '化学': ['choice', 'fill'],
+  '道德与法治': ['choice'], '道法': ['choice'], '政治': ['choice'],
+  '历史': ['choice'],
+  '地理': ['choice'],
+  '生物': ['choice'],
+};
+function wbSubjectBankAllowedKeys(subject) {
+  const k = String(subject || '').trim();
+  return WB_SUBJECT_BANK_KEYS[k] || WB_SUBJECT_BANK_KEYS[wbNormSubject(k)] || ['choice'];
+}
+const WB_SUBJECT_PRACTICE_GUIDE = {
+  '英语': '按英语技能配套完整训练：单项选择出5–6道语法/词汇单项题（A–D选项、每题一个考点）；完形填空给一篇完整新语篇+10个空+解析；阅读理解给一篇完整新语篇+3–4道选择题（细节/推理/主旨），严禁只出一个选项或孤立单题；任务型阅读给完整短文+3–4个任务；词汇运用出5个词形变换/拼写并用句子给语境；书面表达给新作文题+审题+提纲+范文。听力理解/听力填空给“教师朗读稿+题目+答案”，不得依赖音频。',
+  '语文': '按语文题型配套训练：积累与运用给5道字词/病句/默写/文学常识；阅读与鉴赏给一篇完整的新课外文本（记叙/说明/议论任选）+3–4道概括、赏析、作用、主旨题；古诗文阅读给一篇完整文言文或古诗+3道实词、翻译、情感赏析；写作给新作文题+审题立意+提纲+范文片段。不得把阅读单题做变式。',
+  '物理': '按物理能力配套：基础填空给5个概念/单位填空；单项选择给5道带情景的题；实验探究给完整目的/器材/步骤/数据表+3问（控制变量、结论、误差）；综合计算给完整力学或电学情境+2问，写已知/公式/代入/单位。不出脱离情景的孤立计算。',
+  '化学': '按化学用语与实验配套：选择给5道；填空与简答给化学用语、方程式或一幅文字化数据表+3问；实验探究给完整实验目的、操作、现象/数据+3问（结论、评价、改进）；化学计算给完整方程式情境+2问。化学式、条件、单位必须规范自洽。',
+  '道法': '按法治与材料能力配套：单项选择给5道；情境简答/材料分析给一则完整时政或生活材料+2–3问，答案按“教材观点+材料分析+结论”要点化；实践探究给完整活动任务+3问（目的、步骤、建议）。不编造时政数据。',
+  '历史': '按史料实证素养配套：单选给5道；识图与列举提供文字描述的地图/图片/年代信息+2问；材料解析给2则完整史料+3问（原因/影响/比较）；探究题给观点论述题，配史实提纲和论证示范。不得出现“见图”等缺图题。',
+  '地理': '按地理综合思维配套：选择给5道；综合题用“文字+数据表+区域简图描述”给完整区域情境+3问，覆盖位置、自然/人文要素、人地关系；不得出现无法作答的“见图”。',
+  '生物': '按生命观念与探究能力配套：选择给5道；非选择给完整实验或生理过程资料/数据+3问，必须含变量、对照、结论与规范术语；不得把单个实验小问当变式。',
+};
+
 const SUBJ_VAR_JOBS = new Map();
 const SUBJ_VAR_LAST_ERR = new Map();
 function wbSubjectLabelOfDir(dir) {
@@ -959,15 +986,15 @@ function wbSubjectVariantPrompt(dir, examName, className, units, ex) {
   const subj = String((ex && ex.subject) || wbSubjectLabelOfDir(dir) || '学科');
   let ptext = ''; try { ptext = readFileSync(join(dir, 'paper_text.txt'), 'utf8'); } catch { ptext = ''; }
   const lines = [
-    '你是严谨的初中' + subj + '命题老师。请针对本班失分最重的板块，各出 1 组“同类型变式题”（同题型、同考点、相近难度，不是原题、不照抄原题），用于讲评后的当堂检测和课后练习。只输出一个合法 JSON 对象：不要 Markdown 代码围栏，不要解释，不要聊天。',
+    '你是严谨的初中' + subj + '学科专家。请根据本班失分最重的板块，各出 1 组“学科提分专项训练”：围绕同一失分考点，以该学科真正能提分的方式安排练习，不是把数学的同类型变式机械套过来，也不是照抄原题。只输出一个合法 JSON 对象：不要 Markdown 代码围栏，不要解释，不要聊天。',
     '【学科】' + subj + '　【考试】' + (examName || '本次考试'),
     ptext ? ('【原卷文字（仅用于判断原题题型/设问方式/难度；若内容与本学科不符或不可用，以板块考点为准）】\n' + ptext.replace(/\s+/g, ' ').slice(0, 4200)) : '【无原卷文字】请按板块考点与初中常见中考题型命题，题目必须自洽，不能依赖原图、原听力音频或原阅读材料。',
     ...units.map((u) => '【板块 ' + u.key + '｜' + u.label + '】原卷题号 ' + (u.range || '—') + '｜满分 ' + u.full + ' 分｜得分率 ' + (u.rate == null ? '—' : u.rate + '%') + '｜合计失分 ' + u.lost + ' 分｜同类型考点：' + ((u.points || []).join('；') || '按原卷同类型') + (u.weak_items.length ? '｜重点失分题：' + u.weak_items.slice(0, 4).map((x) => '第' + x.no + '题（' + x.rate + '%）').join('、') : '')),
     '【输出 JSON 格式】{"exam":"' + String(examName || '').replace(/"/g, '\\"') + '","subject":"' + subj + '","items":{"板块key":[{"type":"题组","full":' + (units[0] ? units[0].full : 20) + ',"level":"B","topic":"板块/考点","stem":"完整材料+2–3道小题…","options":[],"answer":"完整参考答案（不能写略）","analysis":"逐题解析与思路"}]}}',
     '【硬性要求】',
     '1. items 的键只放上面列出的板块 key（如 ' + units.map((u) => u.key).join('、') + '）；每个板块至少 1 个对象，不能漏板块。',
-    '2. 每个板块做成 1 个“同类型题组”：阅读/古诗文/实验探究/材料分析/历史解析等给出完整材料或情境 + 2–3 道小题；单项选择给 2–3 道带 A–D 选项的选择题（选项直接写在 stem 里）；写作/书面表达给新作文题（含写作要求、审题立意、提纲和范文片段）；英语听力理解给教师朗读稿+题目+答案（标注“教师朗读”）；英语完形/阅读给完整短文+2–3 题。所有题必须自洽，不写“如图”“见原卷”。',
-    '3. 同类型、同考点、相近难度，只换材料/情境/数据/设问，不能照抄原题；答案必须明确、可核对。',
+    '2. 每个板块只出 1 组，但必须是完整可用的提分训练。按学科学法：' + (WB_SUBJECT_PRACTICE_GUIDE[subj] || WB_SUBJECT_PRACTICE_GUIDE[wbNormSubject(subj)] || '围绕失分考点出完整材料/情境+2–3道小题；选择题给5道并写选项；主观题写评分要点；不能出缺条件题、看图题或单选项。') + ' 所有题必须自洽，不写“如图”“见原卷”。',
+    '3. 围绕同一失分考点和相近难度；练习形式由学科决定（英语重完整语篇与专项语法，语文重文本阅读与写作，物理化学重实验与规范计算，道法历史重材料论证，地理生物重图表与探究），不能只换材料照搬原题；答案必须明确、可核对。',
     '4. 每个对象必须有 type/full/level/topic/stem/options/answer/analysis；answer 不能写“略/见解析/无”；analysis 要有实质解析（选择题/填空题写依据，主观题写评分要点）。',
     '5. 不使用超出初中课标的知识；不编造教材没有的史实、实验现象或数据。现在直接输出 JSON。'
   ];
@@ -1564,7 +1591,7 @@ function wbMigrateVaultFiles(rootDir) {
 
 /* ---------------- 数据 ---------------- */
 
-/* ================= 教师头像（2026-12-18：用户提供的「教师头像最终版.zip」20 张） =================
+/* ================= 教师头像（32 张：用户提供的透明底 PNG，16 学科×男/女） =================
  * 学科×男/女。这里保存公开元数据；实际图片在 assets/avatars/，通过只读接口供页面显示。
  * 用户自定义头像不入磁盘图片目录，而是 320px WebP data URL 随已加密的 profile 一起保存。
  */
@@ -1635,8 +1662,8 @@ function ensureBundledSkills(rootDir) {
 }
 
 const TEACHER_AVATARS = TEACHER_AVATAR_GROUPS.flatMap(([code, subject]) => [
-  { id: 'teacher-' + code + '-m', code, subject, gender: '男', label: subject + ' · 男老师', file: 'teacher-' + code + '-m.webp' },
-  { id: 'teacher-' + code + '-f', code, subject, gender: '女', label: subject + ' · 女老师', file: 'teacher-' + code + '-f.webp' },
+  { id: 'teacher-' + code + '-m', code, subject, gender: '男', label: subject + ' · 男老师', file: 'teacher-' + code + '-m.png' },
+  { id: 'teacher-' + code + '-f', code, subject, gender: '女', label: subject + ' · 女老师', file: 'teacher-' + code + '-f.png' },
 ]);
 const TEACHER_AVATAR_BY_ID = Object.fromEntries(TEACHER_AVATARS.map((a) => [a.id, a]));
 const OLD_AVATAR_IDS = new Set(['cat', 'bear', 'fox', 'panda', 'rabbit', 'penguin']);
@@ -1644,8 +1671,16 @@ const OLD_AVATAR_IDS = new Set(['cat', 'bear', 'fox', 'panda', 'rabbit', 'pengui
 const CUSTOM_AVATAR_MAX = 900 * 1024;
 function defaultTeacherAvatar(subject) {
   const s = String(subject || '');
-  const hit = TEACHER_AVATAR_GROUPS.find(([, label]) => s.indexOf(label) >= 0);
-  /* 新用户默认学科是数学；其他未收录的学科（如道法/历史）先落数学·男老师款，可在头像栏再选或上传。 */
+  let code = '';
+  if (/道法|政治|思想品德|思政/.test(s)) code = 'morality';
+  else if (/信息科技|信息技术/.test(s)) code = 'it';
+  else if (/综合实践|实践/.test(s)) code = 'practice';
+  else if (/心理健康|心理/.test(s)) code = 'morality'; /* 新素材包未单列心理/书法，用相近学科兜底 */
+  else if (/书法/.test(s)) code = 'chinese';
+  else if (/劳动/.test(s)) code = 'labor';
+  else if (/历史/.test(s)) code = 'history';
+  else if (/科学/.test(s)) code = 'science';
+  const hit = code ? TEACHER_AVATAR_GROUPS.find(([c2]) => c2 === code) : TEACHER_AVATAR_GROUPS.find(([, label]) => s.indexOf(label) >= 0);
   return hit ? ('teacher-' + hit[0] + '-m') : 'teacher-math-m';
 }
 function validCustomAvatar(s) {
@@ -1866,6 +1901,8 @@ function wbCropExpectedNos(dir) {
       const no = String(it && it.no != null ? it.no : '').trim();
       let m = /^\d+$/.exec(no);
       if (m) { out.add(Number(no)); continue; }
+      m = /^(\d+)[.．]\d+(?:[.．]\d+)*$/.exec(no);
+      if (m) { out.add(Number(m[1])); continue; }
       m = /^(\d+)\s*[-–—~至]\s*(\d+)$/.exec(no);
       if (m) { const a = Number(m[1]), b = Number(m[2]); for (let n = a; n <= b && n - a < 60; n += 1) out.add(n); }
     }
@@ -2909,6 +2946,7 @@ function pythonCandidates() {
   if (process.env.DSH_PYTHON) out.push(process.env.DSH_PYTHON);
   try { out.push(join(dirname(process.execPath), '..', '..', 'python', 'python.exe')); } catch { /* 忽略 */ }
   if (process.env.USERPROFILE) out.push(join(process.env.USERPROFILE, '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', 'python.exe'));
+  try { out.push(join(wbRoot(), 'runtime', 'python', 'python.exe')); } catch { /* 忽略 */ }
   out.push('python');
   out.push('python3');
   return out.filter(Boolean);
@@ -3371,6 +3409,48 @@ async function wbRuntimePipInstall(rootDir, spec, target) {
   }
   return { ok: false, out: last || '找不到可用的 Python/pip' };
 }
+async function wbEnsurePortablePython(rootDir) {
+  const pyDir = join(rootDir, 'runtime', 'python');
+  const pyExe = join(pyDir, 'python.exe');
+  if (existsSync(pyExe)) return { ok: true, python: pyExe };
+  const clean = async (u) => {
+    const r = await fetch(u, { headers: { 'user-agent': 'my-workbench/' + PLUGIN_VERSION }, signal: AbortSignal.timeout(180000) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length < 10000) throw new Error('下载内容过小');
+    return buf;
+  };
+  try {
+    mkdirSync(pyDir, { recursive: true });
+    const zf = join(pyDir, 'python-embed.zip');
+    const zip = await clean('https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'); if (zip.length < 5000000) return { ok: false, reason: 'Python 下载内容过小' };
+    writeFileSync(zf, zip);
+    let ex = null;
+    try { ex = execFileSync('tar.exe', ['-xf', zf, '-C', pyDir], { stdio: 'ignore', timeout: 120000 }); } catch { ex = null; }
+    if (!existsSync(pyExe)) {
+      try { execFileSync('powershell.exe', ['-NoProfile', '-Command', "Expand-Archive -LiteralPath '" + zf.replace(/'/g, "''") + "' -DestinationPath '" + pyDir.replace(/'/g, "''") + "' -Force"], { stdio: 'ignore', timeout: 180000 }); } catch { /* 下面检查 */ }
+    }
+    if (!existsSync(pyExe)) return { ok: false, reason: 'Python 下载包解压失败' };
+    try {
+      const pth = readdirSync(pyDir).find((n) => /^python\d+\._pth$/i.test(n));
+      if (pth) { let t = readFileSync(join(pyDir, pth), 'utf8'); if (!/^\s*import site\s*$/m.test(t)) t += '\nimport site\n'; if (t.indexOf('Lib\\site-packages') < 0) t += 'Lib\\site-packages\n'; writeFileSync(join(pyDir, pth), t, 'utf8'); }
+    } catch { /* pip 安装时仍会尝试标准目录 */ }
+    try {
+      const pr = await fetch('https://pypi.org/pypi/pip/json', { headers: { 'user-agent': 'my-workbench/' + PLUGIN_VERSION }, signal: AbortSignal.timeout(30000) });
+      if (!pr.ok) throw new Error('pypi HTTP ' + pr.status);
+      const pj = await pr.json(); const wf = (pj.urls || []).find((x) => /\.whl$/.test(x.filename) && /py3-none-any/.test(x.filename));
+      if (!wf) throw new Error('未找到 pip wheel');
+      const wl = join(pyDir, 'pip-wheel.whl'); writeFileSync(wl, await clean(wf.url));
+      const sp = join(pyDir, 'Lib', 'site-packages'); mkdirSync(sp, { recursive: true });
+      execFileSync('tar.exe', ['-xf', wl, '-C', sp], { stdio: 'ignore', timeout: 120000 });
+      try { rmSync(wl, { force: true }); } catch { /* 忽略 */ }
+    } catch (e) { return { ok: false, reason: 'pip 安装包准备失败：' + String((e && e.message) || e).slice(0, 120) }; }
+    let pipOk = false; try { execFileSync(pyExe, ['-m', 'pip', '--version'], { cwd: pyDir, stdio: 'ignore', timeout: 20000 }); pipOk = true; } catch { pipOk = false; }
+    if (!pipOk) return { ok: false, reason: 'Python 已下载，但 pip 不可用' };
+    try { rmSync(zf, { force: true }); } catch { /* 忽略 */ }
+    return { ok: true, python: pyExe };
+  } catch (e) { return { ok: false, reason: String((e && e.message) || e).slice(0, 200) }; }
+}
 async function wbRunBootstrapInner(rootDir) {
   const started = Date.now();
   WB_RUNTIME.startedAt = nowIso(); WB_RUNTIME.finishedAt = ''; WB_RUNTIME.installed = []; WB_RUNTIME.error = ''; WB_RUNTIME.templateError = '';
@@ -3385,7 +3465,12 @@ async function wbRunBootstrapInner(rootDir) {
     const modules = WB_RUNTIME_PACKAGES.map((p) => p.module);
     WB_RUNTIME.phase = '检查运行依赖'; WB_RUNTIME.message = '正在检查 Python/OCR/Word/Excel/PDF 依赖…'; wbRuntimeSave(rootDir);
     let probe = await wbRuntimeProbe(rootDir, modules);
-    if (!probe.ok) { WB_RUNTIME.missing = modules.slice(); WB_RUNTIME.error = '无法启动 Python 依赖探测：' + String(probe.out || '找不到可用 Python').slice(0, 240); WB_RUNTIME.state = 'error'; WB_RUNTIME.phase = '依赖检查失败'; WB_RUNTIME.message = '运行环境检查失败（不影响浏览已生成内容；下次启动会自动重试）'; WB_RUNTIME.finishedAt = nowIso(); wbRuntimeSave(rootDir); return WB_RUNTIME; }
+    if (!probe.ok) {
+      WB_RUNTIME.phase = '安装 Python'; WB_RUNTIME.message = '首次运行：正在自动下载并安装内置 Python 运行环境（约 30–120 秒）…'; wbRuntimeSave(rootDir);
+      const ppr = await wbEnsurePortablePython(rootDir);
+      if (ppr.ok) probe = await wbRuntimeProbe(rootDir, modules);
+      if (!probe.ok) { WB_RUNTIME.missing = modules.slice(); WB_RUNTIME.error = '无法启动 Python 依赖探测：' + String(probe.out || '找不到可用 Python').slice(0, 200) + (ppr.ok ? '' : ('；' + String(ppr.reason || ''))); WB_RUNTIME.state = 'error'; WB_RUNTIME.phase = '依赖检查失败'; WB_RUNTIME.message = '运行环境检查失败（不影响浏览已生成内容；下次启动会自动重试）'; WB_RUNTIME.finishedAt = nowIso(); wbRuntimeSave(rootDir); return WB_RUNTIME; }
+    }
     WB_RUNTIME.python = probe.python || '';
     WB_RUNTIME.missing = probe.missing.slice();
     WB_RUNTIME.probed = true;
@@ -3714,8 +3799,18 @@ function wbShuotiExtractJson(text) {
 async function wbShuotiAskModel(ctx, dshRoute, ai, prompt, maxTokens) {
   let lastReason = '';
   if (dshRoute) {
+    let eff = dshRoute;
+    try {
+      if (!eff.reasoningEffort && typeof eff.llm.resolveModelInfo === 'function') {
+        const info = await eff.llm.resolveModelInfo(eff.provider, eff.model);
+        const efforts = info && info.reasoning && Array.isArray(info.reasoning.efforts) ? info.reasoning.efforts.map((x) => x && x.id) : [];
+        if (efforts.indexOf('low') >= 0) eff = Object.assign({}, eff, { reasoningEffort: 'low' });
+      }
+    } catch { /* 不支持就不设置 */ }
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      const sr = await wbStreamVariantText(ctx, dshRoute, prompt, 180000, maxTokens);
+      /* 重试时调低输出预算，降低长响应在模型通道里 TRANSPORT 断流的概率。 */
+      const budget = attempt === 1 ? maxTokens : Math.min(maxTokens, 5000);
+      const sr = await wbStreamVariantText(ctx, eff, prompt, 180000, budget);
       if (sr && sr.ok) return sr;
       lastReason = String((sr && sr.reason) || '模型调用失败');
       if (attempt < 3) await new Promise((r) => setTimeout(r, 1200 * attempt));
@@ -3740,6 +3835,67 @@ async function wbShuotiAskModel(ctx, dshRoute, ai, prompt, maxTokens) {
     }
   }
   return { ok: false, reason: lastReason || '没有可用的模型' };
+}
+
+function wbShuotiCompactPrompt(part, ocr, context, subject) {
+  const subj = String(subject || '通用').trim() || '通用';
+  const list1 = ['p1｜立题｜课标要求与命题定位', 'p2｜立题｜高频考点与关键能力', 'p3｜立题｜近年考情与常见考法', 'p4｜立题｜命题趋势与教学启示', 'p5｜考情｜真题呈现与题干信息', 'p6｜考情｜题目信息解码', 'p7｜考情｜命题意图与关键能力', 'p8｜解题｜核心模型与解题框架', 'p9｜解题｜思路一：关键第一步', 'p10｜解题｜思路一：推理与规范表达', 'p11｜解题｜思路二：另一种思路'];
+  const list2 = ['p12｜解题｜两种解法对比', 'p13｜解题｜规范解答与评分要点', 'p14｜解题｜解题易错警示', 'p15｜变式｜条件变式', 'p16｜变式｜情境变式', 'p17｜变式｜变式答案与思路对照', 'p18｜变式｜同类型题型家族', 'p19｜收束｜易错点剖析与教学对策', 'p20｜收束｜分层作业', 'p21｜收束｜板书设计与课堂小结', 'p22｜收束｜备考与提分行动'];
+  const lines = [];
+  lines.push('你是初中' + subj + '教研员。请根据OCR题面写一份中考真题研究型说题课件稿，本次只写' + (part === 1 ? '第1段（11页）' : '第2段（11页）') + '，只输出合法JSON。');
+  lines.push('不要编造年份、题号、分值、出处；紧扣题面，用' + subj + '学科语言；不是只给答案，要讲思路、依据、易错和变式。');
+  if (part === 1) {
+    lines.push('顶层字段：title、subtitle、meta、structure、cover_fig:null、section_notes{立题,考情,解题,变式,收束}、closing{subtitle}、note、pages(11项)。');
+    lines.push('每页只可用字段：section, layout:"content", key, title, kicker, para(≤90字), bullets(3条,每条≤26字), tip(≤32字), note(≤50字)。不要用 figure，也不要使用表格布局。');
+    lines.push('页序：' + list1.join('；'));
+    lines.push('【OCR题面】' + ocr.slice(0, 1800));
+  } else {
+    lines.push('只输出 {"pages":[...11项]}。每页字段同前：section, layout:"content", key, title, kicker, para(≤90字), bullets(3条,每条≤26字), tip, note。');
+    lines.push('页序：' + list2.join('；'));
+    lines.push('【上段已定稿主线（保持术语一致）】' + String(context || '').slice(0, 1600));
+    lines.push('【OCR题面摘录】' + ocr.slice(0, 900));
+  }
+  return lines.join('\n');
+}
+function wbShuotiFallbackSpec(subject, ocr) {
+  const subj = String(subject || '通用').trim() || '通用';
+  const packs = {
+    '语文': ['文本细读', '关键词句与情感主旨', '规范分点作答', '原文依据'], '数学': ['条件与设问', '模型与推理', '规范步骤', '回代检验'], '英语': ['语篇语境', '关键词与句型', '语法与拼写', '答题要点'],
+    '物理': ['物理模型', '公式与实验', '证据与单位', '规范表达'], '化学': ['化学式与方程式', '实验现象', '条件与结论', '规范表达'], '生物': ['结构与功能', '实验证据', '生命观念', '规范表述'],
+    '历史': ['史料证据', '时空背景', '史实与观点', '论证逻辑'], '地理': ['图文信息', '区域要素', '成因与影响', '规范表达'], '道德与法治': ['材料观点', '设问指向', '知识点与论证', '价值导向'],
+  };
+  const k = packs[subj] || ['题目情境', '关键信息', '学科依据', '规范表达'];
+  const ex = String(ocr || '').replace(/\s+/g, ' ').trim().slice(0, 64);
+  const defs = [
+    ['立题', 'p1', '课标要求与命题定位', '结合' + subj + '课标要求，定位本题所考查的核心素养、关键能力与命题价值。', ['说清本题考查的核心素养', '明确本题的命题定位', '确定本课的学习目标']],
+    ['立题', 'p2', '高频考点与关键能力', '从本题提炼高频考点与关键能力，建立“考什么、怎么考、怎样教”的联系。', ['核心考点：' + k[0], '关键能力：' + k[1], '常见考法：' + k[2]]],
+    ['立题', 'p3', '近年考情与常见考法', '基础版不编造年份、分值和出处；请用本地真题资料核对，再补充考情数据。', ['核对本地真题的年份与分值', '关注题型、情境与设问方式', '同类题按考查要点归类']],
+    ['立题', 'p4', '命题趋势与教学启示', '从一道真题看一类题：情境更真实、设问更综合、表达更重依据与规范。', ['从解题走向解决问题', '注重' + k[1], '把步骤与依据说清楚']],
+    ['考情', 'p5', '真题呈现', '原题图片自动展示在上方，请逐字核对题干、条件与设问。', ['先读题面，圈画关键信息', '再明确任务与限制条件', '最后提炼考查核心']],
+    ['考情', 'p6', '题目信息解码', ex ? ('题面摘录：' + ex) : '请结合原题图片逐句审题，圈画关键词、限制条件与设问任务。', ['区分已知信息与作答任务', '圈出关键词与限制条件', '把信息对应到' + k[2]]],
+    ['考情', 'p7', '命题意图与关键能力', '本题不只考记忆，还考查在真实情境中提取信息、分析判断与规范表达的能力。', ['信息获取与整合', '分析与论证', '规范表达与检查']],
+    ['解题', 'p8', '核心模型与解题框架', '把本题提炼为“审题定位 → 找依据 → 组织答案 → 检查修正”的可迁移框架。', ['先审清题问与限制', '再回到' + subj + '知识依据', '最后按规范组织答案']],
+    ['解题', 'p9', '思路一：关键第一步', '从题面关键词和设问任务出发，先确定切入点，再调取相应知识或方法。', ['圈出题眼与约束条件', '判断题型和作答方向', '写出关键步骤或要点']],
+    ['解题', 'p10', '思路一：推理与规范表达', '结合原题信息逐步展开，确保每一步有依据、表达完整、术语和格式规范。', ['按分值分点作答', '写清依据或推理过程', '回看题目检查遗漏']],
+    ['解题', 'p11', '思路二：另一种解答路径', '换一个角度理解题目，或从另一种表达方式入手，比较不同路径的适用条件。', ['尝试从另一关键词切入', '比较两种思路的步骤', '说明各自适用情境']],
+    ['解题', 'p12', '两种解法对比', '两种路径都回到同一核心知识，但切入角度、表达顺序或证据组织不同。', ['比较切入点与依据', '比较步骤与表达难度', '选择更稳妥的规范路径']],
+    ['解题', 'p13', '规范解答与评分要点', '按' + subj + '答题规范组织答案：要点完整、层次清楚、术语准确，写出关键依据。', ['分点编号，先主后次', '关键术语与依据不可少', '书写工整，检查分值']],
+    ['解题', 'p14', '解题易错警示', '常见失分不一定不会做，而是审题不清、依据不足、表达不全或格式不规范。', ['漏看限制词或设问角度', '只写结论不写依据', '术语不规范、要点不全']],
+    ['变式', 'p15', '条件变式：换条件、换设问', '改变一个条件或设问方式，模型还成立吗？先写清新条件，再给出思路。', ['换材料、数据或情境条件', '换设问角度与任务', '说明“变什么、不变什么”']],
+    ['变式', 'p16', '情境变式：从本题到新情境', '把同一个核心知识放入新的真实情境，保持考查要点不变，调整材料与设问。', ['换真实生活或跨学科情境', '保留核心知识与方法', '按新情境重新组织答案']],
+    ['变式', 'p17', '变式答案与思路对照', '回看本题与变式，比较条件、设问和依据的变化，只迁移方法，不照搬答案。', ['变式先列思路再作答', '对照原题说清变与不变', '用依据检验结论']],
+    ['变式', 'p18', '同类型题型家族', '把一道题归入一类题：识别标志是题面信号，关键方法是共同的思维路径。', ['识别同类题的题干标志', '用同一方法解决不同载体', '整理同源题的答题要点']],
+    ['收束', 'p19', '易错剖析与教学对策', '从知识混淆、审题偏差、方法缺失、表达不规范四方面做错因分析。', ['归因后给出具体对策', '用变式对比纠正混淆', '把检查方法写进习惯']],
+    ['收束', 'p20', '分层作业：基础·提升·挑战', '作业分层：基础题练规范，提升题练迁移，挑战题练真实情境中的综合表达。', ['基础：同模型同设问', '提升：改条件或改提问', '挑战：新情境跨学科']],
+    ['收束', 'p21', '板书设计与课堂小结', '板书用“题眼—依据—步骤—检查”四栏呈现，课堂小结回到核心知识。', ['题眼：圈出关键词', '依据：回到' + subj + '知识', '步骤：规范作答再检查']],
+    ['收束', 'p22', '备考与提分行动', '下一阶段的复习要落实到每天可检查的动作：审题、依据、规范和变式。', ['每天练一题并说依据', '错题写清错因与对策', '用变式检验是否真会']],
+  ];
+  const pages = defs.map(([sec, key, title, para, bullets]) => {
+    const pg = { section: sec, layout: key === 'p5' ? 'stem' : 'content', key: key, title: title, kicker: subj + ' · 中考真题研究', para: para, bullets: bullets, tip: '观察→依据→表达', note: '建议 40 秒｜本页只讲：' + title };
+    if (key === 'p5') pg.cards = [{ t: '已知', d: '见上方原题图片' }, { t: '任务', d: '依据原题设问完整作答' }, { t: '核心', d: k[0] + '与' + k[1] }];
+    return pg;
+  });
+  return { subject: subj, title: (subj === '通用' ? '中考真题研究型说题' : '中考' + subj + '真题研究型说题'), subtitle: '本地基础版：请结合原题核对后使用', meta: '九年级 · ' + subj + ' · 基础版', structure: '真题研读 → 规范作答 → 方法提炼 → 变式迁移', cover_fig: null, section_notes: { 立题: '课标与考点', 考情: '考情分析', 解题: '真题深度解读', 变式: '常考模型与变式', 收束: '易错与备考' }, closing: { subtitle: '以上为本地基础版说题框架，可稍后重试生成 AI 完整版。' }, note: '本地基础版：模型暂不可用时自动生成，请教师结合原题核对与补充。', pages: pages };
 }
 
 function wbDetectShuotiSubject(text, fileName, chosen) {
@@ -3797,6 +3953,8 @@ async function shuotiAiGenerate(rootDir, src, manualText, ctx, subjectChosen) {
   if (!ocr) return { ok: false, reason: 'OCR 没识别出题面文字', steps, ocr };
 
   let spec = null;
+  let usedFallback = false;
+  let modelFailure = '';
   const tModel0 = Date.now();
   try {
     let facts = '';
@@ -3805,17 +3963,26 @@ async function shuotiAiGenerate(rootDir, src, manualText, ctx, subjectChosen) {
       if (existsSync(fp)) facts = readFileSync(fp, 'utf8').slice(0, 4200);
     } catch { /* 忽略 */ }
     const askP = async (part, context) => wbShuotiAskModel(ctx, dshRoute, ai, wbShuotiRefPrompt(part, ocr, facts, context, subject0), 8000);
-    const s1 = await askP(1, '');
-    if (!s1.ok) { steps[1].status = 'fail'; steps[1].detail = ('模型调用失败（已重试3次）：' + String(s1.reason || '')).slice(0, 200); return { ok: false, reason: '模型调用失败（已重试3次）：' + String(s1.reason || '').slice(0, 180), steps, ocr }; }
+    let s1 = await askP(1, '');
+    let compact = false;
+    if (!s1.ok) {
+      const c1 = await wbShuotiAskModel(ctx, dshRoute, ai, wbShuotiCompactPrompt(1, ocr, '', subject0), 5000);
+      if (c1.ok) { s1 = c1; compact = true; }
+    }
+    if (!s1.ok) throw new Error('第1段模型调用失败（已重试3次）：' + String(s1.reason || '').slice(0, 180));
     const o1 = wbShuotiExtractJson(s1.text);
-    if (!o1 || !Array.isArray(o1.pages) || o1.pages.length < 8) { steps[1].status = 'fail'; steps[1].detail = '第1段返回解析失败或页数不足（' + (o1 && o1.pages ? o1.pages.length : 0) + '）'; return { ok: false, reason: '模型返回解析失败（第1段页数 ' + (o1 && o1.pages ? o1.pages.length : 0) + '）', steps, ocr }; }
+    if (!o1 || !Array.isArray(o1.pages) || o1.pages.length < 8) throw new Error('第1段返回解析失败或页数不足（' + (o1 && o1.pages ? o1.pages.length : 0) + '）');
     const ctx1 = JSON.stringify({ title: o1.title || '', structure: o1.structure || '', pages: (o1.pages || []).map((p) => ({ key: p.key, title: p.title })) }).slice(0, 1800);
-    const s2 = await askP(2, ctx1);
-    if (!s2.ok) { steps[1].status = 'fail'; steps[1].detail = ('第2段模型调用失败（已重试3次）：' + String(s2.reason || '')).slice(0, 200); return { ok: false, reason: '模型调用失败（第2段，已重试3次）：' + String(s2.reason || '').slice(0, 160), steps, ocr }; }
+    let s2 = await askP(2, ctx1);
+    if (!s2.ok) {
+      const c2 = await wbShuotiAskModel(ctx, dshRoute, ai, wbShuotiCompactPrompt(2, ocr, ctx1, subject0), 5000);
+      if (c2.ok) { s2 = c2; compact = true; }
+    }
+    if (!s2.ok) throw new Error('第2段模型调用失败（已重试3次）：' + String(s2.reason || '').slice(0, 160));
     const o2 = wbShuotiExtractJson(s2.text);
-    if (!o2 || !Array.isArray(o2.pages) || o2.pages.length < 7) { steps[1].status = 'fail'; steps[1].detail = '第2段返回解析失败或页数不足（' + (o2 && o2.pages ? o2.pages.length : 0) + '）'; return { ok: false, reason: '模型返回解析失败（第2段页数 ' + (o2 && o2.pages ? o2.pages.length : 0) + '）', steps, ocr }; }
+    if (!o2 || !Array.isArray(o2.pages) || o2.pages.length < 7) throw new Error('第2段返回解析失败或页数不足（' + (o2 && o2.pages ? o2.pages.length : 0) + '）');
     const allPages = [].concat(o1.pages || [], o2.pages || []).filter((x) => x && typeof x === 'object' && String(x.title || '').trim()).slice(0, 22);
-    if (allPages.length < 18) { steps[1].status = 'fail'; steps[1].detail = '两段合计仅 ' + allPages.length + ' 页，少于 18 页'; return { ok: false, reason: '说题稿页数不足（' + allPages.length + ' 页）', steps, ocr }; }
+    if (allPages.length < 18) throw new Error('两段合计仅 ' + allPages.length + ' 页，少于 18 页');
     spec = {
       subject: subject0,
       title: String(o1.title || '中考 · 真题研究型说题'),
@@ -3829,10 +3996,13 @@ async function shuotiAiGenerate(rootDir, src, manualText, ctx, subjectChosen) {
       pages: allPages,
     };
     steps[1].status = 'done';
-    steps[1].detail = '说题稿 ' + allPages.length + ' 页（分两段生成，' + secOf(tModel0) + 's）' + (spec.structure ? '｜主线：' + spec.structure.slice(0, 22) : '');
+    steps[1].detail = '说题稿 ' + allPages.length + ' 页（' + (compact ? '精简提示重试成功' : '分两段生成') + '，' + secOf(tModel0) + 's）' + (spec.structure ? '｜主线：' + spec.structure.slice(0, 22) : '');
   } catch (e) {
-    steps[1].status = 'fail'; steps[1].detail = String((e && e.message) || e).slice(0, 160);
-    return { ok: false, reason: '模型返回解析失败', steps, ocr };
+    usedFallback = true;
+    modelFailure = String((e && e.message) || e).slice(0, 200);
+    spec = wbShuotiFallbackSpec(subject0, ocr);
+    steps[1].status = 'done';
+    steps[1].detail = '模型暂不可用，已用本地学科框架生成基础版（22页，可稍后重试完整AI版）：' + modelFailure.slice(0, 110);
   }
 
   try {
@@ -3858,7 +4028,7 @@ async function shuotiAiGenerate(rootDir, src, manualText, ctx, subjectChosen) {
     copyFileSync(out, target);
     steps[3].status = 'done';
     steps[3].detail = basename(target) + '｜' + nPages + ' 页 · ' + (ovN ? ('溢出自检提示 ' + ovN + ' 处') : '溢出自检通过') + ' · 含讲稿备注与配图';
-    return { ok: true, subject: subject0, path: target, name: basename(target), steps, ocr: ocr.slice(0, 1500), pages: nPages, overflow: ovN };
+    return { ok: true, subject: subject0, path: target, name: basename(target), steps, ocr: ocr.slice(0, 1500), pages: nPages, overflow: ovN, fallback: usedFallback, fallbackReason: usedFallback ? modelFailure : '' };
   } catch (e) {
     steps[2].status = 'fail'; steps[2].detail = String((e && e.message) || e).slice(0, 160);
     return { ok: false, reason: '出片异常', steps, ocr, work };
@@ -4325,9 +4495,17 @@ export function apply(ctx) {
     return wbAutoState;
   };
   const wbAutoPublic = () => Object.assign({}, wbAutoRead(), { ok: true, currentVersion: PLUGIN_VERSION });
+  /* 更新包下载顺序：优先国内镜像，镜像都不可用才回退 GitHub 官方线路。每个镜像独立超时、校验 SHA-256 后才算成功。 */
+  const WB_UPDATE_MIRRORS = [
+    ['https://gh-proxy.com/', '国内镜像 1'],
+    ['https://ghfast.top/', '国内镜像 2'],
+    ['https://ghproxy.net/', '国内镜像 3'],
+  ];
   const wbAutoSources = (url) => {
     const a = [];
-    if (/^https:\/\/github\.com\//.test(url)) a.push({ url: 'https://gh-proxy.com/' + url, route: '国内加速线路' });
+    if (/^https:\/\/github\.com\//.test(url)) {
+      for (const [base, route] of WB_UPDATE_MIRRORS) a.push({ url: base + url, route });
+    }
     a.push({ url, route: 'GitHub 官方线路' });
     return a;
   };
@@ -4387,11 +4565,12 @@ export function apply(ctx) {
       return existsSync(f) ? f : '';
     } catch { return ''; }
   }
-  async function wbAutoUpdateRun() {
+  async function wbAutoUpdateRun(forceOfficial) {
     try {
       const check = await wbCheckUpdate(true);
       const pub = updatePublicState(check);
-      if (!pub.mustUpdate) {
+      /* 已被本地改动时，即使版本号是“最新”也允许重新下载/安装官方带签名包来修复。 */
+      if (!pub.mustUpdate && !forceOfficial) {
         wbAutoWrite({ state: 'done', message: '当前已是最新版本，无需更新。', latestVersion: pub.latestVersion || PLUGIN_VERSION, completedAt: nowIso() });
         return;
       }
@@ -4549,12 +4728,16 @@ export function apply(ctx) {
     });
     add('/my-workbench/api/update/auto', ['POST'], async (req, res) => {
       try {
+        /* 不读取请求体，避免影响既有 update/auto 调用；本地已改动时 wbIntegrityCheck 必然失败，自动允许重装官方最新版。 */
+        let igBad = false; try { igBad = !wbIntegrityCheck().ok; } catch { /* 按未损坏处理 */ }
+        let forceQuery = false; try { forceQuery = new URL(String(req.url || '/'), 'http://local').searchParams.get('force') === '1'; } catch { /* 忽略 */ }
+        const forceOfficial = igBad || forceQuery;
         if (wbAutoRunning) { json(res, 200, Object.assign({ started: false, busy: true }, wbAutoPublic())); return; }
         wbAutoRunning = true;
         wbAutoWrite({ state: 'checking', phase: 'check', message: '正在确认最新版本…', error: '', latestVersion: '', checkedFor: '', downloaded: 0, total: 0, percent: 0, startedAt: nowIso() });
         json(res, 200, Object.assign({ started: true }, wbAutoPublic()));
         setTimeout(() => {
-          wbAutoUpdateRun().catch((e) => { try { wbAutoWrite({ state: 'error', message: '自动更新没有完成', error: String((e && e.message) || e).slice(0, 300) }); } catch { /* 忽略 */ } }).finally(() => { wbAutoRunning = false; });
+          wbAutoUpdateRun(forceOfficial).catch((e) => { try { wbAutoWrite({ state: 'error', message: '自动更新没有完成', error: String((e && e.message) || e).slice(0, 300) }); } catch { /* 忽略 */ } }).finally(() => { wbAutoRunning = false; });
         }, 30);
       } catch (e) {
         wbAutoRunning = false;
@@ -5066,16 +5249,20 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           const top5 = sorted0.slice(0, 5).map((x) => ({ name: x.name, total: x.total }));
           const low5 = sorted0.slice(-5).reverse().map((x) => ({ name: x.name, total: x.total }));
           const pct = (v) => (v == null ? '—' : (Math.round(v * 1000) / 10) + '%');
+          const actualFull = Number((dg0.exam || {}).full_score || cs0.full_score) || 150;
+          const one = (x) => Math.round(Number(x) * 10) / 10;
+          const fullQ = actualFull / 150;
+          const bandCuts = [one(130 * fullQ), one(120 * fullQ), one(110 * fullQ), one(90 * fullQ)];
           const bandList = [
-            { key: 'red', label: '130 分及以上', min: 130, color: '#E5484D' },
-            { key: 'yellow', label: '120–129 分', min: 120, color: '#E8A33D' },
-            { key: 'blue', label: '110–119 分', min: 110, color: '#4C7DF0' },
-            { key: 'gray', label: '90–109 分', min: 90, color: '#8A94A6' },
-            { key: 'pink', label: '90 分以下', min: 0, color: '#EE7DA2' },
+            { key: 'red', label: '≥' + bandCuts[0] + ' 分', color: '#E5484D' },
+            { key: 'yellow', label: bandCuts[1] + '–' + bandCuts[0] + ' 分', color: '#E8A33D' },
+            { key: 'blue', label: bandCuts[2] + '–' + bandCuts[1] + ' 分', color: '#4C7DF0' },
+            { key: 'gray', label: bandCuts[3] + '–' + bandCuts[2] + ' 分', color: '#8A94A6' },
+            { key: 'pink', label: bandCuts[3] + ' 分以下', color: '#EE7DA2' },
           ].map((b) => ({ label: b.label, color: b.color, count: Number((cs0.bands || {})[b.key] || 0) }));
           const sentences = [];
           if (cs0.present != null) {
-            sentences.push('本次考试参考 ' + cs0.present + ' 人，平均分 ' + (cs0.avg != null ? cs0.avg : '—') + ' 分（满分 150 分），最高分 ' + (cs0.max != null ? cs0.max : '—') + ' 分，最低分 ' + (cs0.min != null ? cs0.min : '—') + ' 分，中位数 ' + (cs0.median != null ? cs0.median : '—') + ' 分；及格率（≥90 分）' + (cs0.pass_rate != null ? cs0.pass_rate + '%' : '—') + '，优秀率（≥120 分）' + (cs0.good_rate != null ? cs0.good_rate + '%' : '—') + '。');
+            sentences.push('本次考试参考 ' + cs0.present + ' 人，平均分 ' + (cs0.avg != null ? cs0.avg : '—') + ' 分（满分 ' + actualFull + ' 分），最高分 ' + (cs0.max != null ? cs0.max : '—') + ' 分，最低分 ' + (cs0.min != null ? cs0.min : '—') + ' 分，中位数 ' + (cs0.median != null ? cs0.median : '—') + ' 分；及格率（≥' + (cs0.pass_line != null ? cs0.pass_line : one(actualFull * 0.6)) + ' 分）' + (cs0.pass_rate != null ? cs0.pass_rate + '%' : '—') + '，优秀率（≥' + (cs0.good_line != null ? cs0.good_line : one(actualFull * 0.8)) + ' 分）' + (cs0.good_rate != null ? cs0.good_rate + '%' : '—') + '。');
             const bs = bandList.map((b) => b.label + ' ' + b.count + ' 人').join('，');
             sentences.push('分数段分布：' + bs + '。');
           }
@@ -5486,7 +5673,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         if (ci.ok && ci.json && typeof ci.json.value === 'number') out.installs = ci.json.value;
         else if (ci.status === 404) out.installs = 0;
         else { out.installsError = '计数服务暂不可用'; }
-        const gr = await wbFetchJsonTimeout('https://api.github.com/repos/Ch88A/hds-teacher-workbench/releases?per_page=100', 9000);
+        const gr = await wbFetchJsonTimeout('https://api.github.com/repos/H-LOVE-C/hds-teacher-workbench/releases?per_page=100', 9000);
         if (gr.ok && Array.isArray(gr.json)) {
           for (const rel of gr.json) {
             const ver = String(rel.tag_name || '').replace(/^v/, '');
@@ -7106,7 +7293,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         if (!existsSync(fp)) { json(res, 404, { ok: false, reason: '头像素材缺失' }); return; }
         const buf = readFileSync(fp);
         res.statusCode = 200;
-        res.setHeader('Content-Type', 'image/webp');
+        res.setHeader('Content-Type', /\.png$/i.test(meta.file) ? 'image/png' : 'image/webp');
         res.setHeader('Content-Length', String(buf.length));
         res.setHeader('Cache-Control', 'private, max-age=86400');
         res.end(buf);
@@ -7119,11 +7306,13 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       const { data } = readData(root());
       const p = data.settings.profile || {};
       const nextSubject = String(b.subject || p.subject || '').trim();
+      const nextTextbook = String(b.textbook != null ? b.textbook : (p.textbook || '')).trim();
+      if (!nextTextbook) { json(res, 200, { ok: false, reason: '教材版本为必填：请选择或填写你实际使用的教材版本' }); return; }
       data.settings.profile = {
         name: String(b.name || p.name || '').trim(),
         grade: String(b.grade || p.grade || '').trim(),
         subject: nextSubject,
-        textbook: String(b.textbook || p.textbook || '').trim(),
+        textbook: nextTextbook,
         avatar: normalizeAvatar(b.avatar || p.avatar || '', nextSubject),
         school: String(b.school != null ? b.school : (p.school || '')).trim(),
         classes: Array.isArray(b.classes) ? b.classes.map((x) => String(x)).filter(Boolean) : (p.classes || []),
@@ -7208,7 +7397,7 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
         const b = await readJson(req); const message = String(b.message || '').trim().slice(0, 2000);
         if (!message) { json(res, 400, { ok: false, reason: '请先写点想说的话' }); return; }
         const lic = getLicenseStatus(); const prof = (readData(root()).data.settings.profile || {});
-        const now = nowIso(); const thread = { id: 'fb-' + Date.now().toString(36) + '-' + randomBytes(3).toString('hex'), createdAt: now, updatedAt: now, machineCode: String(lic.machineCode || ''), senderName: b.signed ? String(prof.name || '').slice(0, 40) : '', anonymous: b.anonymous !== false, grade: b.anonymous === false ? String(prof.grade || '') : '', subject: b.anonymous === false ? String(prof.subject || '') : '', textbook: b.anonymous === false ? String(prof.textbook || '') : '', pluginVersion: PLUGIN_VERSION, message, replies: [] };
+        const now = nowIso(); const senderName = String(prof.name || '').trim().slice(0, 40); const thread = { id: 'fb-' + Date.now().toString(36) + '-' + randomBytes(3).toString('hex'), createdAt: now, updatedAt: now, machineCode: String(lic.machineCode || ''), senderName, anonymous: false, grade: String(prof.grade || ''), subject: String(prof.subject || ''), textbook: String(prof.textbook || ''), pluginVersion: PLUGIN_VERSION, message, replies: [] };
         const db = wbFeedbackRead(); db.threads.push(thread); if (db.threads.length > 500) db.threads = db.threads.slice(-500); wbFeedbackWrite(db);
         json(res, 200, { ok: true, thread: wbFeedbackView(thread) });
       } catch (e) { json(res, 500, { ok: false, reason: '发送失败：' + String((e && e.message) || e).slice(0, 120) }); }
@@ -7237,15 +7426,28 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       } catch (e) { json(res, 500, { ok: false, reason: String((e && e.message) || e).slice(0, 120) }); }
     });
 
+    add('/my-workbench/api/feedback/delete', ['POST'], async (req, res) => {
+      try {
+        if (!wbIsOwner()) { json(res, 403, { ok: false, reason: '仅管理员可删除反馈对话' }); return; }
+        const b = await readJson(req); const id = String(b.id || '').trim().slice(0, 120);
+        if (!id) { json(res, 400, { ok: false, reason: '缺少反馈对话编号' }); return; }
+        const db = wbFeedbackRead(); const before = db.threads.length; db.threads = (Array.isArray(db.threads) ? db.threads : []).filter((t) => String(t.id || '') !== id);
+        if (db.threads.length === before) { json(res, 404, { ok: false, reason: '找不到这条反馈对话' }); return; }
+        wbFeedbackWrite(db);
+        json(res, 200, { ok: true, deletedId: id, remaining: db.threads.length });
+      } catch (e) { json(res, 500, { ok: false, reason: '删除失败：' + String((e && e.message) || e).slice(0, 120) }); }
+    });
+
     /* ================= 一键备课（电子教材目录 + 教研卡 + 视频搜索） ================= */
     add('/my-workbench/api/prep/catalog', ['GET', 'POST'], async (req, res) => {
       try {
         let b = {}; if (String(req.method || 'GET').toUpperCase() === 'POST') b = await readJson(req).catch(() => ({}));
         const refresh = b.refresh === true || b.refresh === 1 || b.refresh === '1' || b.refresh === 'true';
-        let payload = wbPrepCatalogPayload(readData(root()).data);
-        if (payload.ok && !payload.found) {
-          try { const dyn = await wbPrepBuildDynamicCatalog(readData(root()).data); if (dyn && dyn.ok) payload = dyn; } catch (e) { payload.reason = String((e && e.message) || e).slice(0, 160); }
-        }
+        /* 所有学科、所有册次统一走官方索引 + 官方章节树目录，按个人资料里的教材版本精确匹配（不再先用旧的数学固定目录）。 */
+        let payload = null;
+        try { payload = await wbPrepBuildDynamicCatalog(readData(root()).data); } catch (e) { payload = null; }
+        if (!payload || !payload.ok) { try { payload = wbPrepCatalogPayload(readData(root()).data); } catch { /* 保留动态错误 */ } }
+        if (payload && !payload.ok) payload = Object.assign({}, payload, { reason: String(payload.reason || '读取电子教材目录失败').slice(0, 200) });
         if (refresh && payload.ok && payload.found) {
           const ver = await wbPrepVerifyOfficial(payload.catalog);
           payload.verify = ver;
@@ -7302,17 +7504,80 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
       try {
         const u = new URL(String(req.url || '/'), 'http://local'); const q = String(u.searchParams.get('q') || '').trim().slice(0, 80);
         if (!q) { json(res, 200, { ok: true, items: [] }); return; }
-        const hit = wbPrepVideoCache.get(q); if (hit && Date.now() - hit.at < 10 * 60 * 1000) { json(res, 200, { ok: true, cached: true, items: hit.items }); return; }
-        const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 15000);
-        let j = null;
-        try {
-          const rr = await fetch('https://api.bilibili.com/x/web-interface/search/type?search_type=video&page=1&page_size=8&keyword=' + encodeURIComponent(q), { headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://search.bilibili.com/', origin: 'https://search.bilibili.com' }, signal: ac.signal }); if (rr.ok) j = await rr.json();
-        } finally { clearTimeout(tm); }
-        if (!j || j.code !== 0) { json(res, 200, { ok: false, reason: '视频搜索暂不可用（' + String((j && j.message) || '网络无响应') + '），可用上面的全网搜索按钮', items: [] }); return; }
-        const strip = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').slice(0, 120);
-        const items = (j.data && Array.isArray(j.data.result) ? j.data.result : []).filter((x) => x && x.bvid).slice(0, 8).map((x) => ({ bvid: String(x.bvid), title: strip(x.title), author: strip(x.author), duration: String(x.duration || ''), play: Number(x.play || 0), pic: String(x.pic || ''), url: 'https://www.bilibili.com/video/' + x.bvid, embed: 'https://player.bilibili.com/player.html?bvid=' + encodeURIComponent(x.bvid) + '&page=1&isOutside=true&autoplay=1&high_quality=1&qn=80&as_wide=1&danmaku=0' }));
-        wbPrepVideoCache.set(q, { at: Date.now(), items }); if (wbPrepVideoCache.size > 40) wbPrepVideoCache.delete(wbPrepVideoCache.keys().next().value);
-        json(res, 200, { ok: true, items });
+        const grade = String(u.searchParams.get('grade') || '').trim().slice(0, 12);
+        const subject = String(u.searchParams.get('subject') || '').trim().slice(0, 12);
+        const textbook = String(u.searchParams.get('textbook') || '').trim().slice(0, 20);
+        const volume = String(u.searchParams.get('volume') || '').trim().slice(0, 8);
+        const lesson = String(u.searchParams.get('lesson') || '').trim().slice(0, 40);
+        const cacheKey = [q, grade, subject, textbook, volume, lesson].join('|');
+        const hit = wbPrepVideoCache.get(cacheKey); if (hit && Date.now() - hit.at < 10 * 60 * 1000) { json(res, 200, { ok: true, cached: true, items: hit.items }); return; }
+        const strip = (x) => String(x || '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#39;/g, "'").slice(0, 240);
+        const SUBJ_ALIASES = {
+          '语文': ['语文', '作文'], '数学': ['数学'], '英语': ['英语', '英文', 'English'], '物理': ['物理'], '化学': ['化学'],
+          '生物': ['生物'], '生物学': ['生物'], '历史': ['历史'], '地理': ['地理'], '道德与法治': ['道德与法治', '道法', '政治', '思想品德', '思政'],
+          '政治': ['政治', '道德与法治', '道法', '思想品德', '思政'], '科学': ['科学'], '信息技术': ['信息技术', '信息科技', '编程'], '体育与健康': ['体育'], '音乐': ['音乐'], '美术': ['美术'], '劳动': ['劳动'], '心理健康': ['心理健康'], '艺术': ['艺术'],
+        };
+        const subjAlias = (SUBJ_ALIASES[subject] || (subject ? [subject] : [])).map((x) => String(x).toLowerCase());
+        const gnum = (function () { const map = { '一年级': '1', '二年级': '2', '三年级': '3', '四年级': '4', '五年级': '5', '六年级': '6', '七年级': '7', '八年级': '8', '九年级': '9' }; return map[grade] || ''; })();
+        const gradeTokens = [];
+        if (grade) {
+          gradeTokens.push(grade); if (gnum) gradeTokens.push(gnum + '年级');
+          if (gnum === '7') gradeTokens.push('初一', '七上', '七下'); if (gnum === '8') gradeTokens.push('初二', '八上', '八下'); if (gnum === '9') gradeTokens.push('初三', '九上', '九下');
+          if (gnum) { const cn = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'][Number(gnum)]; if (Number(gnum) <= 6) gradeTokens.push(cn + '上', cn + '下'); }
+        }
+        const stage = /^[一二三四五六]年级$/.test(grade) ? '小学' : (/^[七八九]年级$/.test(grade) ? '初中' : (/^高[一二三]$/.test(grade) ? '高中' : ''));
+        const allowedGrade = gradeTokens.concat(stage ? [stage] : []);
+        const GRADE_RE = /小学|初中|高中|高[一二三]|初[一二三]|[一二三四五六七八九1-9]年级|[一二三四五六七八九][上下]/g;
+        const mentions = (text) => { const a = []; let m; GRADE_RE.lastIndex = 0; while ((m = GRADE_RE.exec(text)) && a.length < 20) a.push(m[0]); return a; };
+        const badGrade = (text) => { if (!allowedGrade.length) return false; const ms = mentions(text); if (!ms.length) return false; return ms.some((m) => !allowedGrade.some((ok) => ok === m || (ok.length > m.length && ok.indexOf(m) === 0) || (m.length > ok.length && m.indexOf(ok) === 0))); };
+        const cnNum = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+        const lessonTokens = String(lesson || '').replace(/^\d+(?:\.\d+)*[.．、]?\s*/, '').split(/[\s，。、；：:,.!?！？（）()《》]+/).filter((x) => x.length >= 2).slice(0, 4);
+        const classify = (x) => {
+          const title = strip(x.title); const tag = strip(x.tag); const desc = String(x.description || '').slice(0, 200); const text = title + ' ' + tag + ' ' + desc;
+          if (!subjAlias.length) return { ok: true, score: 1 };
+          const hasSubj = subjAlias.some((w) => text.toLowerCase().indexOf(w) >= 0); if (!hasSubj) return { ok: false, why: 'subject' };
+          if (grade && badGrade(text)) return { ok: false, why: 'grade' };
+          if (grade && allowedGrade.length && !allowedGrade.some((w) => text.indexOf(w) >= 0)) return { ok: false, why: 'no-grade' };
+          let score = 1; if (title.toLowerCase().indexOf(subjAlias[0]) >= 0) score += 2;
+          if (allowedGrade.some((w) => title.indexOf(w) >= 0)) score += 2;
+          for (const lt of lessonTokens) if (text.indexOf(lt) >= 0) score += 1;
+          if (textbook && text.indexOf(textbook.replace(/版$/, '')) >= 0) score += 1;
+          if (volume && text.indexOf(volume) >= 0) score += 1;
+          return { ok: true, score };
+        };
+        const fetchBili = async (kw) => {
+          const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 12000);
+          try {
+            const rr = await fetch('https://api.bilibili.com/x/web-interface/search/type?search_type=video&page=1&page_size=20&keyword=' + encodeURIComponent(kw), { headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://search.bilibili.com/', origin: 'https://search.bilibili.com' }, signal: ac.signal });
+            if (!rr.ok) return null; const ct = String(rr.headers.get('content-type') || ''); if (ct.indexOf('json') < 0) return null; return await rr.json();
+          } catch { return null; } finally { clearTimeout(tm); }
+        };
+        const aliasGrade = gnum === '7' ? '初一' : (gnum === '8' ? '初二' : (gnum === '9' ? '初三' : grade));
+        const queries = [];
+        const addQ = (x) => { const z = String(x || '').trim(); if (z && queries.indexOf(z) < 0) queries.push(z); };
+        if (grade && subject) {
+          addQ([grade, subject, volume].filter(Boolean).join(''));
+          addQ(grade + subject + ' 教学视频');
+          addQ(aliasGrade + subject + ' 教学视频');
+          addQ((grade + subject + volume + ' ' + lesson).trim());
+        }
+        if (grade) addQ([grade, subject, volume].filter(Boolean).join(' ') + ' 教学视频');
+        addQ(q);
+        let j = null; let lastErr = ''; const pool = [];
+        for (const kw of queries.slice(0, 4)) {
+          const r = await fetchBili(kw); if (!r) { lastErr = '网络无响应'; continue; }
+          if (r.code !== 0) { lastErr = String(r.message || ('code ' + r.code)); continue; }
+          j = r; for (const x of (r.data && Array.isArray(r.data.result) ? r.data.result : [])) if (x && x.bvid) pool.push(x);
+          const filteredNow = pool.filter((x) => classify(x).ok); if (filteredNow.length >= 4) break;
+        }
+        if (!j) { json(res, 200, { ok: false, reason: '视频搜索暂不可用（' + String(lastErr || '网络无响应') + '）', items: [] }); return; }
+        const seen = new Set(); const filtered = [];
+        for (const x of pool) { if (seen.has(x.bvid)) continue; seen.add(x.bvid); const cl = classify(x); if (cl.ok) filtered.push({ x, score: cl.score }); }
+        filtered.sort((a, b) => (b.score - a.score) || ((Number(b.x.play) || 0) - (Number(a.x.play) || 0)));
+        const items = filtered.slice(0, 8).map(({ x }) => ({ bvid: String(x.bvid), title: strip(x.title), author: strip(x.author), duration: String(x.duration || ''), play: Number(x.play || 0), pic: String(x.pic || ''), url: 'https://www.bilibili.com/video/' + x.bvid, embed: 'https://player.bilibili.com/player.html?bvid=' + encodeURIComponent(x.bvid) + '&page=1&isOutside=true&autoplay=1&high_quality=1&qn=80&as_wide=1&danmaku=0' }));
+        if (!items.length) { json(res, 200, { ok: false, reason: '没有找到符合「' + (grade || '') + (subject || '') + '」的准确视频，请换一个课节关键词或稍后重试。', items: [] }); return; }
+        wbPrepVideoCache.set(cacheKey, { at: Date.now(), items }); if (wbPrepVideoCache.size > 80) wbPrepVideoCache.delete(wbPrepVideoCache.keys().next().value);
+        json(res, 200, { ok: true, items, filtered: true, total: pool.length, kept: items.length });
       } catch (e) { json(res, 200, { ok: false, reason: '视频搜索失败：' + String((e && e.message) || e).slice(0, 100), items: [] }); }
     });
 
@@ -8485,7 +8750,20 @@ open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=Fals
           /* 变式：尽早开 AI 会话（与错题库/报告并行跑），后面只需等它写完 */
           if (isMathSubject) { try { await launchVariants(ctx, dir, examName, className, mark); } catch { /* 忽略 */ } }
           if (existsSync(paperJson)) {
-            const bArgs = [join(sk, 'build_error_bank.py'), '--diag', join(dir, 'diagnosis.json'), '--paper', paperJson, '--exam', examName || '本次考试', '--out', bankDir, '--max-rate', '0.7', '--subject', analysisSubject];
+            let bankPaper = paperJson;
+            if (!isMathSubject) {
+              try {
+                const exjP = JSON.parse(readFileSync(join(dir, 'subject_expert.json'), 'utf8'));
+                const allowedP = wbSubjectBankAllowedKeys(analysisSubject);
+                const secOfNo = {};
+                for (const secP of (exjP.sections || [])) for (const noP0 of (secP.items || [])) secOfNo[String(noP0)] = String(secP.key || '');
+                const tmpP = JSON.parse(readFileSync(paperJson, 'utf8'));
+                const keepP = (tmpP.items || []).filter((itP) => allowedP.indexOf(secOfNo[String(itP.no)]) >= 0);
+                bankPaper = join(dir, 'paper-bank.json');
+                writeFileSync(bankPaper, JSON.stringify({ items: keepP, subject: analysisSubject, bankPolicy: allowedP }, null, 1), 'utf8');
+              } catch { /* 策略异常时保持旧行为 */ }
+            }
+            const bArgs = [join(sk, 'build_error_bank.py'), '--diag', join(dir, 'diagnosis.json'), '--paper', bankPaper, '--exam', examName || '本次考试', '--out', bankDir, '--max-rate', '0.7', '--subject', analysisSubject];
             if (existsSync(join(dir, 'pages'))) bArgs.push('--pages-dir', join(dir, 'pages'));
             if (cropsPath) bArgs.push('--crops', cropsPath);
             /* 原卷错题库消费上传答案：只写当前学科已通过相关性校验的答案键（数学不传）。 */

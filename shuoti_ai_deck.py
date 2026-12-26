@@ -500,8 +500,8 @@ def render_content(s, pg):
 def render_cover(s, sp):
     rect(s, M, 1.42, 0.065, 1.60, fill=GREEN)
     textbox(s, M + 0.24, 1.30, 7.2, 0.36,
-            [P(R('初中数学 · 中考说题', size=15, bold=True, color=GREEN), size=15)])
-    title = str(sp.get('title') or '中考数学 · 说题')
+            [P(R(SUBJ_TAG, size=15, bold=True, color=GREEN), size=15)])
+    title = str(sp.get('title') or ('中考' + (SUBJECT_NAME if SUBJECT_NAME != '通用' else '') + ' · 说题'))
     tsize = 40 if len(title) <= 10 else (34 if len(title) <= 15 else 30)
     textbox(s, M + 0.24, 1.74, 7.2, 1.55,
             [P(R(title, size=tsize, bold=True, color=DEEP), size=tsize, line=1.18)],
@@ -545,12 +545,14 @@ def render_closing(s, sp):
         textbox(s, 1.18, 4.40, 10.2, 0.90,
                 [P(R(sub, size=18, color=RGBColor(0xD3, 0xDF, 0xEF)), size=18, line=1.5)])
     textbox(s, 1.18, 6.25, 8.0, 0.34,
-            [P(R('初中数学 · 中考说题', size=12, color=RGBColor(0x9D, 0xB8, 0xDC)), size=12)])
+            [P(R(SUBJ_TAG, size=12, color=RGBColor(0x9D, 0xB8, 0xDC)), size=12)])
     textbox(s, 11.50, 6.98, 1.0, 0.28,
             [P(R('%02d' % PAGE['n'], size=10, color=RGBColor(0x9D, 0xB8, 0xDC), latin=FONT), size=10)], latin=FONT)
 
 # ---------------- 主流程 ----------------
 spec = json.load(open(SLIDES_JSON, encoding='utf-8'))
+SUBJECT_NAME = str(spec.get('subject') or '通用').strip() or '通用'
+SUBJ_TAG = ('初中' + SUBJECT_NAME + ' · 中考说题') if SUBJECT_NAME != '通用' else '初中 · 中考说题'
 STEM_IMG = ''
 if SRC_IMG and os.path.exists(SRC_IMG):
     ext = os.path.splitext(SRC_IMG)[1] or '.png'

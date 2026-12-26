@@ -11,7 +11,7 @@ export const WB_RUNTIME_PACKAGES = [
   { module: 'rapidocr_onnxruntime', spec: 'rapidocr_onnxruntime' },
 ];
 
-export const TEACHER_AVATAR_GROUPS = [['chinese','语文'],['math','数学'],['english','英语'],['physics','物理'],['chemistry','化学'],['biology','生物'],['geography','地理'],['music','音乐'],['art','美术'],['pe','体育']];
+export const TEACHER_AVATAR_GROUPS = [['chinese','语文'],['math','数学'],['english','英语'],['physics','物理'],['chemistry','化学'],['biology','生物'],['geography','地理'],['music','音乐'],['art','美术'],['pe','体育'],['morality','道德与法治'],['history','历史'],['science','科学'],['it','信息科技'],['labor','劳动'],['practice','综合实践']];
 
 export const SHEETS_JOB = { running: false, startedAt: 0, finishedAt: 0, examGuid: '', examName: '', classId: '', className: '', subject: '', total: 0, done: 0, files: [], failed: [], error: '' };
 
@@ -27,11 +27,11 @@ export const WB_LESSON_TEMPLATE_SHA256 = 'b7a32456b35fd174acf1f84e4817a8cad8d785
 
 export const WB_LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
 
-export const WB_INSTALL_COUNTER_KEY = 'Ch88A/hds-teacher-workbench-users-v1';
+export const WB_INSTALL_COUNTER_KEY = 'H-LOVE-C/hds-teacher-workbench-users-v1';
 
 export const WB_INSTALL_COUNTER_BASE = 'https://abacus.jasoncameron.dev';
 
-export const UPDATE_REPO = 'Ch88A/hds-teacher-workbench';
+export const UPDATE_REPO = 'H-LOVE-C/hds-teacher-workbench';
 
 export const CUSTOM_AVATAR_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 

@@ -10,6 +10,8 @@ import argparse, json, os, re, sys, datetime
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
+BANK_KEYS = {'英语': ['single', 'vocab'], '语文': ['accumulate'], '物理': ['basic', 'choice'], '化学': ['choice', 'fill'], '道德与法治': ['choice'], '道法': ['choice'], '政治': ['choice'], '历史': ['choice'], '地理': ['choice'], '生物': ['choice']}
+
 def load(p, default=None):
     try:
         with open(p, 'r', encoding='utf-8-sig') as f: return json.load(f)
@@ -38,6 +40,7 @@ def main(argv=None):
         sec_by_key[str(sec.get('key'))] = sec
         for no in (sec.get('items') or []):
             item_sec[str(no)] = sec
+    allowed_keys = BANK_KEYS.get(str(subj).strip()) or ['choice']
     students = [s for s in (sc.get('students') or []) if not s.get('absent')]
     dg_students = {str(x.get('name')): x for x in (dg.get('students') or [])}
     answer_map = {}
@@ -50,8 +53,10 @@ def main(argv=None):
         if rate is None or float(rate) > a.max_rate:
             continue
         no = str(it.get('no'))
-        full = float(it.get('full') or full_map.get(no) or 0)
         sec = item_sec.get(no, {})
+        if str(sec.get('key') or '') not in allowed_keys:
+            continue
+        full = float(it.get('full') or full_map.get(no) or 0)
         label = str(sec.get('label') or it.get('topic') or '未标注板块')
         key = str(sec.get('key') or '')
         lost_rows = []
@@ -72,7 +77,7 @@ def main(argv=None):
         ans = answer_map.get(no, '')
         info = (f"第{no}题 · {label}\n"
                 f"题型：{it.get('type') or '—'}｜满分：{full:g} 分｜班级得分率：{round(float(rate) * 100, 1)}%｜零分 {sum(1 for x in lost_rows if x['got'] <= 0)} 人｜失分 {sum(x['lost'] for x in lost_rows):g} 分\n"
-                f"说明：{subj}学科未做原卷裁图，题干请对照原卷；本题已归入「{label}」错题，可在同类型变式题组中做同考点训练。" + (('\n参考答案：' + ans[:500]) if ans else ''))
+                f"说明：{subj}学科本卡只收录可独立成题的失分点；题干请对照原卷，本题已归入「{label}」错题，可在学科专项训练中做同考点训练。" + (('\n参考答案：' + ans[:500]) if ans else ''))
         card = {'no': no, 'topic': label, 'type': it.get('type') or '', 'full': full, 'class_rate': float(rate), 'avg': round(full * float(rate), 2), 'students': lost_rows[:20], 'lost_students': len(lost_rows), 'lost_points_total': round(sum(x['lost'] for x in lost_rows), 2), 'image': '', 'text': info, 'text_kind': 'info', 'section_key': key, 'section': label, 'subject': subj, 'examName': exam, 'answer': ans, 'answer_source': ('上传答案' if ans else '')}
         cards.append(card)
     out = a.out

@@ -1,19 +1,19 @@
 {
   "name": "hds-teacher-workbench",
-  "version": "2.13.27",
+  "version": "2.13.59",
   "private": false,
   "type": "module",
   "engines": {
     "dsh": "^0.3.0-rc.4"
   },
   "description": "HDS教师工作台：面向教师的本地教学工作台（课程表、学生信息、成绩分析、错题库、教案与说题；需授权激活）",
-  "homepage": "https://github.com/Ch88A/hds-teacher-workbench#readme",
+  "homepage": "https://github.com/H-LOVE-C/hds-teacher-workbench#readme",
   "bugs": {
-    "url": "https://github.com/Ch88A/hds-teacher-workbench/issues"
+    "url": "https://github.com/H-LOVE-C/hds-teacher-workbench/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Ch88A/hds-teacher-workbench.git"
+    "url": "git+https://github.com/H-LOVE-C/hds-teacher-workbench.git"
   },
   "exports": {
     ".": "./index.js",
@@ -60,7 +60,8 @@
     "client.feedback.js",
     "client.backup.js",
     "client.styles.js",
-    "client.prep.js"
+    "client.prep.js",
+    "integrity.sig"
   ],
   "dsh": {
     "bundle": {
@@ -82,7 +83,7 @@
     "gradebook",
     "lesson-planning"
   ],
-  "hdsOfficialVersion": "2.13.27",
+  "hdsOfficialVersion": "2.13.59",
   "scripts": {
     "test": "node test/run-regression.mjs",
     "check": "node scripts/release-check.mjs"

@@ -125,7 +125,7 @@ window.__ModuleLoader__.load({
     
           useEffect(() => {
             if (!selItem) return;
-            setVq([profTag, selVol && selVol.volume, String(selItem.title || '').replace(/^\d+(?:\.\d+)*[.．、]?\s*/, '')].filter(Boolean).join(' ') + ' 教学示范课 优质课');
+            setVq([prof.grade, prof.subject, selVol && selVol.volume].filter(Boolean).join('') + (String(selItem.title || '').replace(/^\d+(?:\.\d+)*[.．、]?\s*/, '') ? ' ' + String(selItem.title || '').replace(/^\d+(?:\.\d+)*[.．、]?\s*/, '') : '') + ' 教学视频');
             setVideos([]); setVideosErr(''); setVideo(null);
           }, [itemId]);
     
@@ -137,9 +137,11 @@ window.__ModuleLoader__.load({
             setTimeout(() => { try { const el = document.getElementById('wb-prep-book-anchor'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) { /* 忽略 */ } }, 120);
           }
           function changeVol(v) {
-            setBookId(v.id); setOpenCh({}); const ch = (v.chapters || [])[0]; const it = ch ? ((ch.items || []).find((x) => x.kind === 'section') || (ch.items || [])[0]) : null;
-            if (ch) { setOpenCh({ [ch.id]: true }); setDirCh(ch.id); }
-            if (it) { setItemId(it.id); setBookPage(Number(it.page || 1) + Number(v.pageOffset || 0)); } else { setItemId(''); setBookPage(1); }
+            const ch = (v.chapters || [])[0]; const it = ch ? ((ch.items || []).find((x) => x.kind === 'section') || (ch.items || [])[0]) : null;
+            if (ch && it) { selectItem(v, ch, it); return; }
+            setBookId(v.id); setOpenCh({}); setDirCh(ch ? ch.id : '');
+            if (ch) setOpenCh({ [ch.id]: true });
+            setItemId(it ? it.id : ''); setBookPage(it ? Number(it.page || 1) + Number(v.pageOffset || 0) : 1); setShowDir(false);
           }
           async function refreshCatalog() {
             if (verifying) return; setVerifying(true); setVerifyMsg('');
@@ -153,7 +155,10 @@ window.__ModuleLoader__.load({
           async function searchVideos() {
             const q0 = String(vq || '').trim(); if (!q0 || videosLoad) return;
             setVideosLoad(true); setVideosErr('');
-            try { const r = await actions.getRaw('prep/videos?q=' + encodeURIComponent(q0)); if (r && r.ok) setVideos(r.items || []); else { setVideos([]); setVideosErr((r && r.reason) || '视频搜索失败'); } }
+            try {
+              const url = 'prep/videos?q=' + encodeURIComponent(q0) + '&grade=' + encodeURIComponent(prof.grade || '') + '&subject=' + encodeURIComponent(prof.subject || '') + '&textbook=' + encodeURIComponent(tbLabel || '') + '&volume=' + encodeURIComponent(String((selVol && selVol.volume) || '')) + '&lesson=' + encodeURIComponent(String((selItem && selItem.title) || ''));
+              const r = await actions.getRaw(url); if (r && r.ok) setVideos(r.items || []); else { setVideos([]); setVideosErr((r && r.reason) || '视频搜索失败'); }
+            }
             catch (e) { setVideosErr(String((e && e.message) || e)); }
             finally { setVideosLoad(false); }
           }
@@ -292,7 +297,7 @@ window.__ModuleLoader__.load({
             const dirChapters = selVol ? (selVol.chapters || []) : [];
             const dirChNow = dirChapters.find((x) => x.id === dirCh) || selCh || dirChapters[0] || null;
             const chapterTabs = h('div', { className: 'wb-prep-chaptertabs' }, dirChapters.map((ch) =>
-              h('button', { key: ch.id, type: 'button', className: 'wb-prep-chaptertab' + (dirChNow && ch.id === dirChNow.id ? ' on' : ''), onClick: () => setDirCh(ch.id) }, ch.title)));
+              h('button', { key: ch.id, type: 'button', className: 'wb-prep-chaptertab' + (dirChNow && ch.id === dirChNow.id ? ' on' : ''), title: '点击直接跳到本章第一课', onClick: () => { const first = (ch.items || []).find((x) => x.kind === 'section') || (ch.items || [])[0]; if (first) selectItem(selVol, ch, first); else setDirCh(ch.id); } }, ch.title)));
             const lessonTiles = dirChNow ? h('div', { className: 'wb-prep-lesson-tiles' }, (dirChNow.items || []).map((it) =>
               h('button', { key: it.id, type: 'button', className: 'wb-prep-lessontile' + (it.id === itemId ? ' on' : '') + (it.kind !== 'section' ? ' aux' : ''), onClick: () => selectItem(selVol, dirChNow, it) },
                 h('span', { className: 'wb-prep-lesstitle' }, it.title),
@@ -410,7 +415,7 @@ window.__ModuleLoader__.load({
             const dirModal = showDir ? h('div', { className: 'wb-prep-dirbackdrop', onClick: (e) => { if (e.target === e.currentTarget) setShowDir(false); } },
               h('div', { className: 'wb-prep-dirmodal' },
                 h('div', { className: 'wb-prep-dirhead' },
-                  h('div', { style: { flex: '1 1 300px' } }, h('div', { style: { fontSize: '18px', fontWeight: 800, color: '#173d44' } }, '📚 选择电子教材课题'), h('div', { className: 'wb-prep-note' }, '选择册次 → 章节 → 课节；点课节会立即翻开课本并转到该页。')),
+                  h('div', { style: { flex: '1 1 300px' } }, h('div', { style: { fontSize: '18px', fontWeight: 800, color: '#173d44' } }, '📚 选择电子教材课题'), h('div', { className: 'wb-prep-note' }, '点册次、章节或课节都会立即翻开对应课本页并跳转，不用二次点击。')),
                   h('button', { type: 'button', className: 'wb-prep-resbtn', onClick: () => setShowDir(false) }, '✕ 关闭'),
                 ),
                 h('div', { className: 'wb-prep-dirhead', style: { marginTop: '8px' } }, h('div', { style: { flex: '1 1 auto' } }, h('span', { className: 'wb-prep-note' }, '册次：')), h('div', { className: 'wb-prep-vols', style: { marginBottom: 0, flex: '0 0 auto' } }, vlist)),

@@ -188,6 +188,10 @@ def main(argv=None):
                     targets = []
             elif os.path.exists(os.path.join(qdir, f'第{no}题.json')):
                 targets = [str(no)]
+            elif os.path.isdir(qdir) and re.match(r'^\d+$', str(no)):
+                # 道法/语文等主观题按 14.1、14.2 计分，pdf 裁图键是父题号 14：把整题图挂到各小问卡。
+                pref = f'第{no}.'
+                targets = [n[1:n.index('题.json')] for n in os.listdir(qdir) if n.startswith(pref) and n.endswith('题.json')]
             if not targets:
                 continue
             box = c.get('box') if isinstance(c, dict) else c

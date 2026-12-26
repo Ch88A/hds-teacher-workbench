@@ -23,6 +23,18 @@ from pathlib import Path
 
 import color_bands as cb
 
+def band_label_scaled(b, full):
+    q = float(full or 150) / 150.0
+    fmt = lambda v: f"{round(v * q, 1):g}"
+    lo, hi = b.get('lo'), b.get('hi')
+    if lo is not None and hi is not None:
+        return fmt(lo) + '–' + fmt(hi - 0.1)
+    if lo is not None:
+        return '≥' + fmt(lo)
+    if hi is not None:
+        return '<' + fmt(hi)
+    return str(b.get('label') or '')
+
 try:
     from docx import Document
     from docx.enum.section import WD_ORIENT
@@ -532,7 +544,7 @@ def build_docx(d, manifest, commentary, out, class_paper=None, english_expert=No
         c0 = t.rows[0].cells[i]
         c0.width = Cm(3.2)
         shade(c0, b["fill"])
-        cell_text(c0, b["label"], size=9, bold=True,
+        cell_text(c0, band_label_scaled(b, full), size=9, bold=True,
                   color=RGBColor.from_string(b["font"]), align="center")
         c1 = t.rows[1].cells[i]
         c1.width = Cm(3.2)
@@ -760,7 +772,7 @@ def build_docx(d, manifest, commentary, out, class_paper=None, english_expert=No
 
     # 说明
     h1(doc, "说明")
-    para(doc, "1. 颜色只表示总分所处区间（≥130 红、120–129 黄、110–119 蓝、90–109 灰、<90 粉），不代表好坏评价。",
+    para(doc, "1. 颜色只表示总分所处区间（" + "、".join(band_label_scaled(b, full) + " " + b["name"] for b in cb.BANDS) + "），不代表好坏评价。",
          BODY, 8.5, False, GRAY, after=2)
     para(doc, "2. 「薄弱知识点」判定 = 个人得分率偏低 / 与班级同知识点差距≥20% / 高得分率题却失分，三者取权重排序，不是简单看低分。",
          BODY, 8.5, False, GRAY, after=2)
@@ -1536,7 +1548,7 @@ def build_xlsx(d, manifest, out, class_paper=None, student_specs=None,
         ws4.append([k, v])
     ws4.append(["分段人数", ""])
     for b in cb.BANDS:
-        ws4.append([f"{b['label']}（{b['name']}）", cs.get("bands", {}).get(b["key"], 0)])
+        ws4.append([f"{band_label_scaled(b, full)}（{b['name']}）", cs.get("bands", {}).get(b["key"], 0)])
         r = ws4.max_row
         c = ws4.cell(row=r, column=2)
         c.fill = PatternFill("solid", start_color=b["fill"])

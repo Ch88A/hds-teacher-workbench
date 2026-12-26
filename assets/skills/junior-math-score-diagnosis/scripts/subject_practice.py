@@ -89,6 +89,18 @@ def render_variant(doc, v, with_answer=True, start_no=1):
         for _ in range(4):
             para(doc, ' ', 10.5, False, None, None, 6)
 
+BANK_KEYS = {'英语': ['single', 'vocab'], '语文': ['accumulate'], '物理': ['basic', 'choice'], '化学': ['choice', 'fill'], '道德与法治': ['choice'], '道法': ['choice'], '政治': ['choice'], '历史': ['choice'], '地理': ['choice'], '生物': ['choice']}
+SUBJECT_STRATEGY = {
+ '英语': '阅读/完形用完整新语篇+全套小题；单选做语法微专题；写作按审题—提纲—范文片段。',
+ '语文': '阅读给完整新文本+3–4题；古诗文给完整选文；积累做字词病句微练；写作给审题提纲。',
+ '物理': '实验探究与综合计算给完整情境；基础/选择做概念与单位微练。',
+ '化学': '化学用语、实验探究与方程式计算给完整情境；选择做易混辨析。',
+ '道法': '材料分析给完整时政/生活材料+多问；按观点+材料+结论规范表达。',
+ '历史': '材料解析给完整史料+分层设问；观点探究给史实提纲与论证要求。',
+ '地理': '区域综合题给完整文字/表格情境+多问；训练区域认知与综合思维。',
+ '生物': '实验/生理题给完整资料与数据+多问；训练变量、对照、结论规范。',
+}
+
 def _crop_paths(d, no):
     """返回该失分题的原题裁图：优先 q<题号>.png；合并题号兼容 q16-20.png，否则取 q16..q20.png。"""
     base = os.path.join(d, 'crops')
@@ -130,8 +142,8 @@ def render_originals(doc, items, d):
     lost = [it for it in (items or []) if isinstance(it, dict) and float(it.get('lost') or 0) > 0]
     if not lost:
         return
-    para(doc, '一、原题重做（先独立重做原卷失分题）', 14, True, (31, 59, 87), None, 4)
-    para(doc, '以下是你本次考试失分的原题，共 ' + str(len(lost)) + ' 题。先遮住答案独立重做，再完成后面的同类型变式。', 9.5, False, (100, 100, 100), None, 6)
+    para(doc, '一、原题重做（仅精选可独立成题的失分点）', 14, True, (31, 59, 87), None, 4)
+    para(doc, '以下为适合整题重做的精选失分题，共 ' + str(len(lost)) + ' 题。先遮住答案独立重做；阅读、完形、实验、材料、写作等需要完整情境的板块，不按单个选项入错题库，请看后面的学科专项训练。', 9.5, False, (100, 100, 100), None, 6)
     for i, it in enumerate(lost, 1):
         no = str(it.get('no') or '').strip()
         topic = str(it.get('topic') or '').strip()
@@ -228,6 +240,11 @@ def main(argv=None):
     cls = a.class_name or ''
     sections = expert.get('sections') or []
     by_key = {str(s.get('key')): s for s in sections}
+    bank_keys = BANK_KEYS.get(str(subj).strip()) or ['choice']
+    no_key = {}
+    for s in sections:
+        for no in (s.get('items') or []):
+            no_key[str(no)] = str(s.get('key') or '')
     ordered = []
     for s in (expert.get('priority_sections') or []):
         k = str(s.get('key'))
@@ -247,9 +264,9 @@ def main(argv=None):
     files = []
     teach_name = '同类型变式题组-教师版.docx'
     stud_name = '同类型变式练习-学生版.docx'
-    teacher_doc = make_doc(subj + ' · 同类型变式题组（教师版）', subtitle, ordered, items, True, '按本班失分最重板块生成｜同类型变式，不是原题｜答案与解析仅供教师使用', class_name=cls, exam=exam)
+    teacher_doc = make_doc(subj + ' · 学科提分专项训练（教师版）', subtitle, ordered, items, True, '按本班失分最重板块生成｜按学科专家设计的提分任务，不是原题｜答案与解析仅供教师使用', class_name=cls, exam=exam)
     tp = os.path.join(out_dir, teach_name); teacher_doc.save(tp); files.append(teach_name)
-    student_doc = make_doc(subj + ' · 同类型变式练习（学生版）', subtitle, ordered, items, False, '先独立完成，再对照教师版答案订正', class_name=cls, exam=exam)
+    student_doc = make_doc(subj + ' · 学科提分专项训练（学生版）', subtitle, ordered, items, False, '先独立完成，再对照教师版答案订正', class_name=cls, exam=exam)
     sp = os.path.join(out_dir, stud_name); student_doc.save(sp); files.append(stud_name)
     # 按学生薄弱板块生成个人练习
     per = []
@@ -274,8 +291,9 @@ def main(argv=None):
             continue
         weak_line = '本次薄弱板块：' + '、'.join(str(w.get('section')) + ('（' + str(w.get('rate')) + '%）' if w.get('rate') is not None else '') for w in (st.get('weak_sections') or [])[:3]) if st.get('weak_sections') else ''
         dstu = diag_by_name.get(nm) or {}
-        original_items = dstu.get('lost_items') or []
-        doc = make_doc(subj + ' · 学生补弱练习（个人版）', subtitle, pick, items, False, '先独立重做原卷失分题，再练同类型变式；做完对照教师版订正', class_name=cls, exam=exam, weak_line=weak_line, original_items=original_items, data_dir=d)
+        all_lost = dstu.get('lost_items') or []
+        original_items = [it0 for it0 in all_lost if float(it0.get('lost') or 0) > 0 and (not no_key or no_key.get(str(it0.get('no'))) in bank_keys)]
+        doc = make_doc(subj + ' · 学生补弱练习（个人版）', subtitle, pick, items, False, '先独立重做精选的独立成题失分点，再完成本学科的专项提分训练；做完对照教师版订正。' + (SUBJECT_STRATEGY.get(str(subj), '')), class_name=cls, exam=exam, weak_line=weak_line, original_items=original_items, data_dir=d)
         # 在姓名行填入姓名
         for p0 in doc.paragraphs:
             if p0.text.startswith('姓名：'):
@@ -284,7 +302,7 @@ def main(argv=None):
         fn = '补弱练习-' + safe_name(nm) + '.docx'
         doc.save(os.path.join(personal, fn))
         per.append({'name': nm, 'file': '个人练习/' + fn, 'sections': [s.get('label') for s in pick], 'originals': len([it for it in original_items if float(it.get('lost') or 0) > 0])})
-    manifest = {'subject': subj, 'exam': exam, 'className': cls, 'generatedAt': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), 'teacherDoc': teach_name, 'studentDoc': stud_name, 'classFiles': files, 'perStudent': per, 'count': len(per), 'sections': [s.get('label') for s in ordered]}
+    manifest = {'subject': subj, 'exam': exam, 'className': cls, 'generatedAt': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), 'teacherDoc': teach_name, 'studentDoc': stud_name, 'classFiles': files, 'perStudent': per, 'count': len(per), 'sections': [s.get('label') for s in ordered], 'bankKeys': bank_keys, 'strategy': SUBJECT_STRATEGY.get(str(subj), '')}
     with open(os.path.join(out_dir, 'manifest.json'), 'w', encoding='utf-8') as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
     print(f'✅ {subj}同类型变式：{len(ordered)} 个板块；教师版/学生版已生成；个人练习 {len(per)} 份（含原题重做） → {out_dir}')

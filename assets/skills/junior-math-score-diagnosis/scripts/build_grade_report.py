@@ -42,6 +42,13 @@ GRADES = ["七年级", "八年级", "九年级"]
 GRADE_ORDER = {g: i for i, g in enumerate(GRADES)}
 FULL = 150.0
 PASS, GOOD, LOW, TOP = 90.0, 120.0, 60.0, 135.0
+def _fl(x): return f"{round(float(x),1):g}"
+def _crit():
+    w = 5.0 * FULL / 150.0
+    return [(max(0.0, PASS-w), PASS, '及格临界'), (max(0.0, GOOD-w), GOOD, '优秀临界'), (max(0.0, LOW-w), LOW, '低分临界')]
+def _crit_range(i):
+    lo, hi, _ = _crit()[i]
+    return _fl(lo) + '–' + _fl(hi - 0.1)
 
 TITLE = ""
 SUBJ = "数学"
@@ -657,7 +664,7 @@ def append_critical_sheet(path, data):
         del wb["临界生名单"]
     ws = wb.create_sheet("临界生名单")
     ws.append(["年级", "班级", "任教老师", "姓名", "分数", "临界类型"])
-    cats = [(85, 90, "及格临界"), (115, 120, "优秀临界"), (55, 60, "低分临界")]
+    cats = _crit()
     for g in data:
         for s in g["students"]:
             v = s.get("total")
@@ -1034,8 +1041,10 @@ def _open_template(path):
 def slide_bands(prs, data, page):
     """分数段分布：看结构，不只看均分。"""
     s = _slide(prs)
-    sheader(s, "分数段分布", "同一卷同一标尺：≥120 / 105–119 / 90–104 / 60–89 / <60（占比 %）")
-    bands = [(120, 999, "≥120"), (105, 120, "105–119"), (90, 105, "90–104"), (60, 90, "60–89"), (0, 60, "<60")]
+    _bhi, _b2, _b3, _b4 = FULL * 0.8, FULL * 0.7, FULL * 0.6, FULL * 0.4
+    sheader(s, "分数段分布", f"同一卷同一标尺：≥{_fl(_bhi)} / {_fl(_b2)}–{_fl(_bhi)} / {_fl(_b3)}–{_fl(_b2)} / {_fl(_b4)}–{_fl(_b3)} / <{_fl(_b4)}（占比 %）")
+    _bhi, _b2, _b3, _b4 = FULL * 0.8, FULL * 0.7, FULL * 0.6, FULL * 0.4
+    bands = [(_bhi, 999, '≥' + _fl(_bhi)), (_b2, _bhi, _fl(_b2) + '–' + _fl(_bhi)), (_b3, _b2, _fl(_b3) + '–' + _fl(_b2)), (_b4, _b3, _fl(_b4) + '–' + _fl(_b3)), (0, _b4, '<' + _fl(_b4))]
     cats = [g["grade"] for g in data]
     series = []
     for _, _, name in bands:
@@ -1058,12 +1067,12 @@ def slide_bands(prs, data, page):
     for g in data:
         tot = [x["total"] for x in g["students"] if x.get("total") is not None]
         n = len(tot) or 1
-        low = sum(1 for v in tot if v < 60) / n * 100
-        mid = sum(1 for v in tot if 60 <= v < 90) / n * 100
-        notes.append(f"{g['grade']}：<60 占 {low:.1f}%，60–89 占 {mid:.1f}%")
+        low = sum(1 for v in tot if v < _b4) / n * 100
+        mid = sum(1 for v in tot if _b4 <= v < _b3) / n * 100
+        notes.append(f"{g['grade']}：<{_fl(_b4)} 占 {low:.1f}%，{_fl(_b4)}–{_fl(_b3)} 占 {mid:.1f}%")
     stext(s, 0.66, 5.72, 12.0, 0.5, "结构：" + "；".join(notes), 11.2, False, INK)
     stext(s, 0.66, 6.3, 12.0, 0.6,
-          ["怎么用：<60 段大 → 先补基础、降难度、抓作业完成；60–89 段大 → 提中档题得分率，重点在「会而不对」。",
+          [f"怎么用：<{_fl(_b4)} 段大 → 先补基础、降难度、抓作业完成；{_fl(_b4)}–{_fl(_b3)} 段大 → 提中档题得分率，重点在「会而不对」。",
            "两段都大 → 分层作业：基础组做课本例题变式，提升组做中档综合，别用同一套卷子。"],
           10.2, False, GRAY, line=1.3)
     sfooter(s, page)
@@ -1078,14 +1087,15 @@ def slide_critical(prs, data, page):
     colw = [1.6, 3.2, 3.2, 3.2]
     srect(s, x0, y0, w, 0.38, HEAD_FILL, radius=False)
     cx = x0
-    for htxt, cw in zip(["年级", "及格临界（85–89.9）", "优秀临界（115–119.9）", "低分临界（55–59.9）"], colw):
+    for htxt, cw in zip(["年级", "及格临界（" + _crit_range(0) + "）", "优秀临界（" + _crit_range(1) + "）", "低分临界（" + _crit_range(2) + "）"], colw):
         stext(s, cx + 0.05, y0 + 0.07, cw - 0.1, 0.26, htxt, 9.2, True, (0xFF, 0xFF, 0xFF), PP_ALIGN.CENTER)
         cx += cw
     for i, g in enumerate(data):
         tot = [x["total"] for x in g["students"] if x.get("total") is not None]
-        p1 = sum(1 for v in tot if 85 <= v < 90)
-        p2 = sum(1 for v in tot if 115 <= v < 120)
-        p3 = sum(1 for v in tot if 55 <= v < 60)
+        _c0, _c1, _c2 = _crit()
+        p1 = sum(1 for v in tot if _c0[0] <= v < _c0[1])
+        p2 = sum(1 for v in tot if _c1[0] <= v < _c1[1])
+        p3 = sum(1 for v in tot if _c2[0] <= v < _c2[1])
         ry = y0 + 0.38 + i * 0.55
         if i % 2 == 1:
             srect(s, x0, ry, w, 0.55, (0xF7, 0xF9, 0xFC), radius=False)
@@ -1101,13 +1111,14 @@ def slide_critical(prs, data, page):
     s1, s2, s3 = [], [], []
     for g in data:
         tot = [x["total"] for x in g["students"] if x.get("total") is not None]
-        s1.append(sum(1 for v in tot if 85 <= v < 90))
-        s2.append(sum(1 for v in tot if 115 <= v < 120))
-        s3.append(sum(1 for v in tot if 55 <= v < 60))
+        _c0, _c1, _c2 = _crit()
+        s1.append(sum(1 for v in tot if _c0[0] <= v < _c0[1]))
+        s2.append(sum(1 for v in tot if _c1[0] <= v < _c1[1]))
+        s3.append(sum(1 for v in tot if _c2[0] <= v < _c2[1]))
     schart(s, XL_CHART_TYPE.COLUMN_CLUSTERED, 0.62, 3.95, 12.1, 2.35, cats,
            [("及格临界", s1), ("优秀临界", s2), ("低分临界", s3)], fmt="0", legend=True, red_below=None)
     stext(s, 0.66, 6.42, 12.0, 0.6,
-          ["优先转化顺序：低分临界（55–59.9）→ 及格临界（85–89.9）→ 优秀临界（115–119.9）。",
+          [f"优先转化顺序：低分临界（{_crit_range(2)}）→ 及格临界（{_crit_range(0)}）→ 优秀临界（{_crit_range(1)}）。",
            "转化一个及格临界生 ≈ 班级及格率 +1.5～2 个百分点，比追平均分更划算。"], 9.8, False, GRAY, line=1.25)
     sfooter(s, page)
     return page + 1
@@ -1145,8 +1156,8 @@ def _cls_stats(students, full=150.0):
     for c, v in by.items():
         n = len(v)
         out[c] = {"n": n, "avg": round(sum(v) / n, 1),
-                  "pass": round(sum(1 for x in v if x >= 90) / n * 100, 1),
-                  "low": round(sum(1 for x in v if x < 60) / n * 100, 1)}
+                  "pass": round(sum(1 for x in v if x >= FULL * 0.6) / n * 100, 1),
+                  "low": round(sum(1 for x in v if x < FULL * 0.4) / n * 100, 1)}
     return out
 
 
@@ -1223,15 +1234,16 @@ def slide_class_critical(prs, g, page):
     colw = [2.6, 1.4, 2.9, 2.9, 2.1]
     srect(s, x0, y0, w, 0.36, HEAD_FILL, radius=False)
     cx = x0
-    for htxt, cw in zip(["班级", "人数", "及格临界 85–89.9", "优秀临界 115–119.9", "低分临界 55–59.9"], colw):
+    for htxt, cw in zip(["班级", "人数", "及格临界 " + _crit_range(0), "优秀临界 " + _crit_range(1), "低分临界 " + _crit_range(2)], colw):
         stext(s, cx + 0.04, y0 + 0.06, cw - 0.08, 0.26, htxt, 9.4, True, (0xFF, 0xFF, 0xFF), PP_ALIGN.CENTER)
         cx += cw
     rows = []
     for c in g["classes"]:
         tot = [x["total"] for x in g["students"] if x.get("total") is not None and x["class"] == c["class"]]
-        p1 = sum(1 for v in tot if 85 <= v < 90)
-        p2 = sum(1 for v in tot if 115 <= v < 120)
-        p3 = sum(1 for v in tot if 55 <= v < 60)
+        _c0, _c1, _c2 = _crit()
+        p1 = sum(1 for v in tot if _c0[0] <= v < _c0[1])
+        p2 = sum(1 for v in tot if _c1[0] <= v < _c1[1])
+        p3 = sum(1 for v in tot if _c2[0] <= v < _c2[1])
         rows.append([c["class"].replace("年级", "") + " " + c["teacher"], c["n"], f"{p1} 人（{p1/len(tot)*100:.1f}%）" if tot else "—",
                      f"{p2} 人（{p2/len(tot)*100:.1f}%）" if tot else "—",
                      f"{p3} 人（{p3/len(tot)*100:.1f}%）" if tot else "—"])
@@ -1330,7 +1342,8 @@ def _crit_by_class(prs, g, page, part=0):
     """按班罗列：每班一段，列及格/优秀/低分；每页 4 个班。"""
     s = _slide(prs)
     buckets = {}
-    for lo, hi, short in ((85, 90, "及格"), (115, 120, "优秀"), (55, 60, "低分")):
+    for lo, hi, nm in _crit():
+        short = nm.replace('临界', '')
         for c, arr in _critical_names(g, lo, hi).items():
             buckets.setdefault(c, {})[short] = sorted(arr, key=lambda z: -z[1])
     classes = sorted(buckets, key=lambda c: int("".join(ch for ch in c if ch.isdigit()) or 0))
@@ -1580,7 +1593,7 @@ def build_pptx(data, out, template=None, title="", prev=None):
         sfooter(s, page); page += 1
 
         page = slide_class_critical(prs, g, page)
-        _parts = 2 if len({c for lo, hi in ((85, 90), (115, 120), (55, 60)) for c in _critical_names(g, lo, hi)}) <= 8 else 3
+        _parts = 2 if len({c for lo, hi, _n in _crit() for c in _critical_names(g, lo, hi)}) <= 8 else 3
         for _p in range(_parts):
             page = _crit_by_class(prs, g, page, _p)
 

@@ -25,6 +25,11 @@ if (mf) {
   ok(bad === 0, 'integrity hashes match (' + Object.keys(mf.files || {}).length + ' files)');
   ok(missing === 0, 'integrity files all present');
 }
+const { checkOfficialIntegrity } = await import('../integrity.mjs');
+const ig = checkOfficialIntegrity(root, pj.version);
+ok(!!ig && ig.ok === true, 'official Ed25519 signature, file hashes and no unauthorized extra files');
+if (!ig || !ig.ok) console.log('  integrity detail: ', JSON.stringify({ signatureOk: ig && ig.signatureOk, changed: ig && ig.changed, missing: ig && ig.missing, extra: ig && ig.extra, reason: ig && ig.reason }).slice(0, 1200));
+
 const readme = readFileSync(join(root, 'README.md'), 'utf8');
 ok(readme.includes(pj.version), 'README mentions current version');
 console.log(fail ? '\nRELEASE CHECK FAILED' : '\nRELEASE CHECK PASSED');

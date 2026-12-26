@@ -3720,7 +3720,7 @@ window.__ModuleLoader__.load({
         try {
           const r = await actions.postRaw('shuoti/ai', { path: target.path, text: stemText, subject: subjectPick === 'auto' ? '' : subjectPick });
           setAiSteps((r && r.steps) || []);
-          if (r && r.ok) { setAiOcr(r.ocr || ''); actions.toast('课件已生成：' + r.name); await actions.reload(); saveFiles([]); }
+          if (r && r.ok) { setAiOcr(r.ocr || ''); if (r.fallback) actions.toast('模型连接中断，已生成基础版说题课件（可稍后重试获取 AI 完整版）', true, 5000); else actions.toast('课件已生成：' + r.name); await actions.reload(); saveFiles([]); }
           else setAiErr('失败：' + ((r && r.reason) || '未知'));
         } catch (e) { setAiErr(String((e && e.message) || e)); }
         finally { setBusy(false); }
@@ -4989,7 +4989,7 @@ window.__ModuleLoader__.load({
       }
       const ta = TEACHER_AVATAR_BY_ID[avId];
       if (ta) {
-        return h('img', { className: 'wb-avatar wb-avatar-img', src: API + 'avatar/builtin?id=' + encodeURIComponent(avId), width: s, height: s, alt: ta.label, draggable: false });
+        return h('img', { className: 'wb-avatar wb-avatar-img', src: API + 'avatar/builtin?id=' + encodeURIComponent(avId) + '&v=png32-20261226', width: s, height: s, alt: ta.label, draggable: false });
       }
       const bg = { cat: '#FFE7C2', bear: '#E8D3B9', fox: '#FFD9C0', panda: '#EDEFF3', rabbit: '#F3E3F1', penguin: '#DDE8F5' };
       const ink = '#3A3F46';
@@ -5122,8 +5122,8 @@ window.__ModuleLoader__.load({
       junior: ['七年级', '八年级', '九年级'],
       senior: ['高一', '高二', '高三'],
     };
-    const SUBJECTS_PRIMARY = ['语文', '数学', '英语', '道德与法治', '科学', '体育与健康', '音乐', '美术', '书法', '劳动', '信息科技', '心理健康'];
-    const SUBJECTS_JUNIOR = ['语文', '数学', '英语', '物理', '化学', '生物', '道德与法治', '历史', '地理', '体育与健康', '音乐', '美术', '信息科技'];
+    const SUBJECTS_PRIMARY = ['语文', '数学', '英语', '道德与法治', '科学', '体育与健康', '音乐', '美术', '书法', '劳动', '信息科技', '心理健康', '综合实践'];
+    const SUBJECTS_JUNIOR = ['语文', '数学', '英语', '物理', '化学', '生物', '道德与法治', '历史', '地理', '体育与健康', '音乐', '美术', '信息科技', '综合实践'];
     const SUBJECTS_SENIOR = ['语文', '数学', '英语', '物理', '化学', '生物', '思想政治', '历史', '地理', '体育与健康', '音乐', '美术', '信息技术', '通用技术'];
         /* 统一配色：同一个班永远同一个颜色，不同班颜色不同（黄/红/蓝…按顺序） */
     const CLASS_PALETTE = ['#F3C74F', '#E8505B', '#4C7DF0', '#12A594', '#8B5CF6', '#E0733B', '#2E9E5B', '#0E8FB8'];
@@ -5276,7 +5276,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function Onboarding({ data, actions, onExit }) {
+    function Onboarding({ data, actions, onExit, hardTextbook }) {
       const p = data.profile || {};
       const taughtNames = (p.classes || []).filter((nm) => (data.classes || []).some((cl) => cl.name === nm));
       const [avatar, setAvatar] = useState(p.avatar || defaultTeacherAvatar(p.subject || '数学'));
@@ -5312,12 +5312,14 @@ window.__ModuleLoader__.load({
       async function submit() {
         if (busy) return;
         if (!name.trim()) { actions.toast('先填个名字吧', true); return; }
+        if (!String(textbook || '').trim()) { actions.toast('教材版本为必填：请选择或手动填写你的教材版本', true); return; }
         const taught = (p.classes || []).filter((nm) => (data.classes || []).some((cl) => cl.name === nm));
         if (!taught.length) { actions.toast('请先创建至少一个任教班级，再点确定', true); return; }
         setBusy(true);
-        const payload = { name, grade, subject, textbook, avatar, school, classes: taught, done: true, updatedAt: new Date().toISOString() };
+        const payload = { name, grade, subject, textbook: String(textbook).trim(), avatar, school, classes: taught, done: true, updatedAt: new Date().toISOString() };
         try {
-          await actions.mutate('profile/save', payload);
+          const saved = await actions.mutate('profile/save', payload);
+          if (saved && saved.ok === false) { actions.toast(String(saved.reason || '资料保存失败'), true); return; }
           writeLocalProfile(payload);
           actions.toast('资料已保存，欢迎 ' + wbTeacherLabel(name));
         } catch (e) {
@@ -5349,7 +5351,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'wb-btn', style: { marginLeft: 'auto' }, onClick: () => setClassDialog(true) }, '＋ 创建班级')),
           h('div', { className: 'wb-note', style: { marginTop: '5px' } }, '班级名称和学生名单创建后还可以到「个人资料」修改；班级学情会实时同步。')),
         h('div', { className: 'wb-field' }, h('span', null, '学校（可空）'), h('input', { value: school, placeholder: '如 华时', onChange: (e) => setSchool(e.target.value) })),
-        h('div', { className: 'wb-field' }, h('span', null, '教材版本（点按钮选）'),
+        h('div', { className: 'wb-field' }, h('span', null, '教材版本（必填，点按钮选）'),
           h('div', { className: 'wb-verbtns' },
             versions.map((v) => h('button', {
               key: v, type: 'button', className: 'wb-verbtn' + (textbook === v ? ' on' : ''),
@@ -5360,11 +5362,12 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wb-note', style: { marginTop: '6px' } }, note),
         ),
         h('div', { className: 'wb-field' }, h('span', null, '版本名（找不到就手填）'),
-          h('input', { value: textbook, placeholder: '如 北师大版', onChange: (e) => setTextbook(e.target.value) })),
+          h('input', { value: textbook, required: true, 'aria-required': 'true', placeholder: '如 北师大版', onChange: (e) => setTextbook(e.target.value) })),
         h('div', { className: 'wb-actions' },
-          h('button', { type: 'button', className: 'wb-btn', onClick: onExit }, '退出'),
-          h('button', { type: 'button', className: 'wb-btn primary', disabled: busy || !taughtNames.length, onClick: submit, title: taughtNames.length ? '保存资料并进入工作台' : '请先创建至少一个任教班级' }, busy ? '保存中…' : '确定'),
+          hardTextbook ? null : h('button', { type: 'button', className: 'wb-btn', onClick: onExit }, '退出'),
+          h('button', { type: 'button', className: 'wb-btn primary', disabled: busy || !taughtNames.length || !String(textbook || '').trim(), onClick: submit, title: !taughtNames.length ? '请先创建至少一个任教班级' : (!String(textbook || '').trim() ? '请选择或填写教材版本（必填）' : '保存资料并进入工作台') }, busy ? '保存中…' : '确定'),
         ),
+        !String(textbook || '').trim() ? h('div', { className: 'wb-note', style: { color: '#b4232c', marginTop: '8px', fontWeight: 600 } }, '必须选择或填写教材版本：一键备课的电子课本按这个版本匹配，填错会看到别的版本。') : null,
         !taughtNames.length ? h('div', { className: 'wb-note', style: { color: '#b4232c', marginTop: '8px', fontWeight: 600 } }, '必须至少创建 1 个任教班级：成绩分析、班级学情、错题和学生信息都需要按班级进行。') : null,
         classDialog ? h(ClassFormModal, { actions, initial: null, onClose: () => setClassDialog(false) }) : null,
       );
@@ -5398,10 +5401,12 @@ window.__ModuleLoader__.load({
       async function submit() {
         if (busy) return;
         if (!name.trim()) { actions.toast('姓名不能为空', true); return; }
+        if (!String(textbook || '').trim()) { actions.toast('教材版本为必填：请填写后再保存', true); return; }
         if (!classes.length) { actions.toast('至少保留一个任教班级，再保存', true); return; }
         setBusy(true);
         try {
-          await actions.mutate('profile/save', { name, grade, subject, textbook, avatar, school, classes });
+          const savedP = await actions.mutate('profile/save', { name, grade, subject, textbook: String(textbook).trim(), avatar, school, classes });
+          if (savedP && savedP.ok === false) { actions.toast(String(savedP.reason || '资料保存失败'), true); return; }
           await actions.reload();
           actions.toast('已更新，班级设置已同步');
           onClose();
@@ -5419,7 +5424,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'wb-field', style: { flex: '1 1 0' } }, h('span', null, '任教学科'),
               h('select', { value: subject, onChange: (e) => setSubject(e.target.value) },
                 subjectOptions(grade, subject).map((g) => h('option', { key: g, value: g }, g))))),
-          h('div', { className: 'wb-field' }, h('span', null, '教材版本'), h('input', { value: textbook, onChange: (e) => setTextbook(e.target.value) })),
+          h('div', { className: 'wb-field' }, h('span', null, '教材版本（必填）'), h('input', { value: textbook, required: true, 'aria-required': 'true', placeholder: '如 人教版 / 北师大版', onChange: (e) => setTextbook(e.target.value) })),
           h('div', { className: 'wb-field' }, h('span', null, '学校（可空）'), h('input', { value: school, onChange: (e) => setSchool(e.target.value) })),
           h('div', { className: 'wb-field' },
             h('span', null, '任教班级（勾选任教班，可多选；可改班名/名单）'),
@@ -5732,7 +5737,7 @@ window.__ModuleLoader__.load({
     function UpdateBlockPage({ info, checking, onRetry }) {
       const cur = (info && info.currentVersion) || '';
       const latest = (info && info.latestVersion) || '';
-      const url = (info && info.updateUrl) || 'https://github.com/Ch88A/hds-teacher-workbench/releases/latest';
+      const url = (info && info.updateUrl) || 'https://github.com/H-LOVE-C/hds-teacher-workbench/releases/latest';
       const checkedAt = info && info.checkedAt ? new Date(info.checkedAt).toLocaleString() : '';
       const [job, setJob] = useState(null);
       const [busy, setBusy] = useState(false);
@@ -5826,6 +5831,81 @@ window.__ModuleLoader__.load({
           state !== 'idle' && state !== 'done' ? prog : null,
           h('div', { className: 'wb-note', style: { marginTop: '14px' } }, footText),
           checkedAt ? h('div', { className: 'wb-note', style: { marginTop: '6px' } }, '检查时间：' + checkedAt + ' · 当前 v' + cur + ' → 最新 v' + latest) : null));
+    }
+
+    /* 本地被改动暂停时，仍可从官方 Release 一键更新/修复：只走 update/*，不恢复被篡改代码。 */
+    function IntegrityBlockedPage({ data, updateInfo, checking, onRetry }) {
+      const ig = (data && data.integrity) || {};
+      const changed = Array.isArray(ig.changed) ? ig.changed : [];
+      const missing = Array.isArray(ig.missing) ? ig.missing : [];
+      const extra = Array.isArray(ig.extra) ? ig.extra : [];
+      const [job, setJob] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [actionError, setActionError] = useState('');
+      useEffect(() => {
+        let alive = true;
+        const tick = async () => { try { const r = await getJSON('update/auto/status'); if (alive && r && r.ok) setJob(r); } catch (e) { /* 重启安装时继续等 */ } };
+        tick();
+        const t = setInterval(tick, 800);
+        return () => { alive = false; clearInterval(t); };
+      }, []);
+      const state = job ? String(job.state || 'idle') : 'idle';
+      const isActive = state === 'checking' || state === 'downloading';
+      const waitingRestart = state === 'restarting';
+      const latest = (updateInfo && updateInfo.latestVersion) || (job && job.latestVersion) || '';
+      const updateUrl = (updateInfo && updateInfo.updateUrl) || 'https://github.com/H-LOVE-C/hds-teacher-workbench/releases/latest';
+      const pct = job && Number(job.total) > 0 ? Math.max(0, Math.min(100, Math.round(Number(job.downloaded || 0) / Number(job.total) * 100))) : Math.max(0, Math.min(100, Number(job && job.percent) || 0));
+      const mb = job && job.downloaded != null ? (Number(job.downloaded) / 1048576).toFixed(2) : '0.00';
+      const startDownload = async () => {
+        if (busy || isActive) return;
+        setBusy(true); setActionError('');
+        try { const r = await postJSON('update/auto?force=1', { force: true }); if (r && r.ok) setJob(r); else setActionError(String((r && (r.reason || r.error)) || '更新没有启动')); }
+        catch (e) { setActionError(String((e && e.message) || e)); }
+        finally { setBusy(false); }
+      };
+      const startRestart = async () => {
+        if (busy || waitingRestart) return;
+        try { if (typeof window !== 'undefined' && window.confirm && !window.confirm('将退出 DSH，重新安装官方最新版并自动打开。教师数据不会丢失，继续吗？')) return; } catch (e) { /* 忽略 */ }
+        setBusy(true); setActionError('');
+        try { const r = await postJSON('update/auto/restart', {}); if (r && r.ok) setJob(r); else setActionError(String((r && (r.reason || r.error)) || '重启安装没有启动')); }
+        catch (e) { setActionError(String((e && e.message) || e)); }
+        finally { setBusy(false); }
+      };
+      /* 旧任务遗留的 done（例如上一版更新成功）不能把暂停页修复按钮永久禁用；只要还停在完整性暂停页，就允许重新下载官方包。 */
+      const primaryDisabled = busy || isActive || waitingRestart;
+      let primaryLabel = (updateInfo && updateInfo.latestVersion) ? '下载官方最新版并修复' : '检查并获取官方最新版';
+      if (state === 'checking') primaryLabel = '正在检查官方版本…';
+      else if (state === 'downloading') primaryLabel = '正在下载 ' + pct + '%';
+      else if (state === 'downloaded') primaryLabel = '自动重启 DSH 并安装官方版';
+      else if (waitingRestart) primaryLabel = '正在重启并安装…';
+      else if (state === 'done') primaryLabel = '重新下载官方最新版并修复';
+      else if (busy) primaryLabel = '正在开始…';
+      const primaryClick = state === 'downloaded' ? startRestart : startDownload;
+      const progress = state !== 'idle' ? h('div', { style: { marginTop: '12px', padding: '10px 12px', borderRadius: '11px', background: '#F0F8F8', border: '1px solid #B9DEDF', fontSize: '12.5px', lineHeight: 1.7, color: '#28565c' } },
+        state === 'checking' ? '正在确认官方最新版本…' : null,
+        state === 'downloading' ? ('正在下载官方安装包 · ' + pct + '% · ' + mb + ' MB' + (job && job.route ? ' · ' + job.route : '')) : null,
+        state === 'downloaded' ? ('v' + (latest || '最新') + ' 官方安装包已下载并通过 SHA-256 校验，点上面的按钮自动重启安装。本机数据不会丢失。') : null,
+        waitingRestart ? 'DSH 正在退出并重新安装官方最新版，窗口会自动重新打开，请稍候。' : null,
+        state === 'error' ? h('span', { style: { color: '#b4232c' } }, String((job && (job.error || job.message)) || '更新没有完成')) : null,
+        state === 'done' ? '上一次更新任务已结束，但当前安装仍未通过官方校验。请点上方按钮重新下载官方最新版并修复。' : null,
+      ) : null;
+      return h('div', { className: 'wb' },
+        h('div', { className: 'wb-integrity-block' },
+          h('div', { style: { fontSize: '46px', lineHeight: 1.1, marginBottom: '10px' } }, '🛡️'),
+          h('h1', { style: { margin: '0 0 8px', fontSize: '24px', color: '#173d44' } }, '检测到非官方修改'),
+          h('p', { style: { margin: '0 0 8px', fontSize: '14px', lineHeight: 1.8, color: '#536d73' } }, '当前安装的 HDS 教师工作台文件与官方签名包不一致，或存在未经授权的本地代码修改/新增功能。工作台业务功能已暂停，但不会阻止接收官方更新。禁止在本地改动代码架构或私自增加功能。'),
+          h('p', { style: { margin: '0 0 12px', fontSize: '12.5px', color: '#7d9297' } }, '当前版本 v' + String(data.version || '?') + ' · 官方校验版本 v' + String(ig.version || '?') + (latest ? ' · 最新官方版本 v' + latest : '')),
+          (changed.length || missing.length || extra.length) ? h('div', { className: 'wb-integrity-detail' }, (changed.length ? '被修改：' + changed.join('、') : '') + (missing.length ? (changed.length ? '；' : '') + '缺失：' + missing.join('、') : '') + (extra.length ? ((changed.length || missing.length) ? '；' : '') + '新增：' + extra.join('、') : '')) : null,
+          h('div', { className: 'wb-integrity-actions' },
+            h('button', { type: 'button', className: 'wb-btn primary', disabled: primaryDisabled, onClick: primaryClick }, primaryLabel),
+            h('button', { type: 'button', className: 'wb-btn', disabled: checking || busy || isActive || waitingRestart, onClick: onRetry }, checking ? '正在检查更新…' : '重新检查更新'),
+            h('button', { type: 'button', className: 'wb-btn', onClick: () => { try { window.open(updateUrl, '_blank', 'noopener,noreferrer'); } catch (e) { /* 忽略 */ } } }, '打开官方发布页 →'),
+          ),
+          actionError ? h('div', { style: { color: '#b4232c', fontSize: '12.5px', marginTop: '8px' } }, actionError) : null,
+          progress,
+          h('p', { style: { margin: '14px 0 0', fontSize: '12px', color: '#8fa2a6', lineHeight: 1.7 } }, '点击上方「下载官方最新版并修复」会从官方 Release 下载签名安装包；下载完成后可自动重启 DSH 重装官方版。你的班级、学生、成绩、错题等数据都在工作区，不会因重装丢失。'),
+        ),
+      );
     }
 
     /* 平台运营（仅所有者本机可见）：左侧栏小按钮打开，不在首页占用版面；普通用户无入口、不请求。 */
@@ -5987,11 +6067,11 @@ window.__ModuleLoader__.load({
           try { localStorage.setItem('mywb.bankSeen', String(n)); } catch (e) { /* 忽略 */ }
         }
       }, [view && view.name, data && data.errorBank ? data.errorBank.length : 0]);
-      /* 多标签滚动记忆：切换模块前保存 .wb 滚动位置，回来时平滑恢复 */
+      /* 切换页面必须从顶部开始：不要恢复旧滚动位置，避免教案工坊/中考说题等入口打开后停在页面中间。 */
       useEffect(() => {
-        const k = viewKeyOf(view);
         const t = setTimeout(() => {
-          try { const el = wbRef.current; if (el) el.scrollTo({ top: scrollMem.current[k] || 0, behavior: 'auto' }); } catch (e) { /* 忽略 */ }
+          try { const el = wbRef.current; if (el) el.scrollTo({ top: 0, behavior: 'auto' }); } catch (e) { /* 忽略 */ }
+          try { scrollMem.current = {}; } catch (e) { /* 忽略 */ }
         }, 40);
         return () => clearTimeout(t);
       }, [view && view.name, view && view.classId]);
@@ -6260,33 +6340,16 @@ window.__ModuleLoader__.load({
         return h(LicenseGate, { data, actions });
       }
 
-      if (data && data.integrityBlocked) {
-        const ig = data.integrity || {};
-        const changed = Array.isArray(ig.changed) ? ig.changed : [];
-        const missing = Array.isArray(ig.missing) ? ig.missing : [];
-        return h('div', { className: 'wb' },
-          h('div', { className: 'wb-integrity-block' },
-            h('div', { style: { fontSize: '46px', lineHeight: 1.1, marginBottom: '10px' } }, '🛡️'),
-            h('h1', { style: { margin: '0 0 8px', fontSize: '24px', color: '#173d44' } }, '检测到非官方修改'),
-            h('p', { style: { margin: '0 0 8px', fontSize: '14px', lineHeight: 1.8, color: '#536d73' } }, '当前安装的 HDS 教师工作台文件与官方发布包不一致，为保护授权、数据与更新安全，工作台已暂停使用。只能使用官方发布的完整版本。'),
-            h('p', { style: { margin: '0 0 16px', fontSize: '12.5px', color: '#7d9297' } }, '当前版本 v' + String(data.version || '?') + ' · 官方校验版本 v' + String(ig.version || '?')),
-            (changed.length || missing.length) ? h('div', { className: 'wb-integrity-detail' }, (changed.length ? '被修改：' + changed.join('、') : '') + (missing.length ? (changed.length ? '；' : '') + '缺失：' + missing.join('、') : '')) : null,
-            h('div', { className: 'wb-integrity-actions' },
-              h('button', { type: 'button', className: 'wb-btn primary', onClick: () => { try { window.open('https://github.com/Ch88A/hds-teacher-workbench/releases/latest', '_blank', 'noopener,noreferrer'); } catch (e) { /* 忽略 */ } } }, '打开官方发布页 →'),
-              h('button', { type: 'button', className: 'wb-btn', onClick: () => { try { navigator.clipboard.writeText(JSON.stringify(ig)); actions.toast('已复制校验信息'); } catch (e) { /* 忽略 */ } } }, '复制校验信息'),
-            ),
-            h('p', { style: { margin: '16px 0 0', fontSize: '12px', color: '#8fa2a6', lineHeight: 1.7 } }, '请在官方 Release 下载最新 hds-teacher-workbench-*.tgz，覆盖安装后重新打开 DSH。你自己的数据都在本机，不会因为重装官方版而丢失。'),
-          ),
-        );
-      }
+      if (data && data.integrityBlocked) { return h(IntegrityBlockedPage, { data, updateInfo, checking: updateChecking, onRetry: () => setUpdateRetry((n) => n + 1) }); }
 
       const cachedProfile = readLocalProfile();
       const serverProf = (data && data.profile) || {};
       const prof = serverProf.done ? serverProf : (cachedProfile && cachedProfile.done ? cachedProfile : serverProf);
-      if (data && !prof.done && !gateClosed) {
+      const profMissingTextbook = !String(prof.textbook || '').trim();
+      if (data && (profMissingTextbook || (!prof.done && !gateClosed))) {
         return h('div', { className: 'wb' },
         h(RunningBadge, { data, actions, onOpen: () => setView({ name: 'analysis' }) }),
-          h(Onboarding, { data, actions, onExit: () => setGateClosed(true) }),
+          h(Onboarding, { data, actions, hardTextbook: profMissingTextbook, onExit: () => setGateClosed(true) }),
           toast ? h(Toast, { key: toast.id, text: toast.text, err: toast.err }) : null,
         );
       }
@@ -6341,13 +6404,20 @@ window.__ModuleLoader__.load({
       const newBank = bankCountNow > bankSeen;
       const navItem = (key, label, icon, onClick, dot) => {
         const cc = NAV_COLORS[key] || ['#0F7A80', '#E7F4F3'];
+        const handleClick = () => {
+          /* 点左侧任意入口：主内容与侧栏都回到顶部，长页面不再从中间显示。 */
+          try { const el = wbRef.current; if (el) el.scrollTo({ top: 0, behavior: 'auto' }); } catch (e) { /* 忽略 */ }
+          try { if (navRef.current) navRef.current.scrollTop = 0; } catch (e) { /* 忽略 */ }
+          try { scrollMem.current = {}; } catch (e) { /* 忽略 */ }
+          onClick();
+        };
         return h('button', {
-          key, type: 'button', title: label, className: 'wb-navbtn' + (view.name === key ? ' on' : ''), onClick,
+          key, type: 'button', title: label, className: 'wb-navbtn' + (view.name === key ? ' on' : ''), onClick: handleClick,
           style: { '--nav-bg': cc[1], '--nav-fg': cc[0] },
         }, h('span', { className: 'ic' }, icon, dot ? h('i', { className: 'wb-nav-dot', title: '错题库有新错题' }) : null), h('span', { className: 'nav-label' }, label));
       };
       const nav = (data && data.classes) ? h('div', { ref: navRef, className: 'wb-side' + (navCollapsed ? ' collapsed' : '') },
-        h('div', { className: 'nav-head' },
+        h('div', { className: 'nav-head', style: { marginBottom: '10px', flex: '0 0 auto', minHeight: '44px' } },
           h('button', { type: 'button', className: 'nav-profile', title: '个人资料 · 点击修改', onClick: () => setProfileOpen(true) },
             h(Avatar, { id: prof.avatar || defaultTeacherAvatar(prof.subject), size: 28 }),
             h('span', { className: 'nav-profile-txt' },
@@ -6355,7 +6425,6 @@ window.__ModuleLoader__.load({
               h('small', null, [prof.grade, prof.subject].filter(Boolean).join(' · ') || '点击完善资料'))),
           h('button', { type: 'button', className: 'nav-toggle', title: navCollapsed ? '展开导航' : '收起导航', onClick: toggleNav }, navCollapsed ? '»' : '«')),
         h('div', { className: 'nav-group' },
-          h('div', { className: 'nav-group-title' }, '功能'),
           navItem('search', '搜索', '🔍', () => setSearchOpen(true)),
           navDefs.map(([key, label, icon]) => navItem(key, label, icon, () => setView((key === 'class' || key === 'analysis')
             ? { name: key, classId: (data.classes[0] || {}).id || '' }
