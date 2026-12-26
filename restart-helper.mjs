@@ -4,7 +4,7 @@
  * 不要在 DSH 还运行、旧插件仍在 HMR 树里时 removeBundle→installBundle：
  * 那会在安装完成前让插件入口消失。这个助手只改退出后的 profile。
  */
-import { readFileSync, writeFileSync, appendFileSync, existsSync, lstatSync, readlinkSync, unlinkSync, symlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, lstatSync, readlinkSync, unlinkSync, symlinkSync, cpSync, mkdirSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { join, delimiter } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -88,6 +88,19 @@ async function main() {
       try { if (lstatSync(orphan).isSymbolicLink()) { unlinkSync(orphan); log('removed orphan node_modules link ' + name); } } catch { /* none */ }
     }
 
+    /* 官方更新会覆盖已安装的插件文件。先用一份纯文件备份保留用户自定义修改，
+       避免“更新后本地改动直接消失”；新插件仍按官方版本覆盖安装。 */
+    try {
+      const installedBefore = join(job.profileDir, 'node_modules', name);
+      if (existsSync(installedBefore)) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const broot = job.backupRoot || join(job.profileDir, 'teaching', 'my-workbench', 'updates', 'before-official-update');
+        const bdir = join(broot, 'before-v' + job.version + '-' + stamp);
+        mkdirSync(bdir, { recursive: true });
+        cpSync(installedBefore, bdir, { recursive: true, dereference: false });
+        log('backed up previous installed bundle to ' + bdir);
+      }
+    } catch (e) { log('backup before update failed: ' + String(e && e.message || e)); }
     log('running DSH plugin add: ' + job.file);
     /* 用 DSH 自己的桌面插件管理通道（manageDesktopProfile 只允许 Electron 宿主调用），
      * 而不是直接调用 pnpm：它会把新 bundle 写进 profile 的启用列表并做兼容性判断。 */

@@ -231,7 +231,8 @@ const STUDENT_API_VERSION = 5;
 const UPDATE_REPO = 'Ch88A/hds-teacher-workbench';
 const UPDATE_TTL_MS = 6 * 60 * 60 * 1000;
 let PLUGIN_VERSION = '2.0.6';
-try { PLUGIN_VERSION = String(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || PLUGIN_VERSION); } catch { /* 保留内置版本号 */ }
+let PLUGIN_OFFICIAL_VERSION = PLUGIN_VERSION;
+try { const _pj0 = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')); PLUGIN_VERSION = String(_pj0.version || PLUGIN_VERSION); PLUGIN_OFFICIAL_VERSION = String(_pj0.hdsOfficialVersion || _pj0.version || PLUGIN_VERSION); } catch { /* 保留内置版本号 */ }
 function wbVersionParts(v) {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(String(v || '').trim());
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
@@ -4585,10 +4586,12 @@ export function apply(ctx) {
   const writeUpdateCache = (st) => { try { wbAtomicWrite(updateCacheFile(), JSON.stringify(st)); } catch { /* 缓存写不了不影响主流程 */ } };
   const updatePublicState = (st) => {
     const latestVersion = String((st && st.latestVersion) || '');
-    const outdated = !!latestVersion && wbCompareVersions(latestVersion, PLUGIN_VERSION) > 0;
+    /* 以“官方基线版本”而不是本机可被修改的 package.json version 判断是否需要更新；
+       否则用户改个更高的本地版本号（自定义版）就会永远收不到官方更新。 */
+    const outdated = !!latestVersion && wbCompareVersions(latestVersion, PLUGIN_OFFICIAL_VERSION) > 0;
     const okCheck = !!(st && st.checkStatus === 'ok');
     return {
-      ok: true, currentVersion: PLUGIN_VERSION, latestVersion,
+      ok: true, currentVersion: PLUGIN_VERSION, officialBaseVersion: PLUGIN_OFFICIAL_VERSION, customBuild: PLUGIN_VERSION !== PLUGIN_OFFICIAL_VERSION, latestVersion,
       latestTag: String((st && st.latestTag) || ''),
       updateUrl: String((st && st.updateUrl) || ('https://github.com/' + UPDATE_REPO + '/releases/latest')),
       publishedAt: String((st && st.publishedAt) || ''),
@@ -4699,7 +4702,7 @@ export function apply(ctx) {
     const info = wbAutoRuntimeInfo();
     if (!info) throw new Error('当前 DSH 环境不支持自动重启安装。请完全退出 DSH 后重新打开，再试一次。');
     const logFile = join(root(), 'teaching', 'my-workbench', '.auto-update.restart.log');
-    const payload = Object.assign({ file, expectedName: 'hds-teacher-workbench', version, bundleName: String(st.bundleName || ''), stateFile: wbAutoStateFile(), logFile }, info);
+    const payload = Object.assign({ file, expectedName: 'hds-teacher-workbench', version, bundleName: String(st.bundleName || ''), stateFile: wbAutoStateFile(), logFile, backupRoot: join(root(), 'teaching', 'my-workbench', 'updates', 'before-official-update') }, info);
     wbAutoWrite({ state: 'restarting', phase: 'restart', message: '正在重启 DSH 并安装 v' + version + '…', error: '', restartStartedAt: nowIso() });
     let child;
     try {
@@ -4848,7 +4851,7 @@ export function apply(ctx) {
         json(res, 200, updatePublicState(st));
       } catch (e) {
         /* 任何异常都不能锁死工作台：按“暂时无法检查”放行。 */
-        json(res, 200, { ok: true, currentVersion: PLUGIN_VERSION, latestVersion: '', latestTag: '', updateUrl: 'https://github.com/' + UPDATE_REPO + '/releases/latest', publishedAt: '', checkedAt: '', checkStatus: 'offline', outdated: false, mustUpdate: false, canContinue: true, grace: true, reason: '暂时无法连接更新服务，已允许继续使用当前版本。' });
+        json(res, 200, { ok: true, currentVersion: PLUGIN_VERSION, officialBaseVersion: PLUGIN_OFFICIAL_VERSION, customBuild: PLUGIN_VERSION !== PLUGIN_OFFICIAL_VERSION, latestVersion: '', latestTag: '', updateUrl: 'https://github.com/' + UPDATE_REPO + '/releases/latest', publishedAt: '', checkedAt: '', checkStatus: 'offline', outdated: false, mustUpdate: false, canContinue: true, grace: true, reason: '暂时无法连接更新服务，已允许继续使用当前版本。' });
       }
     });
 
