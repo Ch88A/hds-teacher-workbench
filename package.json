@@ -1,6 +1,6 @@
 {
   "name": "hds-teacher-workbench",
-  "version": "2.12.7",
+  "version": "2.12.20",
   "private": false,
   "type": "module",
   "engines": {
@@ -45,7 +45,11 @@
     "make_practice_crops.py",
     "scripts",
     "orient_pdf.py",
-    "images_to_pdf.py"
+    "images_to_pdf.py",
+    "prep-catalog.json",
+    "prep-briefs.json",
+    "prep-book-index.json",
+    "prep-toc.json"
   ],
   "dsh": {
     "bundle": {

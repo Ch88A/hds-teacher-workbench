@@ -11,7 +11,7 @@ import numpy as np
 from rapidocr_onnxruntime import RapidOCR
 
 def parse_args(argv):
-    max_no, cols_mode, merges, pos = 120, 'auto', [], []
+    max_no, cols_mode, merges, expect, pos = 120, 'auto', [], [], []
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -23,10 +23,12 @@ def parse_args(argv):
             cols_mode = str(argv[i + 1]).strip().lower(); i += 2; continue
         if a == '--merge' and i + 1 < len(argv):
             merges = [m.strip() for m in argv[i + 1].split(',') if m.strip()]; i += 2; continue
+        if a == '--expect' and i + 1 < len(argv):
+            expect = [x.strip() for x in argv[i + 1].split(',') if x.strip()]; i += 2; continue
         if a.startswith('--'):
             i += 1; continue
         pos.append(a); i += 1
-    return pos, max_no, cols_mode, merges
+    return pos, max_no, cols_mode, merges, expect
 
 def _kmeans_items(items, key, k):
     vals = sorted(float(it[key]) for it in items)
@@ -80,7 +82,43 @@ def detect_columns_ink(gray, W, H, mode='auto'):
     except Exception:
         return None
 
+def detect_columns_anchor(items, W, H, mode='auto'):
+    """\u6309\u9898\u53f7\u951a\u70b9\u7684 x \u5206\u5e03\u805a\u7c7b\u8bc6\u522b\u680f\uff1a\u4e0d\u4f9d\u8d56\u58a8\u8ff9\u5782\u7ebf\uff0c\u907f\u514d\u771f\u5b9e\u5bfc\u5b66\u6848\u3001\u7b54\u9898\u6846\u3001\u5757\u95f4\u7a7a\u767d\u9020\u6210\u7684\u5047\u5206\u680f\u628a\u4e00\u680f\u9898\u76ee\u5207\u6210\u788e\u7247\u3002"""
+    ax = [it for it in items if re.match(r'^\s*\d{1,3}\s*[\.\u3001\uff0e)]', str(it.get('t') or ''))]
+    if len(ax) < 2:
+        return None
+    xs = sorted(float(it['x0']) for it in ax)
+    gap = max(0.055 * W, 55.0)
+    groups = []; cur = [xs[0]]
+    for x in xs[1:]:
+        if x - cur[-1] > gap:
+            groups.append(cur); cur = [x]
+        else:
+            cur.append(x)
+    groups.append(cur)
+    m = str(mode or 'auto').lower()
+    if len(groups) > 4:
+        return None
+    if m in ('1', '2', '3', '4') and len(groups) != int(m):
+        return None
+    if len(groups) == 1:
+        return [{'x0': 0, 'x1': int(W)}]
+    bounds = [0]
+    for gi in range(len(groups) - 1):
+        right_min = min(groups[gi + 1])
+        b = int(right_min - max(28.0, 0.015 * W))
+        b = max(bounds[-1] + int(0.10 * W), min(int(W) - 10, b))
+        bounds.append(b)
+    bounds.append(int(W))
+    widths = [bounds[j + 1] - bounds[j] for j in range(len(bounds) - 1)]
+    if any(w < 0.10 * W for w in widths):
+        return None
+    return [{'x0': bounds[j], 'x1': bounds[j + 1]} for j in range(len(bounds) - 1)]
+
 def detect_columns(items, W, H, mode='auto', gray=None):
+    anch = detect_columns_anchor(items, W, H, mode)
+    if anch:
+        return anch
     if gray is not None:
         ink = detect_columns_ink(gray, W, H, mode)
         if ink:
@@ -185,13 +223,21 @@ def find_titles_in_region(ocr, im, x0, x1, yA, yB, want):
     return found
 
 def main():
-    pos, max_no, cols_mode, merges = parse_args(sys.argv[1:])
+    pos, max_no, cols_mode, merges, expect_raw = parse_args(sys.argv[1:])
+    exp_nums = []
+    for _x in expect_raw:
+        try:
+            _n = int(_x)
+            if 1 <= _n <= max_no: exp_nums.append(_n)
+        except Exception: pass
+    exp_nums = sorted(set(exp_nums)); exp_set = set(exp_nums)
     pages_dir, out = pos[0], pos[1]
     files = sorted(glob.glob(os.path.join(pages_dir, '*.png')) + glob.glob(os.path.join(pages_dir, '*.jpg')))
     ocr = RapidOCR()
     crops = {}
     ocr_cache = {}
     prevMax = 0
+    page_data = {}
     for pi, f in enumerate(files, 1):
         im = Image.open(f); W, H = im.size
         gray = np.asarray(im.convert('L'))
@@ -209,6 +255,7 @@ def main():
             items.append({'x0': x0, 'x1': x1, 'y0': y0, 'y1': y1, 't': txt})
             ocr_cache.setdefault(str(pi), []).append([x0, y0, x1, y1, txt])
         cols = detect_columns(items, W, H, cols_mode, gray)
+        page_data[pi] = {'W': W, 'H': H, 'gray': gray, 'items': items, 'cols': cols}
         for ci, colr in enumerate(cols):
             x0 = int(colr['x0']); x1 = int(colr['x1'])
             lines = [it for it in items if (x0 - 1) <= it['x0'] < x1]
@@ -304,6 +351,74 @@ def main():
                 crops[key] = {'page': pi, 'box': box, 'col_x0': x0, 'col_x1': x1}
             if starts:
                 prevMax = max(prevMax, max(int(s['end']) for s in starts))
+    # ---- 期望题号全覆盖 + 按实际 OCR 文本扩张每题的 x 范围（不再被可能过窄的栏边界截断） ----
+    try:
+        orig = {}
+        for k, c in crops.items():
+            if '-' in str(k):
+                continue
+            try: n = int(k)
+            except Exception: continue
+            if exp_nums and n not in exp_set: continue
+            pg0 = int(c.get('page') or 1); st0 = page_data.get(pg0)
+            if not st0: continue
+            bb = c.get('box') or [0, 0, st0['W'], 0]
+            orig[n] = {'page': pg0, 'x0': float(c.get('col_x0', bb[0])), 'x1': float(c.get('col_x1', bb[2])), 'y': float(bb[1]) + 6.0}
+        if exp_nums:
+            for n in exp_nums:
+                if n in orig: continue
+                pn = max([k for k in orig if k < n], default=None)
+                nn = min([k for k in orig if k > n], default=None)
+                if pn is not None and nn is not None:
+                    p = orig[pn]; q = orig[nn]
+                    if p['page'] == q['page'] and abs(p['x0'] - q['x0']) < 5 and abs(p['x1'] - q['x1']) < 5 and q['y'] > p['y'] + 20:
+                        orig[n] = {'page': p['page'], 'x0': p['x0'], 'x1': p['x1'], 'y': p['y'] + (q['y'] - p['y']) * (n - pn) / (nn - pn)}
+            tail_groups = {}
+            for n in exp_nums:
+                if n in orig: continue
+                pn = max([k for k in orig if k < n], default=None)
+                if pn is not None:
+                    tail_groups.setdefault(pn, []).append(n)
+                else:
+                    nn = min([k for k in orig if k > n], default=None)
+                    if nn is not None:
+                        q = orig[nn]; orig[n] = {'page': q['page'], 'x0': q['x0'], 'x1': q['x1'], 'y': max(0.0, q['y'] - 45.0 * (nn - n))}
+            for pn, ns in tail_groups.items():
+                ns = sorted(ns); p = orig[pn]; st0 = page_data.get(p['page'])
+                if not st0: continue
+                H0 = st0['H']; y0 = p['y']; y1 = H0 - 12
+                bands = ink_bands(st0['gray'], int(p['x0']), int(p['x1']), int(y0), int(y1))
+                parts = split_missing(bands, len(ns)) if bands else None
+                if parts and len(parts) >= len(ns) + 1:
+                    ys = [parts[j + 1][0] for j in range(len(ns))]
+                else:
+                    ys = [y0 + (y1 - y0) * (j + 1) / (len(ns) + 1) for j in range(len(ns))]
+                for n, yy in zip(ns, ys):
+                    orig[n] = {'page': p['page'], 'x0': p['x0'], 'x1': p['x1'], 'y': yy}
+        groups = {}
+        for n, a in orig.items():
+            groups.setdefault((a['page'], round(a['x0']), round(a['x1'])), []).append((n, a))
+        newcrops = {}
+        for (pg, x0, x1), arr in groups.items():
+            st0 = page_data.get(pg); W0 = st0['W']; H0 = st0['H']; its0 = st0['items']
+            arr.sort(key=lambda z: z[1]['y'])
+            for i, (n, a) in enumerate(arr):
+                yTop = max(0, int(a['y']) - 6)
+                yBot = int(arr[i + 1][1]['y']) - 2 if i + 1 < len(arr) else H0 - 12
+                if yBot - yTop < 24:
+                    yBot = min(H0, max(yTop + 24, int(a['y']) + 40))
+                ls = [it for it in its0 if it['x0'] >= x0 - 1 and it['x0'] < x1 and it['y1'] > yTop and it['y0'] < yBot]
+                nx0 = float(x0); nx1 = float(x1)
+                if ls:
+                    nx0 = min(nx0, min(it['x0'] for it in ls) - 12.0)
+                    nx1 = max(nx1, max(it['x1'] for it in ls) + 12.0)
+                nx0 = max(0.0, nx0); nx1 = min(float(W0), nx1)
+                newcrops[str(n)] = {'page': pg, 'box': [int(nx0), yTop, int(nx1), yBot], 'col_x0': int(nx0), 'col_x1': int(nx1)}
+        if newcrops:
+            crops = {**newcrops, **{k: v for k, v in crops.items() if '-' in str(k)}}
+    except Exception as e:
+        print('postfill warning', str(e)[:120])
+
     # 合并题号（只合并同页）
     for mg in merges:
         mm = re.match(r'^(\d+)\s*-\s*(\d+)$', str(mg).strip())

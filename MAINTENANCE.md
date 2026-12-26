@@ -757,3 +757,85 @@
 - wbShuotiRefPrompt 完全学科通用化：去掉上一版写死的仰角俯角/AE/AD/23.8 等数学专属页；按本学科术语（语文文本/文体/评分要点，英语语篇/语境/语法，物理化学实验证据，道法历史史料论证）描述22页蓝图；对非数学明确禁止套数学术语。
 - 前端 ShuotiView 增加「学科」下拉（auto/语文/数学/英语/物理/化学/道法/历史/地理/生物），并随 shuoti/ai 提交；localStorage 记住上次选择。
 - 测试：shuoti-keyless-ai 英语/语文/物理自动识别 + 两段生成 + TRANSPORT 首次失败重试成功 + 22页pptx --- ALL PASS。
+
+- v2.12.7 已获用户明确同意并发布 Latest：release id 497257263；release commit ad1699d8da；release 工作流 51778382330 success；附件 3,725,851 字节 / SHA-256 f20ec6aba571a9d8c945c6e252c7b9563a56e8e5c1eaed74ef38fac4f8e7cc4c；旧 v2.12.1 Release 已删，仅保留 v2.12.7。
+
+
+### v2.12.8 本地预览（待批准发布）
+- 修复真实英语卷错题卡仍“暂无截图/只裁半截”：auto_crops 新增 --expect（index 从 scores.json 计分题号展开得到全部应有题号，合并题号也展开传入）；新增期望题号后处理：中部缺锚点按邻近题号比例插值/墨迹分段，卷尾漏锚点（如 81 题）按墨迹或等分补出；即使 OCR 完全漏题号仍生成 crop。
+- 分栏优先按「题号锚点 x 聚类」而不是墨迹竖线：避免数学/英语真实卷中的答题框、空白造成假分栏把一栏切成碎片；每道题 crop 的 x 范围再按本题 y 区间内实际 OCR 文本框扩边（最左-12、最右+12），不再被过窄栏边界截掉（修复 screenshot 中 34/43/45/61 只显示半句的现象）。
+- 仍保留 --expected 处理后处理前只在 scores 可用时启用；旧调用无 --expect 行为兼容（multicol/rotated 回归通过）。
+- 实际复现测试：把 4 栏 120 题扫描卷的 Q34/Q120 题号涂掉后，auto_crops --expect 1..120 → crops 116 keys（41-45 合并）、Q34 702×188、Q120 701×106 仍产出；整份 english-paper-crop E2E 11/11 crop、45/45 答题卡 Word+Excel、ALL PASS。
+- 修复个人学情 tab 自动跳回「诊断总表」：班级学情数据自动刷新 effect 不再 setSheet(0)，只有切换班级/analysisId 才 reset；刷新只 setIns。新增独立 useEffect 在 class/analysis 变更时重置 sheet/pTab/搜索/排序/缩放。ESLint+node check+student-info-ssr+shuoti-keyless-ai 通过。
+
+### v2.12.9 本地预览（待批准发布）
+- 新增「一键备课」页面（侧栏 prep）：薄弱击破 + 电子备课。
+  1) 薄弱击破：读取班级学情最近分析 weakTopics，展示薄弱点与得分率；生成学科网检索词/链接（同步练习作业 / 微课 / 教学视频），浏览器新窗口打开沿用教师已登录会员账号（工作台不保存账号密码、不抓取付费资源）；本地错题数量可跳错题库；复制检索词/薄弱清单。
+  2) 电子备课：按个人资料 grade/subject/textbook + classes 自动匹配。已接入国家中小学智慧教育平台官方教材（人教·数学·九年级）上下册：上册 937a48c1...（2024修订）6章41项、下册 ab188631...（2013审定/平台当前版本）4章30项；目录与页码按官方电子教材目录页 OCR + 官方元数据核对（上下册 offset+7）；prep-catalog.json 随包。官方 refresh 会重新拉 details 元数据核验更新时间/页数并提示变化。教材页用官方公开 CDN 页图（非整本复制/下载/传播）；上一页/下一页。
+  3) 教研卡：POST prep/lesson，首屏 25.1 用已核对 seed（免等待）；其他课节用 DSH 当前模型（wbStreamVariantText 45s, 1800 tokens）生成 standards/keyPoints/difficulties/examples/examPoints/summary JSON；校验后写 prep_cache.json；失败或无模型显示通用 fallback + 重试按钮。
+  4) 教学视频：右侧深色粘性小窗，默认搜索「课节名 教学示范课 优质课」；prep/videos 走 B站公开搜索 API 返回 8 条；点击 iframe 小窗播放；一键全屏（Fullscreen API）；另有全网 Bing 视频搜索、B站搜索、学科网优质课、在B站打开链接。
+  5) 视觉：新增 prep CSS（CSS_VER v51），响应式三栏（目录/课本+教研卡/视频），<=1230 两栏、<=860 单栏。
+- 测试：prep/catalog GET found=true profile HDS 九年级数学人教；册/章/项 6/41 + 4/30；prep/lesson 25-1 seed，25-2 无模型 fallback；prep/videos 7 条；prep/catalog refresh verify.ok true changed false；PrepView SSR 初始渲染 PASS；ESLint/node --check 0。
+
+### v2.12.10 本地预览（待批准发布）
+- 修复一键备课学科网 404：旧 https://www.zxxk.com/search/?kw= 改为真实验证过的 https://search.zxxk.com/doc/?kw=（真实 Edge 搜索「九年级 数学 二次函数与判别式 同步练习 作业」返回资料搜索列表、50538 结果）。薄弱击破三处 + 视频区「学科网找优质课」全部替换。
+- 重构电子备课 UI：顶部新增全宽「电子教材目录」：上册/下册切换 + 章节大标签 + 课节大卡片（不再默认折叠，43 项/课时可点）；点击课节滚动到下方课本并更新页图/教研卡。电子课本大图浏览（原列宽 560px 缩略 → 占满中央栏 width:100%），上一页/下一页、起始页、页码。
+- 版面改为：目录全宽 → 下方两栏（左侧大课本，右侧 sticky「教研卡 / 教学视频」tab，默认教研卡＝新课标/重点/难点/经典例题/高频考点；视频在第二 tab 保留 iframe 播放+一键全屏）。<=1100 叠为单栏。CSS_VER v52。
+- jsdom 交互回归：prep/catalog 加载 → 薄弱击破看到 2 个薄弱点/找练习按钮 → 切电子备课看到目录 6 章 tabs/6 项 → 切第二十六章 7 项 → 点 26.1 页图 src 变 image/37.jpg、教研卡变 26.1 → 切教学视频 → 站内搜 GET prep/videos → 点结果出现 B站 iframe 和「一键全屏」。全部通过；ESLint/node --check 0。
+
+### v2.12.11 本地预览（待批准发布）
+- 纠正 28-1 seed 内容错误：原误写为锐角三角函数（旧目录编号沿用导致），现改为 28.1 图形的旋转（旋转三要素、旋转性质、旋转中心/旋转角/对应点、作图与证明）；已通过 API 返回验证。prep_cache.json 当前不存在，无旧错误缓存需清。
+- 电子备课再次重构为「阅读器优先」：
+  - 常驻大目录移除，改为工具栏「📚 电子教材目录」弹出大尺寸目录弹窗：册次+章节大标签+课节卡片（6 章/41 项与 4 章/30 项），点课节立即关闭目录并翻页；点击章节仅切换课节列表。
+  - 教材阅读器：顶部工具栏（目录、上一页、页码、下一页、本节起始页、缩小、缩放百分比、放大、适合宽度、全屏阅读、宽屏/展开教研卡）；阅读区独立滚动，页图按阅读区宽度显示（100% 宽、可放大到 220% 横向滚动）；键盘 ←/→ 可翻页；全屏阅读用 Fullscreen API。
+  - 右侧 sticky 教研卡/教学视频 tab（默认教研卡；可「宽屏阅读」隐藏右侧以扩大页面，再展开）；旧目录占满屏问题解决。
+  - 消除顶栏按钮换行混乱：readerbar 弹性布局；页码只在两处清晰显示；截图问题（上一页/下一页错位）修复。CSS_VER v53。
+- jsdom 交互回归：初始无目录弹窗、reader 图 image/9.jpg；点电子教材目录→modal 6 tabs/6 tiles；切第二十六章→7 tiles；点 26.1→modal 关闭、页图 image/37.jpg、教研卡刷新；A+→pagesheet width 110%；宽屏阅读→side 0/展开按钮；教学视频→站内搜→点结果→iframe 出现 + 一键全屏。全部 PASS；ESLint/node --check 0。
+- 说明：电子教材目录仍按官方核对（人教·数学·九年级，上册/下册）。其他教材版本未收录时仍显示明确提示。
+
+### v2.12.12 本地预览（待批准发布）
+- 重新设计薄弱击破页（用户截图嫌丑）：去掉右侧巨大橙色「本次薄弱击破」摘要栏和每卡重复长段说明；改为顶部白色班级条 + 浅青渐变标题/3个统计小卡；下方两列白色紧凑弱点卡（排名/标题/得分率/进度条/一行四个按钮/底部省略检索词+复制小按钮）；底部一条浅色工作流程+复制清单/去电子备课。统一青绿主色、橙色仅用于得分率；卡片圆角/描边/悬浮动效统一；<=900 单列。CSS_VER v54。
+- jsdom 回归：薄弱击破显示「薄弱击破 · 本次优先」、找练习作业、学科网检索词、6 卡/3 统计；切电子备课 reader仍显示 image/9.jpg。node --check + ESLint 通过。
+
+### v2.12.13 本地预览（待批准发布）
+- 压缩一键备课顶部：删除大渐变 hero 与长说明段落，改为单行白底 topbar：←返回 + ⚡一键备课 + 个人资料 meta + 两个 tab 同行；tab 只保留「① 薄弱击破」「② 电子备课」，细节放 title。原顶部占约 300px→约 50px，首屏多留给内容。CSS_VER v55。
+- 运行 ESLint/node --check/student-info-ssr 通过。薄弱/阅读器逻辑未变。
+
+### v2.12.14 本地预览（待批准发布）
+- 用户反馈 v2.12.13 压缩后白顶栏「不好看，还不如之前」：保留单行紧凑，但恢复青绿渐变视觉（#0A4C58→#0F6F78→#19A39A），白色标题/浅色 meta，顶部 tab 玻璃透明 + 选中白底，返回按钮玻璃描边；仍保持约 60px 高、没有 hero 大段说明。CSS_VER v56。
+- node --check + ESLint 通过。
+
+### v2.12.15 本地预览（待批准发布）
+- 解决新用户点击课节出现 TRANSPORT 与「通用框架·可重试」：新增 prep-briefs.json，随包内置全部 71 个官方目录课节的教研卡（25 个核心课节精写：25.1/25.2/25.3/26.1–26.4/27.1–27.3/28.1–28.2/29.1–29.3/30.1–30.3 与九下 26.1–26.2/27.1–27.3/28.1–28.2/29.1–29.3；其余阅读/活动/小结/复习为按章节内容生成的基础导读）。prep/lesson 优先返回 source=builtin，无需模型；已测 71/71 全返回 builtin，无 TRANSPORT。
+- 智能模型路径保留但仅作后备：2 次自动重试（30s），失败时提示改为「本次 AI 详细建议未返回完整内容，已先显示本节基础导读；点重新生成会再试一次」，不再把 DeepSeek transport 原始 JSON 刷在教研卡里。UI 把内置卡标成「精备教研卡」。
+- 修复学科网检索词不带学科/教材版本：PrepView 新增 profTag（年级+学科+教材版本，自动把“人教”规范成“人教版”）；薄弱击破的找练习/找微课/教学视频；电子备课视频默认检索词与「学科网找优质课」查询都加入 profTag + 当前册次（上册/下册）+课节。示例：九年级 数学 人教版 上册 旋转对称图形 优质课 视频。
+- 新增 prep-briefs.json 进 package files；ESLint/node --check 通过。
+
+### v2.12.16 本地预览（待批准发布）
+- 继续优化薄弱击破视觉：删除「WEAK-POINT FIRST」大 hero 与顶部说明；改为紧凑标题行（🎯薄弱击破+班级考试说明+三个小统计胶囊）后直接卡片；底部说明合并为一行。
+- 卡片简化：去掉「优先击破」badge 与重复描述，仅保留主题+优先提示；本地错题改为标题下的小内联链接（不再占按钮位）；操作按钮缩为三个（找练习/找微课/教学视频），同一行不换行；卡片等高 flex、索引/得分/进度条对齐。
+- CSS_VER v57；node --check/ESLint 通过。保留 v2.12.15 的 71 课节内置教研卡和学科+版本检索词。
+
+### v2.12.17 本地预览（待批准发布）——全量官方索引阶段 1
+- 新增 prep-book-index.json：从国家中小学智慧教育平台全量 metadata shards 提取的 757 本小学/初中电子教材索引（小学476、初中281；含 语文/数学/英语/物理/化学/生物学/道德与法治/历史/地理/科学/体育与健康/音乐/美术/信息技术等，含版本/年级/册次/教材ID/图片基址/更新时间）。
+- /api/prep/catalog 未命中原数学目录时：按 settings.profile 的 stage(由grade推导)/subject/grade/textbook 自动匹配官方索引（支持 初一到初三、道法→道德与法治、生物→生物学、人教在语文道法历史自动映射统编版等）；同册同名去重选最新 updateTime；按需拉取 details 取 pages、pagesBase、updateTime；返回 tocUnverified=true 的 volumes，chapters 为占位「整本教材（逐页阅读）」item kind=full。
+- 未核验目录显示真实待核验状态（不冒充精备目录），阅读器可逐页看官方教材页（当前 pageOffset=0）；教研卡请求跳过 full 占位，UI 显示「目录核验中，先逐页阅读」；不产生 TRANSPORT。已确认匹配：语文七年级统编上下册、英语七年级人教上下册（去重）、数学三年级人教上下册、物理八年级人教上下册、历史九年级统编上下册、化学九年级人教上下册、道法九年级、地理八年级、生物七年级。
+- 尚未完成（下一阶段）：全量教材的目录 OCR 核验/章节名、按课节教研卡；后台定时刷新索引（当前 refresh 仅核对已匹配 details）；不要把此阶段称全学科全量已支持。
+- 测试：动态匹配 probe 9 组全部 found；node --check/ESLint 通过。
+
+### v2.12.18 本地预览（待批准发布）——全量索引后台刷新阶段 1b
+- 新增 wbPrepRefreshBookIndex：启动 5 秒后检查一次，之后每 24 小时检查国家平台 data_version；如 module_version 变化自动下载 4 个分片、按同一规则重建小学/初中电子教材索引并更新内存缓存；同样版本只比版本号、不下载。
+- prep-book-index.json sourceVersion 对齐官方 module_version 1779292744；已验证 refresh 返回 changed:false version 1779292744 count 757。新增 POST /api/prep/index/refresh 备用。
+- 仍未完成：逐本 TOC OCR 核验（目录仍是待核验整本占位）、按课节全学科教研卡、全量版本逐项 E2E。
+
+### v2.12.19 本地预览（待批准发布）——高需求目录 OCR 核验 + 基础教研卡
+- OCR 69 本高需求（小学语数英 + 初中九科，版本按约定）后完成目录结构化：prep-toc.json = 69 本 / 455 chapters / 1540 items（含空 chapter 补合成 item）；prep-briefs.json 增加 1540 item 的学科基础导读（按语文/数学/英语/物理/化学/生物学/道德与法治/历史/地理 9 套模板），合计 1611 条 briefs。
+- 校验：所有 chapter/item page 正整数、章节页递增、课节页不递减、≤ 官方总页数（用 details pagesize 核对）；0 issues。pageOffset 来自 details ebook_mapping front_page（0 的书用 OCR 首页匹配回填；英语三册+10）。
+- backend：wbPrepReadTocs；wbPrepBuildDynamicCatalog 对匹配到 toc 的书使用真实 chapters（tocVerified=true），没有 toc 的书仍「待核验/整本」。/api/prep/lesson 对 toc item 返回 source=basic 的学科基础导读（不调用模型、无 TRANSPORT）。UI 将 basic 标注「学科基础导读」。
+- 已知缺口（不能宣称 100% 全量）：小学英语人教版在官方平台索引中未找到（0 本）；69本目录是 OCR+子代理核对的自动结构化，物理八上/八下/全与历史七下有若干 OCR 缺页码的章/节被跳过；其他版本/年级仍需后续按需 OCR。
+- 验证：动态匹配 语文七、数学三、英语七/八、物理八、历史九等返回 tocStatus=verified 与 chapters；全部 1540 toc item 均有 brief；ESLint/node --check 0。
+
+### v2.12.20 本地预览（待批准发布）——课节教研卡后台精写
+- /api/prep/lesson 对 toc 条目先返回学科基础导读（即时，不阻塞）；后台自动用 DSH 当前模型按 grade/subject/chapter/title 生成精写教研卡（standards/keyPoints/difficulties/examples/examPoints/summary，45s/1600 tokens、自动重试由 wbStreamVariantText 控制），成功写 teaching/my-workbench/prep-briefs-deep.json；下次点击返回 source=ai-deep，UI 标「AI 精写教研卡」。失败/无模型时仍显示基础导读，不出现 TRANSPORT。
+- 所有 69 本 1540 个 toc item 已有基础导读；深度卡不是一次性预生成，而是随点击后台累积。尚未做全量批量精写。
+- 注意：这算「继续做深」的持续机制，不宣称 1540 条全已精写。
