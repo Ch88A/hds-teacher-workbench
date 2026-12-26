@@ -1096,3 +1096,6 @@
 - 新仓库路径 H-LOVE-C/hds-teacher-workbench；旧仓库链接实测 200 重定向到新全名。
 
 - 修复当前页直接更新：暂停页主按钮 POST update/auto?force=1（即使 WB_INTEGRITY_CACHE 误为 ok 也强制重下官方最新包）；旧的 done 状态不再禁用按钮、不再显示“无需更新”假完成，改为“重新下载官方最新版并修复”。
+
+### v2.13.60 本地预览（待批准发布）
+- 更新下载时限按用户要求调整：国内镜像不设总时长；只有连续60秒没有任何字节进度才中止当前线路并切换下一路（gh-proxy.com → ghfast.top → ghproxy.net → GitHub官方线路），持续有进度就下载到完。移除原10分钟全局限制和2/6万毫秒总时限；每个chunk重置watchdog。

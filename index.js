@@ -4495,7 +4495,7 @@ export function apply(ctx) {
     return wbAutoState;
   };
   const wbAutoPublic = () => Object.assign({}, wbAutoRead(), { ok: true, currentVersion: PLUGIN_VERSION });
-  /* 更新包下载顺序：优先国内镜像，镜像都不可用才回退 GitHub 官方线路。每个镜像独立超时、校验 SHA-256 后才算成功。 */
+  /* 更新包下载顺序：优先国内镜像，镜像都不可用才回退 GitHub 官方线路。国内镜像优先；不设总下载时限，仅60秒无字节进度才切换下一线路；SHA-256 校验一致才采用。 */
   const WB_UPDATE_MIRRORS = [
     ['https://gh-proxy.com/', '国内镜像 1'],
     ['https://ghfast.top/', '国内镜像 2'],
@@ -4606,18 +4606,23 @@ export function apply(ctx) {
       } catch { /* 缓存不可用就重新下载 */ }
       wbAutoWrite({ state: 'downloading', phase: 'download', latestVersion: pub.latestVersion, currentVersion: pub.currentVersion, assetName: asset.name, total: Number(asset.size) || 0, downloaded: 0, percent: 0, message: '正在下载 v' + pub.latestVersion + '…', error: '', startedAt: nowIso(), route: '' });
       const ac = new AbortController(); wbAutoAbort = ac;
-      wbAutoTimer = setTimeout(() => { try { ac.abort(); } catch { /* 忽略 */ } }, 10 * 60 * 1000);
-      /* 优先走国内 GitHub 加速镜像；镜像失败或 30 秒不走完会回退到 GitHub 官方线路。全程只信官方 GitHub API 给出的 asset.digest（SHA-256），镜像被换包会校验失败。 */
+      /* 不设总下载时限。只有 60 秒没有任何字节进度（或连不上/卡住）才中止当前线路并切换下一线路；只要持续有数据就一直下载完。 */
+      const STALL_MS = 60 * 1000;
+      let currentTry = null;
+      const armStall = () => { if (wbAutoTimer) clearTimeout(wbAutoTimer); wbAutoTimer = setTimeout(() => { try { if (currentTry) currentTry.abort(); else ac.abort(); } catch { /* 忽略 */ } }, STALL_MS); };
+      /* 优先走国内 GitHub 加速镜像；镜像失败或卡住不动才回退到 GitHub 官方线路。全程只信官方 GitHub API 给出的 asset.digest（SHA-256），镜像被换包会校验失败。 */
       const sources = wbAutoSources(asset.url); const sourceErr = [];
       let chunksOut = null; let gotN = 0; let gotSha = '';
       for (let si = 0; si < sources.length; si += 1) {
         const src = sources[si];
-        const limit = si < sources.length - 1 ? 20000 : 60000;
+        currentTry = new AbortController();
         try {
-          let sig = ac.signal;
-          try { if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') sig = AbortSignal.any([ac.signal, AbortSignal.timeout(limit)]); } catch { /* 用外层信号 */ }
+          let sig = currentTry.signal;
+          try { if (typeof AbortSignal.any === 'function') sig = AbortSignal.any([ac.signal, currentTry.signal]); } catch { /* 用尝试信号 */ }
+          armStall();
           const rr = await fetch(src.url, { redirect: 'follow', signal: sig, headers: { Accept: 'application/octet-stream', 'User-Agent': 'my-workbench/' + PLUGIN_VERSION, 'Accept-Encoding': 'identity' } });
           if (!rr.ok) { sourceErr.push(src.route + ' HTTP ' + rr.status); try { await rr.body.cancel(); } catch { /* 忽略 */ } continue; }
+          armStall();
           wbAutoWrite({ route: src.route, message: '正在下载 v' + pub.latestVersion + '（' + src.route + '）…', downloaded: 0, percent: 0 });
           const total = Number(asset.size) || Number(rr.headers.get('content-length')) || 0;
           const chunks = []; const hasher = createHash('sha256'); let got = 0; let last = 0;
@@ -4625,6 +4630,7 @@ export function apply(ctx) {
             const reader = rr.body.getReader();
             while (true) {
               const r = await reader.read(); if (r.done) break;
+              armStall();
               const buf = Buffer.from(r.value); chunks.push(buf); got += buf.length; hasher.update(buf);
               const now = Date.now();
               if (now - last > 200) { last = now; wbAutoWrite({ state: 'downloading', downloaded: got, total, percent: total ? Math.min(100, Math.round(got / total * 100)) : 0 }); }
@@ -4635,7 +4641,8 @@ export function apply(ctx) {
           chunksOut = chunks; gotN = got; gotSha = hasher.digest('hex');
           break;
         } catch (e) {
-          if (ac.signal.aborted) throw new Error('下载超时或已取消');
+          if (ac.signal.aborted) throw new Error('下载已取消');
+          if (currentTry && currentTry.signal.aborted) { sourceErr.push(src.route + '：60 秒没有任何下载进度，已切换下一线路'); continue; }
           sourceErr.push(src.route + '：' + String((e && e.message) || e).slice(0, 100));
         }
       }
